@@ -2,9 +2,8 @@
 
 ## Document status
 
-- Governance state: `proposed`
-- Last approved through Linear: Pending human acceptance and completion of `ASTV-377`
-- Exact repository/version: `83degrees/HAsset`; proposed state on the `ASTV-377` issue branch
+- Governance state: `approved target`
+- Last approved through Linear: `ASTV-377`
 
 This profile describes the agreed target product. The repository currently contains governance projection and baseline documentation only; it does not yet contain an implemented or deployed HAsset runtime.
 
@@ -58,8 +57,8 @@ HAsset is a Home Assistant asset-management product for defining physical assets
 ## Approved architecture location
 
 - Approved architecture location: `01_Architecture/HASSET_ARCHITECTURE.md`
-- Architecture state: `proposed`
-- Material DDRs: `DDR-08-001`, `DDR-08-002`, `DDR-08-003` (proposed pending governed acceptance)
+- Architecture state: `approved target`
+- Material DDRs: `DDR-08-001`, `DDR-08-002`, `DDR-08-003`
 
 ## Contracts provided
 
@@ -107,7 +106,7 @@ The deployable source path is a target location only and is not materialised by 
 | Area | State | Statement | Authority/evidence |
 | --- | --- | --- | --- |
 | Governance projection | current implemented | Central Governance, Standards, templates and tooling are projected into the repository. | `00_Governance/01_Central/` |
-| Product design | proposed | The HAsset target design is proposed for governed human acceptance in `ASTV-377`. | `01_Architecture/HASSET_ARCHITECTURE.md`; `02_Decisions/` |
+| Product design | approved target | The HAsset target design was accepted through `ASTV-377`; it is not yet implemented runtime state. | `01_Architecture/HASSET_ARCHITECTURE.md`; `02_Decisions/` |
 | Runtime implementation | unresolved | No HAsset application runtime is present. | Repository tree at `ASTV-377` start |
 | Home Assistant deployment | unresolved | No App package, deployment environment or deployed candidate is established. | Repository tree and `ASTV-377` |
 | Instance/reference data | unresolved | Private workbook mappings and instance-specific registry data require separate verification and must not be committed. | `ASTV-377` |

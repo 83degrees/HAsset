@@ -2,11 +2,11 @@
 
 ## 1. Authority and state
 
-This document is the proposed authoritative architecture for HAsset's agreed target design established by `ASTV-377`.
+This document is the authoritative architecture for HAsset's agreed target design established by `ASTV-377`.
 
-The design is a **proposed target** until it receives governed human acceptance and the governing issue completes. It is not a description of current runtime implementation. At the start of `ASTV-377`, the repository contained only the governance projection and a short README; HAsset application source, database, App packaging and deployment evidence did not exist.
+The design is an **approved target**. It is not a description of current runtime implementation. At the start of `ASTV-377`, the repository contained only the governance projection and a short README; HAsset application source, database, App packaging and deployment evidence did not exist.
 
-The architecture deliberately leaves implementation details unresolved where the governing issue supplied no decision. Proposed DDRs preserve the three significant durable design constraints without inventing alternatives or comparative rationale.
+The architecture deliberately leaves implementation details unresolved where the governing issue supplied no decision. Accepted DDRs preserve the three significant durable design constraints without inventing alternatives or comparative rationale.
 
 ## 2. Product intent and boundaries
 
@@ -223,7 +223,7 @@ The following are intentionally unresolved and are not implementation authority:
 
 ## 14. Decision traceability
 
-The table records every agreed `ASTV-377` decision against authoritative deliverables. “Profile” means `00_Governance/PROJECT_PROFILE.md`; DDR references point to proposed durable rationale records.
+The table records every agreed `ASTV-377` decision against authoritative deliverables. “Profile” means `00_Governance/PROJECT_PROFILE.md`; DDR references point to accepted durable rationale records.
 
 | # | Decision topic | Architecture section(s) | Profile section(s) | DDR |
 | ---: | --- | --- | --- | --- |
