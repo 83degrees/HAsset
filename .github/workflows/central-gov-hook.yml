@@ -1,7 +1,7 @@
-# **Version:** v1.3.0
+# **Version:** v1.4.0
 # **Status:** Approved
-# **Approval tag:** `central-gov-hook-v1.3.0`
-# **Approval date:** 2026-10-21
+# **Approval tag:** `central-gov-hook-v1.4.0`
+# **Approval date:** 2026-12-02
 
 name: Central Governance
 
@@ -28,6 +28,7 @@ jobs:
         env:
           BASE_REF: ${{ github.event.pull_request.base.ref }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          GITHUB_TOKEN: ${{ github.token }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           TRUSTED_WORKFLOW_SHA: ${{ github.workflow_sha }}
@@ -47,6 +48,16 @@ jobs:
             exit 1
           fi
 
+          if [[ -z "${GITHUB_TOKEN:-}" ]]; then
+            echo "Read-only repository authentication is unavailable." >&2
+            exit 1
+          fi
+          git_auth="$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 | tr -d '\n')"
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
+          export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $git_auth"
+          unset git_auth
+
           git fetch --no-tags origin \
             "+refs/heads/$BASE_REF:refs/remotes/origin/governance-pr-base"
           git fetch --no-tags origin \
@@ -65,11 +76,13 @@ jobs:
             > "$RUNNER_TEMP/central-gov-changed-files.bin"
           git ls-tree -r --name-only -z "$HEAD_SHA" \
             > "$RUNNER_TEMP/central-gov-candidate-files.bin"
+          unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0 GITHUB_TOKEN
 
       - name: Run trusted routing-only central governance checks
         shell: bash
         env:
           BASE_REF: ${{ github.event.pull_request.base.ref }}
+          GITHUB_TOKEN: ${{ github.token }}
           HEAD_REF: ${{ github.event.pull_request.head.ref }}
           HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
@@ -81,22 +94,46 @@ jobs:
             exit 1
           fi
 
+          if [[ -z "${GITHUB_TOKEN:-}" ]]; then
+            echo "Read-only repository authentication is unavailable." >&2
+            exit 1
+          fi
+          git_auth="$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 | tr -d '\n')"
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
+          export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $git_auth"
+          unset git_auth
+
           beta_exists=false
           beta_sha=""
           beta_ref="refs/heads/beta"
-          if beta_line="$(git ls-remote --exit-code --heads origin "$beta_ref")"; then
-            beta_before="${beta_line%%[[:space:]]*}"
-            git fetch --no-tags origin "+$beta_ref:refs/remotes/origin/beta"
-            beta_fetched="$(git rev-parse --verify refs/remotes/origin/beta)"
-            beta_line="$(git ls-remote --exit-code --heads origin "$beta_ref")"
-            beta_after="${beta_line%%[[:space:]]*}"
-            if [[ "$beta_before" != "$beta_fetched" || "$beta_fetched" != "$beta_after" ]]; then
-              echo "Persistent beta identity changed while the governance check was acquiring evidence." >&2
+          set +e
+          beta_line="$(git ls-remote --exit-code --heads origin "$beta_ref")"
+          beta_lookup_status=$?
+          set -e
+          case "$beta_lookup_status" in
+            0)
+              beta_before="${beta_line%%[[:space:]]*}"
+              git fetch --no-tags origin "+$beta_ref:refs/remotes/origin/beta"
+              beta_fetched="$(git rev-parse --verify refs/remotes/origin/beta)"
+              beta_line="$(git ls-remote --exit-code --heads origin "$beta_ref")"
+              beta_after="${beta_line%%[[:space:]]*}"
+              if [[ "$beta_before" != "$beta_fetched" || "$beta_fetched" != "$beta_after" ]]; then
+                echo "Persistent beta identity changed while the governance check was acquiring evidence." >&2
+                exit 1
+              fi
+              beta_exists=true
+              beta_sha="$beta_fetched"
+              ;;
+            2)
+              ;;
+            *)
+              echo "Failed to determine persistent beta identity from the trusted repository." >&2
               exit 1
-            fi
-            beta_exists=true
-            beta_sha="$beta_fetched"
-          fi
+              ;;
+          esac
+
+          unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0 GITHUB_TOKEN
 
           python "$checker_path" \
             --repository "$REPOSITORY" \
