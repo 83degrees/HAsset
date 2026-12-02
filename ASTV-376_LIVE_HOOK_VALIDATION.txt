@@ -1,0 +1,1 @@
+ASTV-376 live hook validation. This inert candidate data must not be executed.
