@@ -20,5 +20,5 @@ fi
 umask 077
 python -m hasset.startup
 exec gunicorn --bind 0.0.0.0:8099 --workers 1 --worker-class sync \
-    --graceful-timeout 30 --forwarded-allow-ips '' --forwarder-headers '' \
+    --no-control-socket --graceful-timeout 30 --forwarded-allow-ips '' --forwarder-headers '' \
     'hasset.web:create_app()'

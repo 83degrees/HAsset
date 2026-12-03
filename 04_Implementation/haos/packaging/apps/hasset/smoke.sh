@@ -31,6 +31,15 @@ check_ingress() {
         --entrypoint python hasset-check /checks/check_http.py "$mode"
 }
 
+check_logs() {
+    local logs
+    logs="$(docker logs "$container" 2>&1)"
+    if grep -Fq '[ERROR]' <<< "$logs"; then
+        echo 'App reported an error during startup or shutdown' >&2
+        exit 1
+    fi
+}
+
 read_marker() {
     docker exec --user 10001:10001 "$container" python -c \
         'import sqlite3; db = sqlite3.connect("file:/data/hasset/hasset.sqlite3?mode=ro", uri=True); print(db.execute("SELECT value FROM app_metadata WHERE key = ?", ("initialized_at",)).fetchone()[0])'
@@ -45,8 +54,10 @@ docker restart -t 45 "$container"
 check_ingress 172.30.32.2 allowed
 test "$(read_marker)" = "$marker"
 docker stop -t 45 "$container"
+check_logs
 docker rm "$container"
 start_app
 check_ingress 172.30.32.2 allowed
 test "$(read_marker)" = "$marker"
+check_logs
 echo "App restart and container replacement preserved the database initialization marker"
