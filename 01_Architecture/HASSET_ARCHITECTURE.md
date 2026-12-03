@@ -2,11 +2,11 @@
 
 ## 1. Authority and state
 
-This document is the authoritative architecture for HAsset’s target design established by `ASTV-377` and its v0.1.0 foundation approved through `ASTV-378`.
+This document is the authoritative architecture for HAsset’s target design established by `ASTV-377`, its v0.1.0 foundation approved through `ASTV-378`, and its v0.1.0 client-support boundary amended through `ASTV-381`.
 
 The design is an **approved target**. It is not a description of current runtime implementation. At the start of `ASTV-377`, the repository contained only the governance projection and a short README; HAsset application source, database, App packaging and deployment evidence did not exist.
 
-The accepted DDRs preserve the baseline decisions. [DDR-08-004](../02_Decisions/DDR-08-004-foundation-deployment-and-recovery.md) records the foundation deployment and recovery trade-offs.
+The DDRs preserve the durable decisions. [DDR-08-004](../02_Decisions/DDR-08-004-foundation-deployment-and-recovery.md) records the foundation deployment and recovery trade-offs. [DDR-08-005](../02_Decisions/DDR-08-005-v010-ios-ingress-compatibility-limitation.md) records the v0.1.0 iOS Ingress compatibility limitation.
 
 ## 2. Product intent and boundaries
 
@@ -169,6 +169,8 @@ Audit history records changes to models, assets, naming rules and expected IDs a
 
 The browser interface is desktop first, with tables, filtering, sorting, searching and validated bulk workflows. It remains usable on mobile without requiring desktop-equivalent density.
 
+Mobile usability remains a product requirement beyond v0.1.0. For v0.1.0 acceptance only, HAsset defers support for Ingress rendering on physical iPhone in the Home Assistant Companion app and Safari because the observed panel can flash and then render blank. These affected client paths are not supported for v0.1.0, their failed result must remain recorded, and HAsset must not claim general iOS support. The limitation is tracked for evidence-led resolution in `ASTV-380` and does not weaken Ingress security, runtime identity, persistence, native custom-repository installation or recovery requirements. Supported browser paths must still provide a usable adaptive layout at narrow viewport widths.
+
 Primary navigation is:
 
 1. Overview
@@ -296,3 +298,4 @@ The table traces the `ASTV-377` decisions to architecture sections and their rel
 | 35 | Validated HAsset-only bulk edit | 6, 7, 9 | Scope; Boundaries | DDR-08-002 |
 | 36 | ID rules and duplicate validation | 4.4, 5 | Scope; Implementation namespace | DDR-08-001 |
 | 37 | Rule impact preview and ID history | 5, 8 | Scope | DDR-08-001 |
+| 38 | v0.1.0 physical-iPhone Companion and Safari Ingress limitation | 9 | Scope | DDR-08-005 |
