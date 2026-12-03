@@ -1,0 +1,19 @@
+name: HAsset
+slug: hasset
+description: HAsset application foundation
+version: "0.1.0-beta.3"
+arch:
+  - amd64
+  - aarch64
+startup: application
+boot: auto
+init: true
+timeout: 45
+ingress: true
+ingress_port: 8099
+panel_admin: true
+panel_title: HAsset
+panel_icon: mdi:devices
+backup: cold
+options: {}
+schema: {}

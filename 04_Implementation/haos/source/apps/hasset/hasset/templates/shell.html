@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ title }} · HAsset</title>
+  <script src="{{ url_for('static', filename='theme.js') }}"></script>
+  <link rel="stylesheet" href="{{ url_for('static', filename='shell.css') }}">
+</head>
+<body>
+  <a class="skip" href="#content">Skip to content</a>
+  <header class="topbar">
+    <a class="wordmark" href="{{ url_for('page') }}">HAsset</a>
+    <label class="theme" hidden>Theme
+      <select id="theme">
+        <option value="system">System</option>
+        <option value="light">Light</option>
+        <option value="dark">Dark</option>
+      </select>
+    </label>
+  </header>
+  <div class="workspace">
+    <nav aria-label="Sections">
+      {% for section, label in sections.items() %}
+      <a href="{{ url_for('page') if section == 'overview' else url_for('page', section=section) }}"{% if section == active %} aria-current="page"{% endif %}>{{ label }}</a>
+      {% endfor %}
+    </nav>
+    <main id="content">
+      <h1>{{ title }}</h1>
+      <p class="placeholder">This section is reserved for a future update.</p>
+    </main>
+  </div>
+</body>
+</html>
