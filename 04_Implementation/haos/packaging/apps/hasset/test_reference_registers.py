@@ -1,10 +1,18 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
+import os
+import stat
+import sys
 import re, sqlite3, tempfile, unittest
 from unittest.mock import patch
 from hasset.catalogue import Catalogue, ValidationError
-from hasset.database import DatabaseError, METADATA_SCHEMA, initialize
+from hasset.database import (
+    DatabaseError,
+    METADATA_SCHEMA,
+    initialize,
+    prepare_database_file,
+)
 from hasset.web import create_app
 
 
@@ -70,6 +78,43 @@ class DatabaseTests(unittest.TestCase):
         ):
             initialize(missing)
         self.assertFalse(missing.exists())
+
+
+@unittest.skipUnless(sys.platform == "linux", "Linux App filesystem semantics")
+class DatabaseFileTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.path = Path(directory.name) / "hasset.sqlite3"
+        self.path.write_bytes(b"synthetic fixture")
+        self.path.chmod(0o400)
+
+    def test_repairs_only_owner_mode_without_altering_bytes(self):
+        before = self.path.read_bytes()
+        prepare_database_file(self.path)
+        self.assertEqual(stat.S_IMODE(self.path.stat().st_mode), 0o600)
+        self.assertEqual(self.path.read_bytes(), before)
+
+    def test_rejects_foreign_owner_without_changing_mode(self):
+        with (
+            patch("hasset.database.os.geteuid", return_value=os.geteuid() + 1),
+            self.assertRaisesRegex(DatabaseError, "not owned by the App user"),
+        ):
+            prepare_database_file(self.path)
+        self.assertEqual(stat.S_IMODE(self.path.stat().st_mode), 0o400)
+
+    def test_rejects_links_without_changing_target(self):
+        for link_type in ("symbolic", "hard"):
+            with self.subTest(link_type=link_type):
+                link = self.path.with_name(link_type)
+                if link_type == "symbolic":
+                    link.symlink_to(self.path)
+                else:
+                    os.link(self.path, link)
+                with self.assertRaises(DatabaseError):
+                    prepare_database_file(link)
+                self.assertEqual(stat.S_IMODE(self.path.stat().st_mode), 0o400)
+                link.unlink()
 
 
 class CatalogueTests(unittest.TestCase):
