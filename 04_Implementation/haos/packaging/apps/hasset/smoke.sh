@@ -40,24 +40,18 @@ check_logs() {
     fi
 }
 
-read_marker() {
-    docker exec --user 10001:10001 "$container" python -c \
-        'import sqlite3; db = sqlite3.connect("file:/data/hasset/hasset.sqlite3?mode=ro", uri=True); print(db.execute("SELECT value FROM app_metadata WHERE key = ?", ("initialized_at",)).fetchone()[0])'
-}
-
 start_app
-check_ingress 172.30.32.2 allowed
-check_ingress 172.30.32.4 rejected
-marker="$(read_marker)"
+marker="$(check_ingress 172.30.32.2 allowed)"
 test -n "$marker"
+check_ingress 172.30.32.4 rejected
 docker restart -t 45 "$container"
-check_ingress 172.30.32.2 allowed
-test "$(read_marker)" = "$marker"
+observed="$(check_ingress 172.30.32.2 allowed)"
+test "$observed" = "$marker"
 docker stop -t 45 "$container"
 check_logs
 docker rm "$container"
 start_app
-check_ingress 172.30.32.2 allowed
-test "$(read_marker)" = "$marker"
+observed="$(check_ingress 172.30.32.2 allowed)"
+test "$observed" = "$marker"
 check_logs
-echo "App restart and container replacement preserved the database initialization marker"
+echo "Protected diagnostics returned the same database initialization marker after restart and container replacement"

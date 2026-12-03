@@ -1,12 +1,13 @@
 """Serve the HAsset shell behind Home Assistant Ingress."""
 
 from collections.abc import Callable
+from pathlib import Path
 import re
 
 from flask import Flask, abort, render_template
 from werkzeug.wrappers import Response
 
-from .database import SCHEMA_VERSION
+from .database import DATABASE_PATH, SCHEMA_VERSION, DatabaseError, read_initialized_at
 from .startup import read_build
 
 SUPERVISOR_PEER = "172.30.32.2"
@@ -39,7 +40,9 @@ class Ingress:
         return self.application(environ, start_response)
 
 
-def create_app(build: dict[str, str] | None = None) -> Flask:
+def create_app(
+    build: dict[str, str] | None = None, *, database_path: Path = DATABASE_PATH
+) -> Flask:
     app = Flask(__name__)
     app.wsgi_app = Ingress(app.wsgi_app)
     identity = read_build() if build is None else build
@@ -65,6 +68,10 @@ def create_app(build: dict[str, str] | None = None) -> Flask:
 
     @app.get("/diagnostics")
     def diagnostics():
-        return {**identity, "schema_version": SCHEMA_VERSION}
+        try:
+            initialized_at = read_initialized_at(database_path)
+        except DatabaseError:
+            abort(503, description="Database diagnostics are unavailable.")
+        return {**identity, "schema_version": SCHEMA_VERSION, "initialized_at": initialized_at}
 
     return app

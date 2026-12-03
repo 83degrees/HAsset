@@ -1,4 +1,4 @@
-"""Prepare the App-private SQLite database before the web server starts."""
+"""Initialize the App-private SQLite database and read its persisted marker."""
 
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
@@ -13,7 +13,7 @@ METADATA_SCHEMA = (
 
 
 class DatabaseError(RuntimeError):
-    """A safe startup diagnostic that excludes local data and paths."""
+    """A safe database diagnostic that excludes local data and paths."""
 
 
 def initialize(path: Path = DATABASE_PATH) -> int:
@@ -48,14 +48,26 @@ def initialize(path: Path = DATABASE_PATH) -> int:
                 else:
                     if objects != [("table", "app_metadata", METADATA_SCHEMA)]:
                         raise DatabaseError("Unexpected database layout")
-                    validate_marker(connection)
+                    _read_marker(connection)
 
     except sqlite3.Error:
         raise DatabaseError("Database could not be opened or migrated") from None
     return SCHEMA_VERSION
 
 
-def validate_marker(connection: sqlite3.Connection) -> None:
+def read_initialized_at(path: Path = DATABASE_PATH) -> str:
+    """Read the stored UTC timestamp without creating or writing to the database."""
+    uri = path.absolute().as_uri() + "?mode=ro"
+    try:
+        with closing(sqlite3.connect(uri, uri=True)) as connection:
+            connection.execute("PRAGMA foreign_keys = ON")
+            connection.execute("PRAGMA trusted_schema = OFF")
+            return _read_marker(connection)
+    except sqlite3.Error:
+        raise DatabaseError("Database initialization marker could not be read") from None
+
+
+def _read_marker(connection: sqlite3.Connection) -> str:
     marker = connection.execute(
         "SELECT value FROM app_metadata WHERE key = 'initialized_at'"
     ).fetchone()
@@ -66,3 +78,4 @@ def validate_marker(connection: sqlite3.Connection) -> None:
             raise ValueError
     except (TypeError, ValueError):
         raise DatabaseError("Invalid database initialization marker") from None
+    return marker[0]

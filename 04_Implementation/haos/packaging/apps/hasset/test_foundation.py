@@ -87,7 +87,11 @@ class TestIngress(unittest.TestCase):
     build = {"version": "0.1.0-beta.1", "input_digest": "a" * 64, "architecture": "amd64"}
 
     def setUp(self):
-        self.client = create_app(self.build).test_client()
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.database = Path(temporary.name) / "hasset.sqlite3"
+        initialize(self.database)
+        self.client = create_app(self.build, database_path=self.database).test_client()
         self.headers = {"X-Ingress-Path": self.prefix, "X-Remote-User-Id": "sample-user"}
 
     def visit(self, path, headers=None, peer="172.30.32.2"):
@@ -150,8 +154,29 @@ class TestIngress(unittest.TestCase):
                     self.visit("/", {**self.headers, "X-Ingress-Path": prefix}).status_code, 403
                 )
 
-    def test_diagnostics_only_exposes_build_and_schema(self):
+    def test_diagnostics_exposes_persisted_initialization_marker(self):
+        with closing(sqlite3.connect(self.database)) as connection:
+            expected = connection.execute(
+                "SELECT value FROM app_metadata WHERE key = ?", ("initialized_at",)
+            ).fetchone()[0]
         response = self.visit("/diagnostics")
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json, {**self.build, "schema_version": 1})
+        self.assertEqual(
+            response.json, {**self.build, "schema_version": 1, "initialized_at": expected}
+        )
         self.assertEqual(response.headers["Cache-Control"], "no-store")
+
+    def test_diagnostics_does_not_create_missing_database(self):
+        self.database.unlink()
+        response = self.visit("/diagnostics")
+        self.assertEqual(response.status_code, 503)
+        self.assertFalse(self.database.exists())
+        self.assertNotIn(self.database.name, response.get_data(as_text=True))
+        self.assertEqual(response.headers["Cache-Control"], "no-store")
+
+    def test_diagnostics_rejects_invalid_marker(self):
+        with closing(sqlite3.connect(self.database)) as connection, connection:
+            connection.execute("UPDATE app_metadata SET value = ?", ("invalid-marker",))
+        response = self.visit("/diagnostics")
+        self.assertEqual(response.status_code, 503)
+        self.assertNotIn("invalid-marker", response.get_data(as_text=True))
