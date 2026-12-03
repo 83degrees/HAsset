@@ -287,7 +287,7 @@ Use the [deployment runbook](../08_Deployment/HASSET_APP_DEPLOYMENT_RUNBOOK.md) 
 - Linear team: `ASTV`.
 - Initiative/product context: `HAsset`.
 - Initial monthly project: `HAsset 2026.12`.
-- Repository: `83degrees/HAsset`. Current visibility is private. The approved operating model calls for permanent public visibility after initial publication review and separate explicit authority.
+- Repository: `83degrees/HAsset`. Current visibility is public following the separately authorised initial publication recorded under `ASTV-379`; public-repository hygiene remains mandatory.
 - Governance: the existing projected Central Governance is authoritative; HAsset defines no parallel product governance.
 - Release model: SemVer from `v0.1.0` toward `v1.0.0`, separate from monthly Linear projects.
 
