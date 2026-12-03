@@ -1,0 +1,127 @@
+"""Native smoke fixtures. Run only against disposable Docker volumes."""
+
+import hashlib
+import os
+from pathlib import Path
+import shutil
+import sqlite3
+import stat
+import sys
+
+DATA = Path("/data")
+APP_DIR = DATA / "hasset"
+DATABASE = APP_DIR / "hasset.sqlite3"
+OPTIONS = DATA / "options.json"
+APP_ID = 10001
+
+
+def metadata(path):
+    info = path.stat()
+    return info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)
+
+
+def copy_restored_data():
+    source = Path("/source")
+    shutil.copytree(source, DATA, symlinks=True, dirs_exist_ok=True)
+    source_db = source / "hasset" / DATABASE.name
+    assert metadata(source_db)[:2] == (APP_ID, APP_ID)
+    assert metadata(DATABASE) == (0, 0, metadata(source_db)[2])
+    assert metadata(APP_DIR) == (0, 0, 0o700)
+    assert metadata(OPTIONS) == (0, 0, 0o640)
+    assert OPTIONS.read_bytes() == b"{}\n"
+    source_journal = source_db.with_name(DATABASE.name + "-journal")
+    if source_journal.exists():
+        journal = DATABASE.with_name(DATABASE.name + "-journal")
+        assert metadata(journal) == (0, 0, metadata(source_journal)[2])
+        assert journal.read_bytes() == source_journal.read_bytes()
+
+
+def make_hot_journal():
+    assert (os.geteuid(), os.getegid()) == (APP_ID, APP_ID)
+    connection = sqlite3.connect(DATABASE, isolation_level=None)
+    connection.execute("BEGIN IMMEDIATE")
+    connection.executemany(
+        "INSERT INTO controllers (id,code,display_name,description) VALUES (?,?,?,?)",
+        [(f"hot{n}", f"hot{n}", "Fixture", "a" * 3000) for n in range(60)],
+    )
+    connection.commit()
+    connection.execute("PRAGMA cache_size=3")
+    connection.execute("BEGIN IMMEDIATE")
+    connection.execute("UPDATE controllers SET description=?", ("b" * 3000,))
+    journal = DATABASE.with_name(DATABASE.name + "-journal")
+    # A nonzero signature confirms SQLite spilled dirty pages to the database.
+    with journal.open("rb") as file:
+        assert file.read(8) == bytes.fromhex("d9d505f920a163d7")
+    os._exit(0)
+
+
+def verify_hot_recovery():
+    assert (os.geteuid(), os.getegid()) == (APP_ID, APP_ID)
+    with sqlite3.connect(DATABASE) as connection:
+        assert connection.execute(
+            "SELECT count(*) FROM controllers WHERE description=?", ("a" * 3000,)
+        ).fetchone() == (60,)
+        assert connection.execute("SELECT count(*) FROM controllers").fetchone() == (
+            60,
+        )
+    assert not DATABASE.with_name(DATABASE.name + "-journal").exists()
+
+
+def exercise_catalogue(phase):
+    from hasset.catalogue import Catalogue
+
+    assert (os.geteuid(), os.getegid()) == (APP_ID, APP_ID)
+    assert metadata(APP_DIR) == (APP_ID, APP_ID, 0o700)
+    assert metadata(DATABASE) == (APP_ID, APP_ID, 0o600)
+    store = Catalogue()
+    if phase == "populate":
+        record_id = store.save_register(
+            "controllers", {"code": "fixture", "display_name": "Before restore"}
+        )
+        assert store.get("controllers", record_id)["revision"] == 1
+        print(record_id)
+    else:
+        record_id = sys.argv[2]
+        original = store.get("controllers", record_id)
+        assert original["display_name"] == "Before restore"
+        store.save_register(
+            "controllers",
+            {**dict(original), "display_name": "After restore"},
+            record_id,
+        )
+        changed = store.get("controllers", record_id)
+        assert (changed["display_name"], changed["revision"]) == ("After restore", 2)
+        store.delete_register("controllers", record_id, changed["revision"])
+        assert store.get("controllers", record_id) is None
+
+
+def main():
+    action = sys.argv[1]
+    if action == "configure":
+        assert metadata(DATABASE)[:2] == (APP_ID, APP_ID)
+        DATABASE.chmod(int(sys.argv[2], 8))
+        if not OPTIONS.exists():
+            OPTIONS.write_bytes(b"{}\n")
+            OPTIONS.chmod(0o640)
+    elif action == "copy":
+        copy_restored_data()
+    elif action == "fingerprint":
+        with DATABASE.open("rb") as file:
+            print(hashlib.file_digest(file, "sha256").hexdigest())
+    elif action == "verify":
+        assert metadata(DATABASE) == (APP_ID, APP_ID, 0o600)
+        assert metadata(APP_DIR) == (APP_ID, APP_ID, 0o700)
+        assert metadata(OPTIONS) == (0, 0, 0o640)
+        assert OPTIONS.read_bytes() == b"{}\n"
+    elif action in ("populate", "restore"):
+        exercise_catalogue(action)
+    elif action == "make-hot":
+        make_hot_journal()
+    elif action == "verify-hot":
+        verify_hot_recovery()
+    else:
+        raise SystemExit("Unknown fixture action")
+
+
+if __name__ == "__main__":
+    main()

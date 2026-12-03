@@ -52,7 +52,7 @@ jobs:
       - name: Build the exact schema 1 baseline and failed Beta for migration comparison
         env:
           FOUNDATION: 9f0c9768bf13222912aa98554e6535382a1f075b
-          FAILED_BETA: c2a644eef40006892e2b0e4aaea03b7497c2b542
+          FAILED_BETA: 34f4447a90eab7f5b44ab916dedff3caa24e8a0a
         run: |
           set -euo pipefail
           git fetch --no-tags --depth=1 origin "$FOUNDATION" "$FAILED_BETA"
