@@ -29,12 +29,13 @@ def main() -> None:
         raise SystemExit("App failed to start listening")
 
     if sys.argv[1] == "allowed":
+        schema_version = int(sys.argv[2]) if len(sys.argv) > 2 else 2
         with open("/opt/hasset/build.json", encoding="utf-8") as identity:
             assert status == 200
             diagnostics = json.loads(body)
             initialized_at = diagnostics.pop("initialized_at")
             assert datetime.fromisoformat(initialized_at).utcoffset() == timedelta(0)
-            assert diagnostics == {**json.load(identity), "schema_version": 2}
+            assert diagnostics == {**json.load(identity), "schema_version": schema_version}
         assert request("/diagnostics", {"X-Ingress-Path": PREFIX})[0] == 403
         status, body = request("/reconciliation", HEADERS)
         assert status == 200 and b"<h1>Reconciliation</h1>" in body
