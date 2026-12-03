@@ -2,11 +2,11 @@
 
 ## 1. Authority and state
 
-This document is the authoritative architecture for HAsset’s target design established by `ASTV-377` and its v0.1.0 foundation approved through `ASTV-378`.
+This document is the authoritative architecture for HAsset’s target design established by `ASTV-377`, its v0.1.0 foundation approved through `ASTV-378`, its v0.1.0 client-support boundary amended through `ASTV-381`, and its reference-register design extended through `ASTV-382`.
 
 The design is an **approved target**. It is not a description of current runtime implementation. At the start of `ASTV-377`, the repository contained only the governance projection and a short README; HAsset application source, database, App packaging and deployment evidence did not exist.
 
-The accepted DDRs preserve the baseline decisions. [DDR-08-004](../02_Decisions/DDR-08-004-foundation-deployment-and-recovery.md) records the foundation deployment and recovery trade-offs.
+The DDRs preserve the durable decisions. [DDR-08-004](../02_Decisions/DDR-08-004-foundation-deployment-and-recovery.md) records the foundation deployment and recovery trade-offs. [DDR-08-005](../02_Decisions/DDR-08-005-v010-ios-ingress-compatibility-limitation.md) records the v0.1.0 iOS Ingress compatibility limitation. [DDR-08-006](../02_Decisions/DDR-08-006-reference-register-schema-and-extensible-model-attributes.md) records the relational reference-register and configurable model-attribute design.
 
 ## 2. Product intent and boundaries
 
@@ -46,14 +46,47 @@ All models, assets, expected entities and logical groups have immutable internal
 
 ### 4.1 Reference registers
 
-HAsset maintains separate registers for:
+HAsset maintains four independent registers:
 
 - manufacturers;
 - device classes;
 - controllers; and
 - group classes.
 
-Each register enforces a unique code within that register. Codes are not assumed globally unique across registers. Device-class configuration determines which model attributes are identifying and which are descriptive. Manufacturer configuration supplies the permitted model-number range.
+Each record has an immutable, application-generated UUID internal ID, a code, display name, optional description and positive integer revision used to reject stale edits. A code is nonempty lowercase ASCII alphanumeric (`[a-z0-9]+`) and unique within its own register; the same code may exist in different registers. Display names are nonempty after trimming. Empty optional descriptions are stored as `NULL`.
+
+A manufacturer additionally owns one inclusive integer interval, `model_number_min` through `model_number_max`. The lower bound must not exceed the upper bound, and no two manufacturer intervals may touch or overlap: for every other manufacturer, either the new maximum is less than the existing minimum or the new minimum is greater than the existing maximum. Model numbers remain manually assigned. HAsset supplies no real manufacturers, codes or ranges.
+
+A device class owns zero or more model-attribute definitions as linked records. Each definition has an immutable UUID, device-class foreign key, code unique within that device class, display name, optional description, value type (`text`, `number`, `boolean` or `choice`), required flag, classification (`identifying` or `descriptive`), nonnegative display order unique within the device class, optional numeric unit, and revision. A numeric unit is permitted only for `number`; `choice` requires at least one choice before the definition may be used by a model. Definition codes use `[a-z0-9]+` as stable machine keys within their device class.
+
+A choice-list definition owns ordered choices. Each choice has an immutable UUID, owning-definition foreign key, stable code unique within that definition, nonempty display label, nonnegative display order unique within the definition, and revision. Choice codes use `[a-z0-9]+`. Future model values reference the choice UUID rather than copying a mutable label or positional index.
+
+Controllers are logical controller classifications. They are not Home Assistant integrations, integration instances or devices and remain independent of manufacturer and device class. Group classes are likewise independent of controller and device class. Group membership and nesting do not enter this increment.
+
+#### 4.1.1 Relational schema and integrity
+
+Schema 2 adds `manufacturers`, `device_classes`, `controllers`, `group_classes`, `device_class_attribute_definitions` and `device_class_attribute_choices`. All tables use immutable text UUID primary keys and the common code/name/description/revision checks above. Register code uniqueness is a separate `UNIQUE(code)` constraint on each register. Attribute definitions use `UNIQUE(device_class_id, code)` and `UNIQUE(device_class_id, display_order)`; choices use `UNIQUE(attribute_definition_id, code)` and `UNIQUE(attribute_definition_id, display_order)`.
+
+| Table | Additional columns | Principal constraints |
+| --- | --- | --- |
+| `manufacturers` | `model_number_min INTEGER`, `model_number_max INTEGER` | Both values have SQLite integer storage type; minimum is not greater than maximum; inclusive interval does not overlap any other manufacturer. |
+| `device_classes` | None | Register-local code uniqueness. |
+| `controllers` | None | Register-local code uniqueness. |
+| `group_classes` | None | Register-local code uniqueness. |
+| `device_class_attribute_definitions` | `device_class_id`, `value_type`, `is_required`, `classification`, `display_order`, `numeric_unit` | Owner exists; type and classification are from their closed sets; Boolean flag is `0` or `1`; order is a nonnegative integer; unit is `NULL` unless type is `number`. |
+| `device_class_attribute_choices` | `attribute_definition_id`, `code`, `display_label`, `display_order` | Owner exists and has type `choice`; label is nonempty after trimming; order is a nonnegative integer. |
+
+Database `CHECK` constraints enforce positive revisions, trimmed nonempty names and labels, integer/Boolean domains, closed enumerations and the code grammar using `length(code) > 0 AND code NOT GLOB '*[^a-z0-9]*'`. Optional blank text is normalised to `NULL` before persistence. Binary uniqueness is sufficient because only lowercase ASCII codes are valid.
+
+Attribute definitions reference device classes with `ON UPDATE RESTRICT ON DELETE RESTRICT`. Choices reference their definitions with the same behaviour. Foreign keys are enabled on every connection. Deletion therefore fails while a dependent definition or choice exists, and future domain tables must use restrictive foreign keys rather than cascading catalogue identity. The application translates constraint failures into field-specific, actionable messages; database constraints remain the final race-safe authority.
+
+Two database triggers, covering manufacturer insert and range update, reject an interval when the inclusive-overlap predicate is true for another manufacturer. Additional triggers prevent primary-key or owner changes, reject choices whose owner is not a choice-list definition, and reject changing a definition away from `choice` while choices exist. All mutations use `BEGIN IMMEDIATE`, re-read dependencies and the submitted revision inside the transaction, apply the change, then commit. SQLite's single-writer lock plus the unique constraints and triggers makes concurrent uniqueness and overlap checks authoritative rather than relying on a preflight query. Updates increment `revision`; a stale submitted revision causes no mutation and asks the user to reload.
+
+#### 4.1.2 Dependency-safe changes
+
+An unreferenced code may be edited. Once a register or attribute-definition code contributes to a model, asset, expected identifier or rule, changing it requires the Section 5 impact preview and explicit confirmation; until that capability exists the write path rejects the change. Manufacturer range edits must also prove that every existing model number remains inside the proposed interval. Deletion is rejected while any dependent record exists.
+
+Display name, description and display order changes do not alter stored model values. Changing an attribute's type, required flag, identifying/descriptive classification, unit, owning device class, or choice population can change validity or identity. Once model values exist, such a change must run a complete compatibility and identifier-impact analysis and commit all accepted effects atomically; the Settings increment blocks it until the Models increment supplies that capability. Attribute-definition ownership is immutable. A choice label may change because values reference its UUID; choice code changes and choice deletion are blocked once referenced.
 
 ### 4.2 Models
 
@@ -64,6 +97,8 @@ A model holds:
 - identifying attributes used by the configured model mask;
 - descriptive attributes that do not affect identity unless a later accepted rule explicitly makes them identifying; and
 - zero or more expected entity definitions.
+
+Manufacturer and model number are core model fields rather than configurable attributes. Model attribute values belong to the model; physical assets inherit those specifications and do not duplicate them. The Models increment must enforce one value at most per `(model, attribute definition)`, require the definition to belong to the model's device class, require every mandatory definition, validate the declared value type, and reference a choice UUID owned by the same choice-list definition. It must preserve the manufacturer-range and per-manufacturer model-number uniqueness rules transactionally. These future references must target immutable internal IDs and use restrictive deletion; this design does not create placeholder model or value tables.
 
 The existing lighting convention is only the initial configured pattern: device class + manufacturer + manually assigned model number, followed at asset level by a two-digit sequence. Fitting, wattage, colour, temperature and dimming remain descriptive in that initial configuration. Manufacturer and controller remain independent concepts.
 
@@ -115,6 +150,8 @@ A rule change follows a preview-before-commit workflow:
 5. commit the rule and affected expected values atomically to HAsset, retaining identifier history.
 
 Model-number and asset-sequence assignment likewise validate before commit. Suggestions are conveniences, never authority to bypass a user choice or uniqueness checks.
+
+Register and attribute codes are technical inputs to later rule evaluation, but this increment does not implement naming rules or identifier recalculation. A change that could affect an existing identifier is unavailable until the preview workflow can enumerate every affected value, detect collisions and commit the confirmed result atomically. Renaming a display label does not itself change a code or identifier.
 
 ## 6. Discovery, association and exclusions
 
@@ -169,6 +206,8 @@ Audit history records changes to models, assets, naming rules and expected IDs a
 
 The browser interface is desktop first, with tables, filtering, sorting, searching and validated bulk workflows. It remains usable on mobile without requiring desktop-equivalent density.
 
+Mobile usability remains a product requirement beyond v0.1.0. For v0.1.0 acceptance only, HAsset defers support for Ingress rendering on physical iPhone in the Home Assistant Companion app and Safari because the observed panel can flash and then render blank. These affected client paths are not supported for v0.1.0, their failed result must remain recorded, and HAsset must not claim general iOS support. The limitation is tracked for evidence-led resolution in `ASTV-380` and does not weaken Ingress security, runtime identity, persistence, native custom-repository installation or recovery requirements. Supported browser paths must still provide a usable adaptive layout at narrow viewport widths.
+
 Primary navigation is:
 
 1. Overview
@@ -181,15 +220,25 @@ Primary navigation is:
 
 In v0.1.0 each section is a navigable placeholder. A shared server-rendered layout uses a spreadsheet-oriented visual hierarchy, keyboard-accessible navigation, visible focus and an adaptive layout that remains usable on narrow screens. Theme follows the browser preference with a local light/dark override. The stable and Beta builds of the shell use the same UI and navigation.
 
-The later product design places reference-register and naming-rule management in Settings. Register screens provide CRUD, filter, search and sort operations. Deletion is prevented where unresolved dependencies exist; asset retirement is used instead of destructive deletion where identity/history must remain.
+Settings contains a separate screen for each of Manufacturers, Device classes, Controllers and Group classes. Each screen provides create, view, edit and dependency-safe delete; case-insensitive search across code, display name and description; field filters; and explicit ascending/descending sorting with a stable internal-ID tie-break. Device-class detail manages its attribute definitions independently, and a choice-type definition has a nested ordered choice editor. All lists start empty; no production seed data or inferred defaults are shown.
+
+Forms use associated labels, instructions, keyboard-operable controls, visible focus, error summaries linked to invalid fields and status text announced to assistive technology. Tables retain headers and usable actions on desktop and adapt to labelled stacked rows or horizontal scrolling at narrow widths without hiding data or requiring pointer-only interaction. Validation messages state the conflicting field and corrective action without exposing SQL, credentials or internal exception details. Destructive actions name the record, require explicit confirmation and explain blocking dependencies.
+
+Read routes use `GET`; state changes use explicit `POST` commands followed by redirect-after-success. Every mutation is server-side validated and protected by a synchronizer CSRF token bound to a short-lived signed session cookie. The application generates its signing secret cryptographically at process start, never logs or exposes it, marks the cookie `Secure`, `HttpOnly` and `SameSite=Strict`, and invalidates outstanding forms after restart. Mutations additionally require the authenticated Ingress request context already defined in Section 11.2 and reject an inconsistent `Origin` or `Referer` when supplied. No write occurs through a `GET`, and no form carries Home Assistant credentials or Ingress tokens.
+
+Each accepted command runs in one `BEGIN IMMEDIATE` transaction containing revision, uniqueness, overlap and dependency checks plus the mutation. Expected validation conflicts return the form with retained non-secret input and actionable messages; unexpected persistence errors roll back and return a correlation identifier while detailed non-secret diagnostics remain in application logs. This write path grants no Home Assistant or Supervisor API permission and does not change the existing Ingress-only boundary.
 
 ## 10. Persistence, lifecycle and recovery
 
 The foundation uses Python’s standard `sqlite3` module and SQLite rollback journaling in `DELETE` mode. The database is `/data/hasset/hasset.sqlite3` on Supervisor’s App-private persistent mount. Supervisor owns its App options at `/data/options.json`. v0.1.0 has empty options and no secrets or runtime configuration file. The image contains code and default settings only. The App process can write to its own directory under `/data`; no Home Assistant configuration or shared folder is mounted.
 
-Schema 1 consists of a single internal `app_metadata` table with `key TEXT NOT NULL PRIMARY KEY` and `value TEXT NOT NULL`, seeded with an immutable UTC `initialized_at` timestamp. `PRAGMA user_version` holds the schema version and is independent of the App version. Asset, model and other domain tables are later work.
+Schema 1 consists of a single internal `app_metadata` table with `key TEXT NOT NULL PRIMARY KEY` and `value TEXT NOT NULL`, seeded with an immutable UTC `initialized_at` timestamp. Schema 2 adds only the six reference-register and attribute-definition tables and their indexes and triggers defined in Section 4.1. `PRAGMA user_version` holds the schema version and is independent of the App version. Model, value, asset, entity and group-membership tables remain later work.
 
 Run ordered, bundled, forward-only migrations once at startup before serving. Enable foreign keys on connections. Use an explicit `BEGIN IMMEDIATE` transaction for each migration, with the version check, schema change and version increment committed together. Initialise a missing database once. An existing database with an unknown layout, a newer schema version, corruption or failed migration stops startup with a non-secret diagnostic and the existing data preserved. Restart and compatible image updates open the same file and keep the original initialisation marker. Startup has no fallback to an empty database after a failure.
+
+The schema 1-to-2 migration revalidates `user_version = 1` and the expected `app_metadata` shape inside its transaction, creates the new empty structures, verifies their foreign-key and integrity checks, sets `user_version = 2`, and commits. It neither rewrites nor reseeds `app_metadata`; the original `initialized_at` value is preserved byte-for-byte. A failure rolls back the entire migration and leaves schema 1 and its marker intact. Synthetic register fixtures belong only in tests.
+
+The implementation increment must test fresh schema 2 creation and schema 1 upgrade; exact marker preservation; restart persistence; code, field-domain, endpoint-overlap and stale-revision rejection; concurrent uniqueness and range attempts; restrictive dependency and attribute/choice ownership behaviour; empty initial registers; atomic rollback; CSRF and Ingress write rejection; and accessible form errors and adaptive list interaction. Tests use synthetic data only. Runtime installation, migration of the authorised Beta database and recovery evidence require their own later governed authority.
 
 Use Supervisor `backup: cold` and Home Assistant’s HAsset-only backup/restore. Include all App-private data and options. Keep the pre-update backup and a protected copy accessible during recovery. Restore the previous App and its matching data together if reverting an incompatible schema. A restore can discard HAsset changes since that backup, so record the recovery point and obtain restoration authority. The [HAsset deployment runbook](../08_Deployment/HASSET_APP_DEPLOYMENT_RUNBOOK.md) defines recovery and verification.
 
@@ -215,6 +264,8 @@ Bind Gunicorn on the container network. Before routing, accept only the document
 
 Use a validated Supervisor-supplied `X-Ingress-Path` as the WSGI script prefix after those checks. Accept a path-only prefix within Home Assistant’s Ingress namespace and reject absent or malformed values. Generate app URLs with Flask routing under that prefix. Verify navigation, scoped styles/assets, refresh on a nested page and any redirects through the actual Ingress URL. Avoid logging the prefix, session values or user headers.
 
+The first write-capable Settings increment retains this boundary and adds the Section 9 CSRF, origin, form-validation and atomic-command controls. It does not add a product login, accept browser-asserted identity, expose a direct route or request any Home Assistant API grant. Because `panel_admin: true` is the current access policy, HAsset does not introduce a second role database; any later need for differentiated HAsset roles requires a separate accepted design and a supported authoritative identity/role source.
+
 ### 11.3 Repository, candidates and operational evidence
 
 The initial Beta environment is `ha-starburst`, using `https://github.com/83degrees/HAsset#beta`. The approved stable delivery route uses `https://github.com/83degrees/HAsset#main` after a separately authorised stable release. Supervisor derives the repository/App identity from the exact source URL. Keep each channel’s source fixed, and treat a move between channels as a separate deployment with verified data-transfer and recovery steps. Use one HAsset channel per environment. The stable environment remains unselected and is required before any stable deployment.
@@ -236,7 +287,7 @@ Use the [deployment runbook](../08_Deployment/HASSET_APP_DEPLOYMENT_RUNBOOK.md) 
 - Linear team: `ASTV`.
 - Initiative/product context: `HAsset`.
 - Initial monthly project: `HAsset 2026.12`.
-- Repository: `83degrees/HAsset`. Current visibility is private. The approved operating model calls for permanent public visibility after initial publication review and separate explicit authority.
+- Repository: `83degrees/HAsset`. Current visibility is public following the separately authorised initial publication recorded under `ASTV-379`; public-repository hygiene remains mandatory.
 - Governance: the existing projected Central Governance is authoritative; HAsset defines no parallel product governance.
 - Release model: SemVer from `v0.1.0` toward `v1.0.0`, separate from monthly Linear projects.
 
@@ -247,7 +298,8 @@ The following are intentionally unresolved and are not implementation authority:
 - supported Home Assistant APIs, authentication path, registry fields and stable correlation identifiers;
 - group-membership and nested-group capability detection;
 - exact base image digest, dependency pins and package manifest content for the implementation candidate;
-- domain database schemas and retention beyond the foundation;
+- Models, model-attribute values, assets, entities, groups, memberships and their audit/retention schemas beyond the schema 2 reference-register structures;
+- numeric model-attribute precision/range and optional text-value length or format rules, to be decided with the Models increment before values are persisted;
 - stable target environment and candidate-specific deployment, persistence and recovery evidence;
 - Excel interchange schema, workbook versioning and mapping from the original workbook;
 - exact Home Assistant entity-ID validation grammar and version compatibility policy;
@@ -260,15 +312,15 @@ The table traces the `ASTV-377` decisions to architecture sections and their rel
 | # | Decision topic | Architecture section(s) | Profile section(s) | DDR |
 | ---: | --- | --- | --- | --- |
 | 1 | Physical identity; multiple HA devices; entity capabilities | 2, 4.3, 4.4 | Purpose; Scope | DDR-08-001 |
-| 2 | Model reference; identifying versus descriptive attributes | 4.1, 4.2 | Purpose; Scope | DDR-08-001 |
-| 3 | Manual manufacturer-ranged model number | 4.1, 4.2, 5 | Scope | DDR-08-001 |
+| 2 | Model reference; identifying versus descriptive attributes | 4.1, 4.2 | Purpose; Scope | DDR-08-001; DDR-08-006 |
+| 3 | Manual manufacturer-ranged model number | 4.1, 4.2, 5 | Scope | DDR-08-001; DDR-08-006 |
 | 4 | Per-model sequence suggestion and override validation | 4.3, 5 | Scope | DDR-08-001 |
 | 5 | Primary/secondary entity suffixing | 4.4 | Implementation namespace | DDR-08-001 |
 | 6 | Model entity definitions and asset exceptions | 4.2, 4.4 | Scope | DDR-08-001 |
 | 7 | Logical group identity | 4.5 | Scope | DDR-08-001 |
 | 8 | Many-to-many and supported nesting | 4.5 | Scope | DDR-08-001 |
 | 9 | Configurable patterns; lighting initial configuration | 4.2, 5 | Scope | DDR-08-001 |
-| 10 | Separate coded reference registers | 4.1 | Scope | DDR-08-001 |
+| 10 | Separate coded reference registers | 4.1 | Scope | DDR-08-001; DDR-08-006 |
 | 11 | Immutable internal IDs | 4, 4.3 | Scope | DDR-08-001 |
 | 12 | Expected/actual separation and user decision | 2, 7 | Purpose; Boundaries | DDR-08-002 |
 | 13 | Discover/register/associate/exclude | 6 | Scope | DDR-08-002 |
@@ -289,10 +341,14 @@ The table traces the `ASTV-377` decisions to architecture sections and their rel
 | 28 | Python and SQLite | 3, 10 | Dependencies; Deployable units | DDR-08-003 |
 | 29 | Desktop-first browser UI, mobile usable | 3, 9 | Scope | — |
 | 30 | Navigation | 9 | Scope | — |
-| 31 | Register CRUD/filter/search/sort; dependency-safe deletion | 9 | Scope | — |
+| 31 | Register CRUD/filter/search/sort; dependency-safe deletion | 4.1, 9, 10 | Scope | DDR-08-006 |
 | 32 | Retirement; no identity/sequence reuse | 4.3, 9 | Scope | DDR-08-001 |
 | 33 | Failed refresh retains last good snapshot | 7 | — | DDR-08-002 |
 | 34 | Consolidated filtered side-by-side discrepancies | 7 | Scope | DDR-08-002 |
 | 35 | Validated HAsset-only bulk edit | 6, 7, 9 | Scope; Boundaries | DDR-08-002 |
 | 36 | ID rules and duplicate validation | 4.4, 5 | Scope; Implementation namespace | DDR-08-001 |
 | 37 | Rule impact preview and ID history | 5, 8 | Scope | DDR-08-001 |
+| 38 | v0.1.0 physical-iPhone Companion and Safari Ingress limitation | 9 | Scope | DDR-08-005 |
+| 39 | Schema 2 register constraints and mutually exclusive manufacturer ranges | 4.1, 10 | Scope; Dependencies | DDR-08-006 |
+| 40 | Linked configurable attribute and choice identities with future Models contract | 4.1, 4.2 | Purpose; Scope | DDR-08-006 |
+| 41 | Authenticated, CSRF-protected and atomic Settings write path | 9, 11.2 | Scope; Boundaries | DDR-08-006 |

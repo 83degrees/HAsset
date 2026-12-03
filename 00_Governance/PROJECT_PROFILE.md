@@ -1,6 +1,6 @@
 # PROJECT_PROFILE: HAsset
 
-The product baseline and v0.1.0 foundation are approved targets. HAsset has no deployed runtime.
+The product baseline and v0.1.0 foundation are approved targets. A v0.1.0 Beta candidate is installed for governed validation; Linear and approved production evidence remain authoritative for its exact runtime state.
 
 ## Product identity
 
@@ -18,7 +18,7 @@ HAsset helps Home Assistant users maintain an expected catalogue of physical ass
 
 ## Scope
 
-- In scope — catalogue and reference registers, naming rules, read-only discovery and reconciliation, audit history, validated Excel interchange, and a desktop-first, mobile-usable interface through Home Assistant sidebar Ingress.
+- In scope — catalogue and reference registers, naming rules, read-only discovery and reconciliation, audit history, validated Excel interchange, and a desktop-first interface through Home Assistant sidebar Ingress. Mobile usability remains a product target; version-specific client support is defined by the approved architecture.
 - Out of scope — Home Assistant writes, live readings and state history, automatic adoption of observed values, multi-instance deployments, external hosting, an external database, and a product-specific external login.
 - Foundation scope — the v0.1.0 App shell and persistent database initialisation. Catalogue and registry features are later product work. [Foundation architecture](../01_Architecture/HASSET_ARCHITECTURE.md#11-foundation-deployment-architecture-and-security-boundary)
 
