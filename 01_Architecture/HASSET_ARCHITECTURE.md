@@ -246,18 +246,16 @@ The following are intentionally unresolved and are not implementation authority:
 
 - supported Home Assistant APIs, authentication path, registry fields and stable correlation identifiers;
 - group-membership and nested-group capability detection;
-- Home Assistant App slug, Python web framework, module/package names and process topology;
-- App build/image inputs, configuration schema and root manifest content;
-- SQLite schema, migrations, storage/data paths, transaction strategy, retention and corruption handling;
-- concrete Home Assistant environment(s), Beta association, stable repository source and evidence capture;
-- backup validation, update preservation and rollback/recovery procedure;
+- exact base image digest, dependency pins and package manifest content for the implementation candidate;
+- domain database schemas and retention beyond the foundation;
+- stable target environment and candidate-specific deployment, persistence and recovery evidence;
 - Excel interchange schema, workbook versioning and mapping from the original workbook;
 - exact Home Assistant entity-ID validation grammar and version compatibility policy;
 - audit retention/compaction policy and export layout/versioning.
 
 ## 14. Decision traceability
 
-The table records every agreed `ASTV-377` decision against authoritative deliverables. “Profile” means `00_Governance/PROJECT_PROFILE.md`; DDR references point to accepted durable rationale records.
+The table traces the `ASTV-377` decisions to architecture sections and their related Project Profile declarations where applicable. The DDR column identifies the relevant decision records.
 
 | # | Decision topic | Architecture section(s) | Profile section(s) | DDR |
 | ---: | --- | --- | --- | --- |
@@ -276,7 +274,7 @@ The table records every agreed `ASTV-377` decision against authoritative deliver
 | 13 | Discover/register/associate/exclude | 6 | Scope | DDR-08-002 |
 | 14 | Reconciliation scope; no live states | 2, 7 | Scope; Out of scope | DDR-08-002 |
 | 15 | Strictly read-only Home Assistant | 2, 3, 7 | Scope; Boundaries | DDR-08-002 |
-| 16 | User refresh, snapshot, timestamp | 7 | Production/evidence route | DDR-08-002 |
+| 16 | User refresh, snapshot, timestamp | 7 | Scope | DDR-08-002 |
 | 17 | Persistent reversible exclusions | 6 | Scope | DDR-08-002 |
 | 18 | Validated/reviewed Excel import | 8 | Scope; Dependencies | — |
 | 19 | Excel export | 8 | Scope | — |
@@ -284,16 +282,16 @@ The table records every agreed `ASTV-377` decision against authoritative deliver
 | 21 | Persistent DB and HA backup/restore | 3, 10 | Boundaries; Production route | DDR-08-003 |
 | 22 | One HA instance per deployment | 2 | Purpose; Scope | DDR-08-003 |
 | 23 | HA App, Ingress, no external hosting/DB/login | 3, 11 | Purpose; Deployable units | DDR-08-003 |
-| 24 | Linear team, initiative and monthly project | 12 | Product identity; Linear routing | — |
+| 24 | Linear team, initiative and monthly project | 12 | Linear work routing | — |
 | 25 | Repository private initially; separately authorised permanent public transition | 11, 12 | Product identity; App deployment | DDR-08-003; proposed DDR-08-004 |
-| 26 | Existing central governance | 12 | Current/target state | — |
-| 27 | SemVer from v0.1.0 independent of monthly projects | 10, 12 | Product identity | — |
+| 26 | Existing central governance | 12 | — | — |
+| 27 | SemVer from v0.1.0 independent of monthly projects | 12 | — | — |
 | 28 | Python and SQLite | 3, 10 | Dependencies; Deployable units | DDR-08-003 |
 | 29 | Desktop-first browser UI, mobile usable | 3, 9 | Scope | — |
 | 30 | Navigation | 9 | Scope | — |
 | 31 | Register CRUD/filter/search/sort; dependency-safe deletion | 9 | Scope | — |
 | 32 | Retirement; no identity/sequence reuse | 4.3, 9 | Scope | DDR-08-001 |
-| 33 | Failed refresh retains last good snapshot | 7 | Dependencies; Evidence route | DDR-08-002 |
+| 33 | Failed refresh retains last good snapshot | 7 | — | DDR-08-002 |
 | 34 | Consolidated filtered side-by-side discrepancies | 7 | Scope | DDR-08-002 |
 | 35 | Validated HAsset-only bulk edit | 6, 7, 9 | Scope; Boundaries | DDR-08-002 |
 | 36 | ID rules and duplicate validation | 4.4, 5 | Scope; Implementation namespace | DDR-08-001 |
