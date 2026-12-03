@@ -6,7 +6,7 @@ This document is the authoritative architecture for HAsset's agreed target desig
 
 The design is an **approved target**. It is not a description of current runtime implementation. At the start of `ASTV-377`, the repository contained only the governance projection and a short README; HAsset application source, database, App packaging and deployment evidence did not exist.
 
-The architecture deliberately leaves implementation details unresolved where the governing issue supplied no decision. Accepted DDRs preserve the three significant durable design constraints without inventing alternatives or comparative rationale.
+ASTV-378 proposes the v0.1.0 foundation described below for human review. The product baseline remains approved through ASTV-377. Accepted DDRs preserve the baseline decisions, and [DDR-08-004](../02_Decisions/DDR-08-004-foundation-deployment-and-recovery.md) records the proposed foundation deployment and recovery trade-offs.
 
 ## 2. Product intent and boundaries
 
@@ -31,14 +31,14 @@ The target is a self-contained Home Assistant App implemented in Python, using S
 | Component | Target responsibility | Boundary |
 | --- | --- | --- |
 | Ingress web interface | Desktop-first tables, filters, sorting, searching, bulk workflows and mobile-usable access | Relies on Home Assistant Ingress; no separate external login. |
-| Application/API layer | Coordinates commands, validation, previews, imports/exports, refresh and queries | Python target; framework and process topology unresolved. |
+| Application/API layer | Coordinates commands, validation, previews, imports/exports, refresh and queries | Python and Flask with server-rendered Jinja; the foundation uses one Gunicorn worker. |
 | Catalogue service | Maintains reference registers, models, assets, expected entities, groups and memberships | Writes only to HAsset persistence. |
 | Naming and identity service | Evaluates configurable masks and suffix rules, allocates suggestions, validates ranges/duplicates, and previews rule impact | Does not apply identifiers in Home Assistant. |
 | Reconciliation service | Compares expected catalogue with the last successful actual snapshot and produces consolidated discrepancies | Deterministic comparison; does not mutate either side. |
 | Read-only Home Assistant adapter | On explicit refresh, retrieves supported device/entity registry metadata, areas and group membership where available | No Home Assistant mutation operations are permitted. Exact API/auth route unresolved. |
 | Excel adapter | Validates, previews and commits supported imports; exports registers and reconciliation views | Exact workbook schema awaits original-workbook verification. |
 | Audit service | Records revisions to models, assets, naming rules and expected IDs and retains prior reconciliation results | Retention and compaction policy unresolved. |
-| SQLite persistence | Stores the owned catalogue, configuration, exclusions, snapshots, discrepancies and audit history | Exact schema, data path, migration and recovery mechanics unresolved. |
+| SQLite persistence | Stores the owned catalogue, configuration, exclusions, snapshots, discrepancies and audit history | Foundation storage, schema versioning and recovery are defined in Section 10. Domain schemas are later work. |
 
 ## 4. Information model
 
@@ -179,23 +179,57 @@ Primary navigation is:
 6. Reconciliation
 7. Settings
 
-Settings includes reference-register and naming-rule management. Register screens provide CRUD, filter, search and sort operations. Deletion is prevented where unresolved dependencies exist; asset retirement is used instead of destructive deletion where identity/history must remain.
+In v0.1.0 each section is a navigable placeholder. A shared server-rendered layout uses a spreadsheet-oriented visual hierarchy, keyboard-accessible navigation, visible focus and an adaptive layout that remains usable on narrow screens. Theme follows the browser preference with a local light/dark override. The stable and Beta builds of the shell use the same UI and navigation.
+
+The later product design places reference-register and naming-rule management in Settings. Register screens provide CRUD, filter, search and sort operations. Deletion is prevented where unresolved dependencies exist; asset retirement is used instead of destructive deletion where identity/history must remain.
 
 ## 10. Persistence, lifecycle and recovery
 
-HAsset owns a persistent SQLite database that survives App restarts and updates. The database contains configuration, expected catalogue, actual snapshots, exclusions, discrepancies and audit history.
+The foundation uses Python’s standard `sqlite3` module and SQLite rollback journaling in `DELETE` mode. The database is `/data/hasset/hasset.sqlite3` on Supervisor’s App-private persistent mount. Supervisor owns its App options at `/data/options.json`. v0.1.0 has empty options and no secrets or runtime configuration file. The image contains code and default settings only. The App process can write to its own directory under `/data`; no Home Assistant configuration or shared folder is mounted.
 
-The database and required configuration must participate in Home Assistant-supported backup and restore. Exact storage paths, transaction/schema design, migrations, backup inclusion, restore verification and corruption recovery are unresolved and require governed implementation design.
+Schema 1 consists of a single internal `app_metadata` table with `key TEXT NOT NULL PRIMARY KEY` and `value TEXT NOT NULL`, seeded with an immutable UTC `initialized_at` timestamp. `PRAGMA user_version` holds the schema version and is independent of the App version. Asset, model and other domain tables are later work.
 
-Product versions use SemVer beginning at `v0.1.0` and progress toward `v1.0.0`. Versioning is independent of monthly Linear project organisation.
+Run ordered, bundled, forward-only migrations once at startup before serving. Enable foreign keys on connections. Use an explicit `BEGIN IMMEDIATE` transaction for each migration, with the version check, schema change and version increment committed together. Initialise a missing database once. An existing database with an unknown layout, a newer schema version, corruption or failed migration stops startup with a non-secret diagnostic and the existing data preserved. Restart and compatible image updates open the same file and keep the original initialisation marker. Startup has no fallback to an empty database after a failure.
 
-## 11. Deployment architecture and security boundary
+Use Supervisor `backup: cold` and Home Assistant’s HAsset-only backup/restore. Include all App-private data and options. Keep the pre-update backup and a protected copy accessible during recovery. Restore the previous App and its matching data together if reverting an incompatible schema. A restore can discard HAsset changes since that backup, so record the recovery point and obtain restoration authority. The [HAsset deployment runbook](../08_Deployment/HASSET_APP_DEPLOYMENT_RUNBOOK.md) defines recovery and verification.
 
-The target deployable unit is classified `haos_app` and uses the governed `app_repository` mechanism. Its future authoritative source belongs under `04_Implementation/haos/source/apps/<app>/`; root `repository.yaml` is permitted only as the required thin platform manifest once implementation exists.
+## 11. Foundation deployment architecture and security boundary
 
-The repository is private initially. A future public transition for deployment requires separate explicit authority and the publication controls in the Home Assistant App Deployment Standard. Making a repository private again cannot retract copies already fetched or cached. This issue authorises no publication, App installation, update, environment change or Home Assistant mutation.
+### 11.1 Scope, packaging and build
 
-Secrets and credentials are never repository content. HAsset relies on the Home Assistant-controlled Ingress and App environment; the exact authentication/API and App-private-data mechanisms remain unresolved.
+v0.1.0 delivers a startable HAOS App, sidebar shell and durable database initialisation. It grants zero Home Assistant API permissions. Registry connectivity, asset management, reconciliation, imports, exports and their data models wait for later governed work. The product’s Home Assistant boundary remains strictly read-only: future discovery may only read the agreed metadata on explicit refresh. The foundation has no Home Assistant or Supervisor API client, service calls, host or Docker access, device/registry mounts, automations, published ports, external hosting, external database or product login.
+
+| Item | Foundation design |
+| --- | --- |
+| Deployable unit | `haos_app` via `app_repository`. Display name and sidebar title HAsset, App slug and Python package `hasset`, sidebar icon `mdi:devices`. |
+| Paths | Thin `repository.yaml` at the repository root. The single App package is `04_Implementation/haos/source/apps/hasset/`, with `config.yaml`, `Dockerfile`, hashed Python lock file, launcher and `hasset/` Python sources/templates/static assets. Any independent build support belongs in `04_Implementation/haos/packaging/apps/`. |
+| Build | Supervisor builds locally from the App directory. Use a fixed multi-platform Official Python 3.13 slim Trixie base pinned by manifest digest, with exact hash-locked Flask 3.1, Jinja 3.1, Gunicorn and transitive dependencies. ASTV-379 chooses the supported patch versions and base digest and records both as part of the candidate. Install locked packages at build time and keep a single Dockerfile. No private dependencies, prebuilt HAsset registry or runtime package downloads. |
+| Supported targets | HAOS with Ingress and cold App backups. Build and smoke-test Supervisor `amd64` and `aarch64` targets. Establish the actual `ha-starburst` OS/Core/Supervisor versions and CPU before its authorised Beta operation. |
+| Execution | Set `startup: application`, `boot: auto` and `init: true`. The container entry point prepares only the App-owned data directory. Drop to fixed unprivileged UID and GID 10001 before touching the database or listening. Initialise/migrate, then exec Gunicorn in the foreground under the container init with one synchronous worker on container port 8099. Emit lifecycle and non-secret errors to stdout/stderr. Use graceful shutdown, with a 30-second Gunicorn graceful timeout and a longer Supervisor `timeout` of 45 seconds. Keep Supervisor protection enabled and Flask debug and request access logs disabled. |
+
+### 11.2 Ingress and authentication
+
+Set `ingress: true`, `ingress_port: 8099` and `panel_admin: true`. Rely on Home Assistant for session authentication and the administrator sidebar setting. The sidebar setting controls visibility. The foundation has no App-defined roles and exposes only the placeholder UI and non-secret diagnostics to authenticated Ingress sessions. A deployment test must exercise Home Assistant’s entry path and anonymous denial before acceptance.
+
+Bind Gunicorn on the container network. Before routing, accept only the documented Supervisor peer `172.30.32.2` using the socket peer address and reject missing Supervisor-supplied `X-Remote-User-Id`. Do not infer identity, role or peer from browser-controlled headers or forwarded addresses. The version and schema diagnostics follow the same request checks. Do not expose `ports` or a direct `webui` URL. Turn on the sidebar entry from Home Assistant when testing.
+
+Use a validated Supervisor-supplied `X-Ingress-Path` as the WSGI script prefix after those checks. Accept a path-only prefix within Home Assistant’s Ingress namespace and reject absent or malformed values. Generate app URLs with Flask routing under that prefix. Verify navigation, scoped styles/assets, refresh on a nested page and any redirects through the actual Ingress URL. Avoid logging the prefix, session values or user headers.
+
+### 11.3 Repository, candidates and operational evidence
+
+The initial Beta environment is `ha-starburst`, using `https://github.com/83degrees/HAsset#beta`. The proposed stable delivery route uses `https://github.com/83degrees/HAsset#main` after a separately authorised stable release. Supervisor derives the repository/App identity from the exact source URL. Keep each channel’s source fixed, and treat a move between channels as a separate deployment with verified data-transfer and recovery steps. Use one HAsset channel per environment. The stable environment remains unselected and is required before any stable deployment.
+
+Each deployed candidate has a unique manifest version per channel. Use increasing SemVer prereleases such as `0.1.0-beta.1` on Beta and `0.1.0` at the stable release; verify update ordering in Supervisor during candidate preflight. Bind the governing issue, environment, full Git SHA, exact source and branch, slug, manifest version, base image digest and dependency lock to a SHA-256 manifest of the App build inputs. Compute the digest independently from the exact Git tree and in the build over a canonical UTF-8 list sorted by App-relative path, one line per file with its lowercase SHA-256, two spaces, path and LF terminator. Include the Dockerfile, App manifest, lock, launcher and all runtime sources/assets. Hash the original file bytes before generating any build metadata. Write version, input digest and target architecture into the image, log them once on startup and expose them on an Ingress-protected diagnostics route. Record a build run and matching running identity. Verify that the accepted branch SHA has not moved at the install/update and identity-verification steps. A version or mutable branch alone cannot establish the candidate.
+
+Keep the repository private. The delivery design uses separately authorised anonymous access windows only if the deployment operator obtains approval under the Home Assistant App Deployment Standard. Audit the tree and reachable history along with dependencies and licensing before each proposed window. Verify privacy restoration promptly, with evidence, and stop if it cannot be confirmed. Keep credentials, private workbooks and instance data outside Git.
+
+Use the [deployment runbook](../08_Deployment/HASSET_APP_DEPLOYMENT_RUNBOOK.md) for operation checks and recovery. Retain a known-good candidate and matching App backup, then prove an App-only rollback on the selected Beta environment before relying on it for live updates. Runtime evidence belongs on the governing Linear issue with GitHub candidate/build links and dated, scrubbed Home Assistant observations. Record failures without publishing credentials, registry data or Ingress URLs.
+
+### 11.4 Handoff and platform sources
+
+- ASTV-379 implements the design, resolves and records the pinned build inputs, proves both architecture builds and exercises the evidence and recovery checks. Its WF-01 start requires the persistent `beta` branch to be established and verified through the applicable gate. The branch and later authority to deploy are dependencies for ASTV-379, with no bearing on review of this design.
+- The read-only registry API/authentication mechanism, Excel interchange and domain model are later work and are outside foundation dependencies. Stable environment selection and all publication, Beta operation and stable deployment authorities are deferred to the relevant operational gates.
+- Home Assistant sources checked for the design on 2026-12-03 include [App configuration](https://contributors.home-assistant.io/apps/reference/configuration/), [container builds](https://contributors.home-assistant.io/apps/guides/dockerfile/), [Ingress](https://contributors.home-assistant.io/apps/guides/ingress/), [repository identity](https://contributors.home-assistant.io/apps/guides/repository/) and [backups](https://www.home-assistant.io/common-tasks/general/#backups). Runtime stack references are [Flask installation](https://flask.palletsprojects.com/en/stable/installation/), [Gunicorn deployment](https://flask.palletsprojects.com/en/stable/deploying/gunicorn/) [Python SQLite](https://docs.python.org/3.13/library/sqlite3.html) and the [Official Python image](https://github.com/docker-library/docs/blob/master/python/README.md). These support the design assumptions. Two-architecture builds, the actual HAOS/Supervisor settings, Ingress behavior and recovery still require candidate-specific validation in ASTV-379.
 
 ## 12. Operational and governance model
 
