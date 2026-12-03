@@ -79,6 +79,26 @@ nav a[aria-current] { font-weight: 700; }
 
 main { padding: clamp(1rem, 4vw, 2.5rem); }
 h1 { margin: 0 0 1rem; font-size: clamp(1.5rem, 3vw, 2rem); line-height: 1.2; }
+h2 { margin-block: 1.5rem .75rem; }
+button, input, select, textarea { font: inherit; }
+button { padding: .45rem .75rem; border: 1px solid var(--border); border-radius: .25rem; color: var(--ink); background: var(--surface); cursor: pointer; }
+.danger { color: light-dark(#a01818, #ffb4ab); margin-inline-start: .35rem; }
+.cards { display: grid; grid-template-columns: repeat(auto-fit,minmax(12rem,1fr)); gap: .75rem; padding: 0; list-style: none; }
+.cards a { display: block; padding: 1rem; border: 1px solid var(--border); border-radius: .25rem; background: var(--surface); }
+.tools, .editor { display: flex; flex-wrap: wrap; gap: .75rem; align-items: end; margin-block: 1rem; }
+.editor { max-width: 54rem; padding: 1rem; border: 1px solid var(--border); background: var(--surface); }
+.editor label, .tools label { display: grid; gap: .25rem; min-width: 12rem; flex: 1 1 12rem; }
+.editor label span { color: var(--muted); font-size: .875rem; }
+.editor input, .editor select, .editor textarea, .tools input, .tools select { width: 100%; padding: .45rem; border: 1px solid var(--border); border-radius: .25rem; color: var(--ink); background: var(--surface); }
+.editor .check { display: flex; flex-direction: row; align-items: center; }
+.editor .check input { width: auto; }
+.errors { padding: .75rem 1rem; border: 2px solid light-dark(#b42318,#ffb4ab); background: var(--surface); }
+.errors h2 { margin: 0; font-size: 1.1rem; }
+.table-wrap { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; background: var(--surface); }
+th, td { padding: .55rem; border: 1px solid var(--border); text-align: start; vertical-align: top; overflow-wrap: anywhere; }
+th { background: var(--selection); }
+.inline { display: inline; }
 
 .placeholder {
   margin: 0;
@@ -93,4 +113,10 @@ h1 { margin: 0 0 1rem; font-size: clamp(1.5rem, 3vw, 2rem); line-height: 1.2; }
 @media (max-width: 42rem) {
   .workspace { grid-template-columns: minmax(0, 1fr); align-content: start; }
   nav { display: flex; flex-wrap: wrap; gap: .25rem; border-inline-end: 0; border-bottom: 1px solid var(--border); }
+  table, tbody, tr, td { display: block; }
+  thead { position: absolute; clip: rect(0 0 0 0); }
+  tr { margin-block: .75rem; border: 1px solid var(--border); }
+  td { border: 0; border-bottom: 1px solid var(--border); }
+  td[data-label]::before { content: attr(data-label) ": "; font-weight: 700; }
+  .editor label, .tools label { min-width: 0; }
 }

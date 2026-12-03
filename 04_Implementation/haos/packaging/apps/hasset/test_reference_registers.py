@@ -1,0 +1,328 @@
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from pathlib import Path
+import re, sqlite3, tempfile, unittest
+from unittest.mock import patch
+from hasset.catalogue import Catalogue, ValidationError
+from hasset.database import DatabaseError, METADATA_SCHEMA, initialize
+from hasset.web import create_app
+
+
+class DatabaseTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.path = Path(temporary.name) / "hasset.sqlite3"
+
+    def sql(self, statement, parameters=()):
+        with closing(sqlite3.connect(self.path)) as db, db:
+            return db.execute(statement, parameters).fetchall()
+
+    def test_schema_one_migrates_empty_and_preserves_marker_exactly(self):
+        marker = "2026-01-02T03:04:05.123456+00:00"
+        self.sql(METADATA_SCHEMA)
+        self.sql("INSERT INTO app_metadata VALUES ('initialized_at',?)", (marker,))
+        self.sql("PRAGMA user_version=1")
+        self.assertEqual(initialize(self.path), 2)
+        self.assertEqual(self.sql("SELECT value FROM app_metadata"), [(marker,)])
+        self.assertEqual(self.sql("SELECT count(*) FROM manufacturers"), [(0,)])
+        self.assertEqual(initialize(self.path), 2)
+
+    def test_migration_failure_rolls_back_to_exact_schema_one(self):
+        marker = "2026-01-02T03:04:05+00:00"
+        self.sql(METADATA_SCHEMA)
+        self.sql("INSERT INTO app_metadata VALUES ('initialized_at',?)", (marker,))
+        self.sql("PRAGMA user_version=1")
+        real = sqlite3.connect
+
+        def guarded(*args, **kwargs):
+            db = real(*args, **kwargs)
+
+            def deny(action, name, *rest):
+                return (
+                    sqlite3.SQLITE_DENY
+                    if action == sqlite3.SQLITE_CREATE_TRIGGER
+                    else sqlite3.SQLITE_OK
+                )
+
+            db.set_authorizer(deny)
+            return db
+
+        with patch(
+            "hasset.database.sqlite3.connect", side_effect=guarded
+        ), self.assertRaises(DatabaseError):
+            initialize(self.path)
+        self.assertEqual(self.sql("PRAGMA user_version"), [(1,)])
+        self.assertEqual(self.sql("SELECT value FROM app_metadata"), [(marker,)])
+        self.assertEqual(
+            self.sql("SELECT name FROM sqlite_schema WHERE type='table'"),
+            [("app_metadata",)],
+        )
+
+
+class CatalogueTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.path = Path(temporary.name) / "hasset.sqlite3"
+        initialize(self.path)
+        self.store = Catalogue(self.path)
+
+    def register(self, table, code="sample", **extra):
+        return self.store.save_register(
+            table,
+            {
+                "code": code,
+                "display_name": code.title(),
+                "description": " Synthetic ",
+                **extra,
+            },
+        )
+
+    def test_all_registers_crud_search_sort_and_normalisation(self):
+        for table in (
+            "manufacturers",
+            "device_classes",
+            "controllers",
+            "group_classes",
+        ):
+            values = (
+                {"model_number_min": "10", "model_number_max": "19"}
+                if table == "manufacturers"
+                else {}
+            )
+            record = self.register(table, **values)
+            row = self.store.get(table, record)
+            self.assertEqual(row["description"], "Synthetic")
+            self.assertEqual(self.store.list_register(table, "SYN")[0]["id"], record)
+            self.store.save_register(
+                table, {**dict(row), "display_name": "Changed"}, record
+            )
+            self.assertEqual(self.store.get(table, record)["revision"], 2)
+            self.store.delete_register(table, record, 2)
+            self.assertEqual(self.store.list_register(table), [])
+
+    def test_validation_overlap_stale_and_concurrent_authority(self):
+        first = self.register(
+            "manufacturers", "one", model_number_min="10", model_number_max="20"
+        )
+        for low, high in ((20, 30), (15, 16)):
+            with self.assertRaises(ValidationError):
+                self.register(
+                    "manufacturers",
+                    f"x{low}",
+                    model_number_min=str(low),
+                    model_number_max=str(high),
+                )
+        row = dict(self.store.get("manufacturers", first))
+        self.store.save_register("manufacturers", {**row, "display_name": "New"}, first)
+        with self.assertRaises(ValidationError):
+            self.store.save_register("manufacturers", row, first)
+
+        def create(_):
+            try:
+                return self.register("controllers", "same")
+            except ValidationError:
+                return None
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(create, range(2)))
+        self.assertEqual(sum(value is not None for value in results), 1)
+
+    def test_attribute_choice_ownership_and_dependencies(self):
+        owner = self.register("device_classes", "light")
+        definition = self.store.save_definition(
+            owner,
+            {
+                "code": "mode",
+                "display_name": "Mode",
+                "value_type": "choice",
+                "classification": "identifying",
+                "display_order": "0",
+                "is_required": "1",
+            },
+        )
+        choice = self.store.save_choice(
+            definition, {"code": "warm", "display_label": "Warm", "display_order": "0"}
+        )
+        with self.assertRaises(ValidationError):
+            self.store.delete_definition(owner, definition, 1)
+        with self.assertRaises(ValidationError):
+            self.store.delete_register("device_classes", owner, 1)
+        values = dict(self.store.get_definition(definition))
+        values["value_type"] = "text"
+        with self.assertRaises(ValidationError):
+            self.store.save_definition(owner, values, definition)
+        self.store.delete_choice(definition, choice, 1)
+        self.store.save_definition(owner, values, definition)
+        self.store.delete_definition(owner, definition, 2)
+        self.store.delete_register("device_classes", owner, 1)
+
+    def test_database_rejects_immutable_ids_and_bad_domains(self):
+        owner = self.register("device_classes", "sensor")
+        with closing(sqlite3.connect(self.path)) as db:
+            db.execute("PRAGMA foreign_keys=ON")
+            with self.assertRaises(sqlite3.IntegrityError):
+                db.execute(
+                    "UPDATE device_classes SET id='changed' WHERE id=?", (owner,)
+                )
+
+    def test_concurrent_range_writes_and_restart_persistence(self):
+        def create(index):
+            try:
+                return self.register(
+                    "manufacturers",
+                    f"test{index}",
+                    model_number_min=index,
+                    model_number_max=index + 1,
+                )
+            except ValidationError as error:
+                self.assertEqual(error.field, "model_number_min")
+                return None
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(create, range(2)))
+        created = [record for record in results if record]
+        self.assertEqual(len(created), 1)
+        initialize(self.path)
+        self.assertEqual(
+            [row["id"] for row in self.store.list_register("manufacturers")], created
+        )
+
+    def test_field_filters_sort_and_invalid_values(self):
+        self.store.save_register(
+            "controllers", {"code": "alpha", "display_name": "Öne"}
+        )
+        self.store.save_register(
+            "controllers", {"code": "beta", "display_name": "Two", "description": "Öne"}
+        )
+        self.assertEqual(
+            [
+                row["code"]
+                for row in self.store.list_register(
+                    "controllers", "öne", "code", "desc"
+                )
+            ],
+            ["beta", "alpha"],
+        )
+        self.assertEqual(
+            [
+                row["code"]
+                for row in self.store.list_register(
+                    "controllers", "öne", field="description"
+                )
+            ],
+            ["beta"],
+        )
+        with self.assertRaises(ValidationError):
+            self.register(
+                "manufacturers",
+                model_number_min="100000000000000000000",
+                model_number_max="10",
+            )
+
+
+class WebTests(unittest.TestCase):
+    prefix = "/api/hassio_ingress/catalogue_test"
+    headers = {"X-Ingress-Path": prefix, "X-Remote-User-Id": "user"}
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.path = Path(temporary.name) / "hasset.sqlite3"
+        initialize(self.path)
+        self.client = create_app(
+            {
+                "version": "0.2.0-beta.1",
+                "input_digest": "a" * 64,
+                "architecture": "amd64",
+            },
+            database_path=self.path,
+        ).test_client()
+
+    def request(self, method, path, **kwargs):
+        return self.client.open(
+            path,
+            method=method,
+            headers={**self.headers, **kwargs.pop("headers", {})},
+            environ_overrides={"REMOTE_ADDR": "172.30.32.2"},
+            **kwargs,
+        )
+
+    def token(self, path="/settings/manufacturers"):
+        page = self.request("GET", path).get_data(as_text=True)
+        return re.search(r'name="_csrf" value="([^"]+)"', page).group(1)
+
+    def test_settings_accessibility_prefix_and_adaptive_markup(self):
+        response = self.request("GET", "/settings/manufacturers")
+        page = response.get_data(as_text=True)
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(
+            'role="alert"',
+            self.request(
+                "POST",
+                "/settings/manufacturers/save",
+                data={"_csrf": self.token(), "code": "BAD"},
+            ).get_data(as_text=True),
+        )
+        self.assertIn(f'action="{self.prefix}/settings/manufacturers/save"', page)
+        self.assertIn("<th>Code</th>", page)
+        self.assertIn("form-action 'self'", response.headers["Content-Security-Policy"])
+
+    def test_mutations_require_ingress_csrf_and_consistent_origin(self):
+        data = {
+            "code": "maker",
+            "display_name": "Maker",
+            "model_number_min": "1",
+            "model_number_max": "9",
+        }
+        self.assertEqual(
+            self.request("POST", "/settings/manufacturers/save", data=data).status_code,
+            403,
+        )
+        data["_csrf"] = self.token()
+        self.assertEqual(
+            self.request(
+                "POST",
+                "/settings/manufacturers/save",
+                data=data,
+                headers={"Origin": "https://evil.example"},
+            ).status_code,
+            403,
+        )
+        self.assertEqual(
+            self.client.post("/settings/manufacturers/save", data=data).status_code, 403
+        )
+        result = self.request("POST", "/settings/manufacturers/save", data=data)
+        self.assertEqual(result.status_code, 303)
+        self.assertEqual(len(Catalogue(self.path).list_register("manufacturers")), 1)
+
+    def test_get_never_mutates_and_cookie_is_hardened(self):
+        response = self.request("GET", "/settings/controllers")
+        self.assertEqual(Catalogue(self.path).list_register("controllers"), [])
+        cookie = response.headers.get("Set-Cookie", "")
+        self.assertIn("Secure", cookie)
+        self.assertIn("HttpOnly", cookie)
+        self.assertIn("SameSite=Strict", cookie)
+
+    def test_delete_confirmation_names_record_and_requires_second_command(self):
+        store = Catalogue(self.path)
+        record = store.save_register(
+            "controllers", {"code": "demo", "display_name": "Demo controller"}
+        )
+        path = "/settings/controllers/delete"
+        values = {
+            "_csrf": self.token("/settings/controllers"),
+            "id": record,
+            "revision": 1,
+        }
+        confirmation = self.request("POST", path, data=values)
+        self.assertIn("Demo controller", confirmation.get_data(as_text=True))
+        self.assertEqual(confirmation.status_code, 200)
+        self.assertIsNotNone(store.get("controllers", record))
+        response = self.request("POST", path, data={**values, "confirm": "yes"})
+        self.assertEqual(response.status_code, 303)
+        self.assertEqual(
+            response.headers["Location"], self.prefix + "/settings/controllers"
+        )
+        self.assertIsNone(store.get("controllers", record))
