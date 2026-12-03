@@ -80,9 +80,9 @@ store_operation() {
 }
 
 verify_identity() {
-    docker top "$container" -eo uid,gid,args | awk '
+    docker top "$container" -eo pid,uid,gid,args | awk '
         /\/usr\/local\/bin\/gunicorn/ {
-            if ($1 != 10001 || $2 != 10001) bad = 1
+            if ($2 != 10001 || $3 != 10001) bad = 1
             found = 1
         }
         END {exit (!found || bad)}'
