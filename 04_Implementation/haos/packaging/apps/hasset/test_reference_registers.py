@@ -326,3 +326,118 @@ class WebTests(unittest.TestCase):
             response.headers["Location"], self.prefix + "/settings/controllers"
         )
         self.assertIsNone(store.get("controllers", record))
+
+    def assert_stale_edit_requires_reload(self, path, record, field, fields, read):
+        edit_path = f"{path}?edit={record}"
+        save_path = f"{path}/save"
+
+        def form_values(response):
+            self.assertIn(response.status_code, (200, 400))
+            html = response.get_data(as_text=True)
+            editor = html.split('<form id="form"', 1)[1].split("</form>", 1)[0]
+            return dict(re.findall(r'name="([^"]+)"[^>]* value="([^"]*)"', editor))
+
+        original_form = form_values(self.request("GET", edit_path))
+        second_form = form_values(self.request("GET", edit_path))
+        self.assertEqual(original_form["revision"], "1")
+        second_save = self.request(
+            "POST", save_path, data={**fields, **second_form, field: "Intervening edit"}
+        )
+        self.assertEqual(second_save.status_code, 303)
+        newer = dict(read())
+        self.assertEqual((newer[field], newer["revision"]), ("Intervening edit", 2))
+
+        draft = {**fields, **original_form, field: "Unsaved draft"}
+        invalid = self.request("POST", save_path, data={**draft, "code": "INVALID"})
+        self.assertEqual(invalid.status_code, 400)
+        self.assertIn(
+            "Use lowercase letters and numbers only.", invalid.get_data(as_text=True)
+        )
+        invalid_form = form_values(invalid)
+        self.assertEqual(invalid_form["revision"], "1")
+        self.assertEqual(invalid_form["code"], "INVALID")
+
+        rejected = self.request(
+            "POST", save_path, data={**fields, **invalid_form, "code": draft["code"]}
+        )
+        self.assertEqual(rejected.status_code, 400)
+        self.assertIn("Reload", rejected.get_data(as_text=True))
+        retry_form = form_values(rejected)
+        self.assertEqual(retry_form["revision"], "1")
+        self.assertEqual(retry_form[field], "Unsaved draft")
+        self.assertIn(
+            f'href="{self.prefix}{edit_path}">Reload latest saved values',
+            rejected.get_data(as_text=True),
+        )
+        retry = self.request("POST", save_path, data={**fields, **retry_form})
+        self.assertEqual(retry.status_code, 400)
+        self.assertEqual(form_values(retry)["revision"], "1")
+        self.assertEqual(dict(read()), newer)
+
+        fresh_form = form_values(self.request("GET", edit_path))
+        self.assertEqual(fresh_form["revision"], "2")
+        self.assertEqual(fresh_form[field], "Intervening edit")
+        fresh_save = self.request(
+            "POST", save_path, data={**fields, **fresh_form, field: "Reviewed edit"}
+        )
+        self.assertEqual(fresh_save.status_code, 303)
+        updated = read()
+        self.assertEqual((updated[field], updated["revision"]), ("Reviewed edit", 3))
+
+    def test_register_stale_edit_requires_reload(self):
+        store = Catalogue(self.path)
+        fields = {"code": "fixture", "display_name": "Original"}
+        record = store.save_register("controllers", fields)
+        self.assert_stale_edit_requires_reload(
+            "/settings/controllers",
+            record,
+            "display_name",
+            fields,
+            lambda: store.get("controllers", record),
+        )
+
+    def test_attribute_stale_edit_requires_reload(self):
+        store = Catalogue(self.path)
+        device = store.save_register(
+            "device_classes", {"code": "fixture", "display_name": "Fixture"}
+        )
+        fields = {
+            "code": "mode",
+            "display_name": "Original",
+            "value_type": "text",
+            "classification": "descriptive",
+            "display_order": "0",
+        }
+        record = store.save_definition(device, fields)
+        self.assert_stale_edit_requires_reload(
+            f"/settings/device_classes/{device}/attributes",
+            record,
+            "display_name",
+            fields,
+            lambda: store.get_definition(record),
+        )
+
+    def test_choice_stale_edit_requires_reload(self):
+        store = Catalogue(self.path)
+        device = store.save_register(
+            "device_classes", {"code": "fixture", "display_name": "Fixture"}
+        )
+        definition = store.save_definition(
+            device,
+            {
+                "code": "mode",
+                "display_name": "Mode",
+                "value_type": "choice",
+                "classification": "descriptive",
+                "display_order": "0",
+            },
+        )
+        fields = {"code": "option", "display_label": "Original", "display_order": "0"}
+        record = store.save_choice(definition, fields)
+        self.assert_stale_edit_requires_reload(
+            f"/settings/attributes/{definition}/choices",
+            record,
+            "display_label",
+            fields,
+            lambda: store.choices(definition)[0],
+        )

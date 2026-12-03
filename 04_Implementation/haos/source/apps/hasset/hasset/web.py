@@ -157,7 +157,9 @@ def create_app(build=None, *, database_path: Path = DATABASE_PATH):
         record = store.get(name, edit_id) if edit_id else None
         if edit_id and record is None:
             abort(404)
-        values = values or (dict(record) if record else {})
+        # Redisplay the submitted fields and their original revision together.
+        if values is None:
+            values = dict(record) if record else {}
         rows = store.list_register(
             name,
             request.args.get("q", ""),
@@ -238,7 +240,8 @@ def create_app(build=None, *, database_path: Path = DATABASE_PATH):
         record = store.get_definition(edit) if edit else None
         if edit and (not record or record["device_class_id"] != owner):
             abort(404)
-        values = values or (dict(record) if record else {})
+        if values is None:
+            values = dict(record) if record else {}
         return (
             render_template(
                 "settings.html",
@@ -300,7 +303,8 @@ def create_app(build=None, *, database_path: Path = DATABASE_PATH):
             )
             if not record:
                 abort(404)
-        values = values or (dict(record) if record else {})
+        if values is None:
+            values = dict(record) if record else {}
         return (
             render_template(
                 "settings.html",

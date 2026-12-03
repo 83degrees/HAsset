@@ -1,4 +1,9 @@
 {% extends "shell.html" %}
+{% macro edit_identity(id, values, error, reload_url) %}
+<input type="hidden" name="id" value="{{ id }}">
+<input type="hidden" name="revision" value="{{ values.get('revision', '') }}">
+{% if error %}<p><a href="{{ reload_url }}">Reload latest saved values (discard this draft)</a></p>{% endif %}
+{% endmacro %}
 {% block content %}
 {% if notice %}<p role="status">{{ notice }}</p>{% endif %}
 {% if error %}<div class="errors" role="alert"><h2>There is a problem</h2><a href="#{{ error.field or 'form' }}">{{ error }}</a></div>{% endif %}
@@ -27,7 +32,7 @@
 </td></tr>
 {% else %}<tr><td colspan="7">No records match this view.</td></tr>
 {% endfor %}</tbody></table></div>
-<h2>{{ 'Edit' if record else 'Add' }} record</h2><form id="form" class="editor" method="post" action="{{ url_for('save_register',name=register) }}"><input type="hidden" name="_csrf" value="{{ csrf_token() }}">{% if record %}<input type="hidden" name="id" value="{{ record.id }}"><input type="hidden" name="revision" value="{{ record.revision }}">{% endif %}<label id="code">Code <span>Lowercase letters and numbers.</span><input name="code" required pattern="[a-z0-9]+" value="{{ values.get('code','') }}"></label>
+<h2>{{ 'Edit' if record else 'Add' }} record</h2><form id="form" class="editor" method="post" action="{{ url_for('save_register',name=register) }}"><input type="hidden" name="_csrf" value="{{ csrf_token() }}">{% if record %}{{ edit_identity(record.id, values, error, url_for('register', name=register, edit=record.id)) }}{% endif %}<label id="code">Code <span>Lowercase letters and numbers.</span><input name="code" required pattern="[a-z0-9]+" value="{{ values.get('code','') }}"></label>
 <label id="display_name">Display name <input name="display_name" required value="{{ values.get('display_name','') }}"></label>
 <label id="description">Description <textarea name="description">{{ values.get('description','') or '' }}</textarea></label>
 {% if register=='manufacturers' %}<label id="model_number_min">Model number minimum <input type="number" name="model_number_min" required value="{{ values.get('model_number_min','') }}"></label>
@@ -38,7 +43,7 @@
 </thead><tbody>{% for row in rows %}<tr><td data-label="Order">{{ row.display_order }}</td><td data-label="Code">{{ row.code }}</td><td data-label="Name">{{ row.display_name }}</td><td data-label="Type">{{ row.value_type }}</td><td data-label="Class">{{ row.classification }}</td><td data-label="Required">{{ 'Yes' if row.is_required else 'No' }}</td><td data-label="Actions"><a href="{{ url_for('attributes',owner=owner.id,edit=row.id) }}">Edit</a>{% if row.value_type=='choice' %} · <a href="{{ url_for('choices',owner=row.id) }}">Choices</a>{% endif %}<form class="inline" method="post" action="{{ url_for('delete_attribute',owner=owner.id) }}"><input type="hidden" name="_csrf" value="{{ csrf_token() }}"><input type="hidden" name="id" value="{{ row.id }}"><input type="hidden" name="revision" value="{{ row.revision }}"><button class="danger">Delete</button></form>
 </td></tr>
 {% else %}<tr><td colspan="7">No attributes defined.</td></tr>
-{% endfor %}</tbody></table></div><h2>{{ 'Edit' if record else 'Add' }} attribute</h2><form id="form" class="editor" method="post" action="{{ url_for('save_attribute',owner=owner.id) }}"><input type="hidden" name="_csrf" value="{{ csrf_token() }}">{% if record %}<input type="hidden" name="id" value="{{ record.id }}"><input type="hidden" name="revision" value="{{ record.revision }}">{% endif %}<label id="code">Code <input name="code" required value="{{ values.get('code','') }}"></label>
+{% endfor %}</tbody></table></div><h2>{{ 'Edit' if record else 'Add' }} attribute</h2><form id="form" class="editor" method="post" action="{{ url_for('save_attribute',owner=owner.id) }}"><input type="hidden" name="_csrf" value="{{ csrf_token() }}">{% if record %}{{ edit_identity(record.id, values, error, url_for('attributes', owner=owner.id, edit=record.id)) }}{% endif %}<label id="code">Code <input name="code" required value="{{ values.get('code','') }}"></label>
 <label id="display_name">Display name <input name="display_name" required value="{{ values.get('display_name','') }}"></label>
 <label>Description <textarea name="description">{{ values.get('description','') or '' }}</textarea></label>
 <label id="value_type">Value type <select name="value_type">{% for option in ['text','number','boolean','choice'] %}<option{% if values.get('value_type')==option %} selected{% endif %}>{{ option }}</option>{% endfor %}</select></label>
@@ -52,7 +57,7 @@
 </thead><tbody>{% for row in rows %}<tr><td data-label="Order">{{ row.display_order }}</td><td data-label="Code">{{ row.code }}</td><td data-label="Label">{{ row.display_label }}</td><td data-label="Actions"><a href="{{ url_for('choices',owner=owner.id,edit=row.id) }}">Edit</a><form class="inline" method="post" action="{{ url_for('delete_choice',owner=owner.id) }}"><input type="hidden" name="_csrf" value="{{ csrf_token() }}"><input type="hidden" name="id" value="{{ row.id }}"><input type="hidden" name="revision" value="{{ row.revision }}"><button class="danger">Delete</button></form>
 </td></tr>
 {% else %}<tr><td colspan="4">No choices defined.</td></tr>
-{% endfor %}</tbody></table></div><h2>{{ 'Edit' if record else 'Add' }} choice</h2><form id="form" class="editor" method="post" action="{{ url_for('save_choice',owner=owner.id) }}"><input type="hidden" name="_csrf" value="{{ csrf_token() }}">{% if record %}<input type="hidden" name="id" value="{{ record.id }}"><input type="hidden" name="revision" value="{{ record.revision }}">{% endif %}<label id="code">Code <input name="code" required value="{{ values.get('code','') }}"></label>
+{% endfor %}</tbody></table></div><h2>{{ 'Edit' if record else 'Add' }} choice</h2><form id="form" class="editor" method="post" action="{{ url_for('save_choice',owner=owner.id) }}"><input type="hidden" name="_csrf" value="{{ csrf_token() }}">{% if record %}{{ edit_identity(record.id, values, error, url_for('choices', owner=owner.id, edit=record.id)) }}{% endif %}<label id="code">Code <input name="code" required value="{{ values.get('code','') }}"></label>
 <label id="display_label">Display label <input name="display_label" required value="{{ values.get('display_label','') }}"></label>
 <label id="display_order">Display order <input type="number" min="0" name="display_order" value="{{ values.get('display_order',0) }}"></label>
 <button>Save</button></form>
