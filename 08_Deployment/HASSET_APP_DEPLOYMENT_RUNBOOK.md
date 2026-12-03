@@ -1,6 +1,6 @@
 # Home Assistant App Custom-Repository Deployment Runbook for HAsset
 
-**Status:** Proposed through ASTV-378. Applies after design approval to the HAsset App only. Follow the [Home Assistant App Deployment Standard](../00_Governance/01_Central/01_Standards/HOME_ASSISTANT_APP_DEPLOYMENT_STANDARD.md) and the [foundation architecture](../01_Architecture/HASSET_ARCHITECTURE.md). Home Assistant provides App-only backup and restore through its [backup interface](https://www.home-assistant.io/common-tasks/general/#backups).
+**Status:** Approved through ASTV-378 for separately authorised HAsset App operations. Follow the [Home Assistant App Deployment Standard](../00_Governance/01_Central/01_Standards/HOME_ASSISTANT_APP_DEPLOYMENT_STANDARD.md) and the [foundation architecture](../01_Architecture/HASSET_ARCHITECTURE.md). Home Assistant provides App-only backup and restore through its [backup interface](https://www.home-assistant.io/common-tasks/general/#backups).
 
 ## 1. Operation identity
 
