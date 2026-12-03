@@ -61,6 +61,9 @@ def prepare_database_file(path: Path = DATABASE_PATH) -> None:
                 os.fchmod(fd, stat.S_IRUSR | stat.S_IWUSR)
         finally:
             os.close(fd)
+        # SQLite's default open can fall back to a read-only handle.
+        writable = os.open(path, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK)
+        os.close(writable)
     except OSError as error:
         category = errno.errorcode.get(error.errno, "UNKNOWN")
         raise DatabaseError(f"Database file preflight failed ({category})") from None

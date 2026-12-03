@@ -5,19 +5,24 @@ checks="$1"
 container=hasset-app-check
 network=hasset-ingress-check
 volume=hasset-data-check
-probe_volume=hasset-migration-probe
+readable=hasset-restore-0644
+private=hasset-restore-0600
+populated=hasset-restore-populated
+hot=hasset-restore-hot-journal
+fresh=hasset-first-install
 
 cleanup() {
     docker logs "$container" || true
     docker rm -f "$container" || true
-    docker volume rm "$volume" "$probe_volume" || true
+    docker volume rm "$volume" "$readable" "$private" "$populated" "$hot" "$fresh" || true
     docker network rm "$network" || true
 }
 trap cleanup EXIT
 
 docker network create --subnet 172.30.32.0/24 "$network"
-docker volume create "$volume"
-docker volume create "$probe_volume"
+for name in "$volume" "$readable" "$private" "$populated" "$hot" "$fresh"; do
+    docker volume create "$name"
+done
 
 start_app() {
     local image="$1" data_volume="$2"
@@ -55,32 +60,122 @@ seed_schema1() {
     printf '%s\n' "$marker"
 }
 
-# Demonstrate the same SQLite stage/category on an App-owned file whose owner
-# write bit is missing. The fixture is separate from the ordinary migration.
-probe_marker="$(seed_schema1 "$probe_volume")"
-probe_file() {
-    docker run --rm --mount "type=volume,source=$probe_volume,target=/data" \
-        --entrypoint python hasset-schema1-check -c "$1"
+fixture() {
+    local data_volume="$1"
+    shift
+    docker run --rm --mount "type=volume,source=$data_volume,target=/data" \
+        --mount "type=bind,source=$checks,target=/checks,readonly" \
+        --entrypoint python hasset-check /checks/restore_fixture.py "$@"
 }
-probe_file 'import os; p="/data/hasset/hasset.sqlite3"; assert os.stat(p).st_uid == 10001; os.chmod(p, 0o400)'
-probe_fingerprint='import hashlib; from pathlib import Path; print(hashlib.file_digest(Path("/data/hasset/hasset.sqlite3").open("rb"), "sha256").hexdigest())'
-probe_sha="$(probe_file "$probe_fingerprint")"
-start_app hasset-failed-check "$probe_volume"
-test "$(timeout 45 docker wait "$container")" = 1
-docker logs "$container" 2>&1 | grep -Fx \
-    'HAsset startup stopped: SQLite failure during schema 2 creation (SQLITE_READONLY)'
-test "$(probe_file "$probe_fingerprint")" = "$probe_sha"
-docker rm "$container"
 
-start_app hasset-check "$probe_volume"
-test "$(check_ingress 172.30.32.2 hasset-check allowed 2)" = "$probe_marker"
-probe_file 'import os, stat; s=os.stat("/data/hasset/hasset.sqlite3"); assert (s.st_uid,s.st_gid,stat.S_IMODE(s.st_mode)) == (10001,10001,0o600)'
-docker stop -t 45 "$container"
-check_logs
-docker rm "$container"
-echo "Corrected App migrated the same owner-read-only fixture with private mode and marker preserved"
+restore_copy() {
+    docker run --rm --mount "type=volume,source=$1,target=/source,readonly" \
+        --mount "type=volume,source=$2,target=/data" \
+        --mount "type=bind,source=$checks,target=/checks,readonly" \
+        --entrypoint python hasset-check /checks/restore_fixture.py copy
+}
+
+store_operation() {
+    docker exec -i --user 10001:10001 "$container" python - "$@" < "$checks/restore_fixture.py"
+}
+
+verify_identity() {
+    docker top "$container" -eo uid,gid,args | awk '
+        /\/usr\/local\/bin\/gunicorn/ {
+            if ($1 != 10001 || $2 != 10001) bad = 1
+            found = 1
+        }
+        END {exit (!found || bad)}'
+}
+
+stop_app() {
+    docker stop -t 45 "$container"
+    check_logs
+    docker rm "$container"
+}
 
 marker="$(seed_schema1 "$volume")"
+fixture "$volume" configure 0644
+restore_copy "$volume" "$readable"
+fixture "$volume" configure 0600
+restore_copy "$volume" "$private"
+
+for restored in "$readable" "$private"; do
+    before="$(fixture "$restored" fingerprint)"
+    start_app hasset-failed-check "$restored"
+    test "$(timeout 45 docker wait "$container")" = 1
+    if [[ "$restored" == "$readable" ]]; then
+        expected='HAsset startup stopped: Database is not owned by the App user'
+    else
+        expected='HAsset startup stopped: Database file preflight failed (EACCES)'
+    fi
+    docker logs "$container" 2>&1 | grep -Fx "$expected"
+    test "$(fixture "$restored" fingerprint)" = "$before"
+    docker rm "$container"
+    start_app hasset-check "$restored"
+    test "$(check_ingress 172.30.32.2 hasset-check allowed 2)" = "$marker"
+    fixture "$restored" verify
+    verify_identity
+    if [[ "$restored" == "$private" ]]; then
+        record="$(store_operation populate)"
+    fi
+    stop_app
+    echo "Copied schema 1 fixture migrated and preserved marker: $restored"
+done
+
+restore_copy "$private" "$populated"
+start_app hasset-check "$populated"
+test "$(check_ingress 172.30.32.2 hasset-check allowed 2)" = "$marker"
+fixture "$populated" verify
+verify_identity
+store_operation restore "$record"
+stop_app
+echo "Copied populated schema 2 fixture supported create, read, update and delete as UID/GID 10001"
+
+docker run --rm --user 10001:10001 \
+    --mount "type=volume,source=$readable,target=/data" \
+    --mount "type=bind,source=$checks,target=/checks,readonly" \
+    --entrypoint python hasset-check /checks/restore_fixture.py make-hot
+restore_copy "$readable" "$hot"
+start_app hasset-check "$hot"
+test "$(check_ingress 172.30.32.2 hasset-check allowed 2)" = "$marker"
+store_operation verify-hot
+stop_app
+echo "SQLite recovered a copied hot rollback journal as the App user"
+
+start_app hasset-check "$fresh"
+test -n "$(check_ingress 172.30.32.2 hasset-check allowed 2)"
+verify_identity
+stop_app
+
+expect_rejected() {
+    local setup="$1" expected="$2" result
+    if result="$(docker run --rm --tmpfs /data --entrypoint /bin/sh hasset-check \
+        -ec "$setup; exec /bin/sh /opt/hasset/run.sh" 2>&1)"; then
+        echo "Unsafe fixture unexpectedly started" >&2
+        return 1
+    fi
+    printf '%s\n' "$result" | grep -Fx "$expected"
+}
+
+expect_rejected 'mkdir /data/hasset; ln -s /etc/passwd /data/hasset/hasset.sqlite3' \
+    'HAsset storage preparation stopped: Unsafe database or journal entry; verify the App-only recovery set'
+expect_rejected 'mkdir /data/hasset; touch /data/unexpected; ln /data/unexpected /data/hasset/hasset.sqlite3' \
+    'HAsset storage preparation stopped: Unsafe database or journal entry; verify the App-only recovery set'
+expect_rejected 'mkdir /data/other; ln -s /data/other /data/hasset' \
+    'HAsset storage preparation failed (ENOTDIR)'
+expect_rejected 'mkdir /data/hasset; touch /data/hasset/hasset.sqlite3; chown 12345:12345 /data/hasset/hasset.sqlite3' \
+    'HAsset storage preparation stopped: Unsafe database or journal entry; verify the App-only recovery set'
+expect_rejected 'mkdir /data/hasset; touch /data/hasset/hasset.sqlite3-wal' \
+    'HAsset storage preparation stopped: Unexpected SQLite WAL sidecar; preserve it and verify the App-only recovery set'
+expect_rejected 'mkdir /data/hasset; touch /data/hasset/hasset.sqlite3-journal' \
+    'HAsset storage preparation stopped: SQLite journal has no database; preserve it and verify the App-only recovery set'
+if readonly_result="$(docker run --rm --mount "type=volume,source=$populated,target=/data,readonly" hasset-check 2>&1)"; then
+    echo 'Read-only mount unexpectedly started' >&2
+    exit 1
+fi
+printf '%s\n' "$readonly_result" | grep -Fx 'HAsset storage preparation stopped: App-private data mount is read-only'
+
 start_app hasset-check "$volume"
 observed="$(check_ingress 172.30.32.2 hasset-check allowed 2)"
 test "$observed" = "$marker"
