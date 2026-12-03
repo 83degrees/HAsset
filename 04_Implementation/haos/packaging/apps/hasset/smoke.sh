@@ -55,18 +55,30 @@ seed_schema1() {
     printf '%s\n' "$marker"
 }
 
-# Compare the exact failed image on a separate synthetic volume. The probe
-# records whether the live failure reproduces without making it a CI pass criterion.
+# Demonstrate the same SQLite stage/category on an App-owned file whose owner
+# write bit is missing. The fixture is separate from the ordinary migration.
 probe_marker="$(seed_schema1 "$probe_volume")"
+probe_file() {
+    docker run --rm --mount "type=volume,source=$probe_volume,target=/data" \
+        --entrypoint python hasset-schema1-check -c "$1"
+}
+probe_file 'import os; p="/data/hasset/hasset.sqlite3"; assert os.stat(p).st_uid == 10001; os.chmod(p, 0o400)'
+probe_fingerprint='import hashlib; from pathlib import Path; print(hashlib.file_digest(Path("/data/hasset/hasset.sqlite3").open("rb"), "sha256").hexdigest())'
+probe_sha="$(probe_file "$probe_fingerprint")"
 start_app hasset-failed-check "$probe_volume"
-if observed="$(check_ingress 172.30.32.2 hasset-failed-check allowed 2)" && test "$observed" = "$probe_marker"; then
-    echo 'Failed Beta image migrated the synthetic schema 1 volume successfully'
-else
-    echo 'Failed Beta image did not preserve the synthetic marker and expected schema'
-    docker logs "$container"
-fi
-docker stop -t 45 "$container"
+test "$(timeout 45 docker wait "$container")" = 1
+docker logs "$container" 2>&1 | grep -Fx \
+    'HAsset startup stopped: SQLite failure during schema 2 creation (SQLITE_READONLY)'
+test "$(probe_file "$probe_fingerprint")" = "$probe_sha"
 docker rm "$container"
+
+start_app hasset-check "$probe_volume"
+test "$(check_ingress 172.30.32.2 hasset-check allowed 2)" = "$probe_marker"
+probe_file 'import os, stat; s=os.stat("/data/hasset/hasset.sqlite3"); assert (s.st_uid,s.st_gid,stat.S_IMODE(s.st_mode)) == (10001,10001,0o600)'
+docker stop -t 45 "$container"
+check_logs
+docker rm "$container"
+echo "Corrected App migrated the same owner-read-only fixture with private mode and marker preserved"
 
 marker="$(seed_schema1 "$volume")"
 start_app hasset-check "$volume"

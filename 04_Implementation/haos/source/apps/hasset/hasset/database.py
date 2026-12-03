@@ -2,8 +2,11 @@
 
 from contextlib import closing, contextmanager
 from datetime import UTC, datetime, timedelta
+import errno
+import os
 import re
 import sqlite3
+import stat
 from pathlib import Path
 
 DATABASE_PATH = Path("/data/hasset/hasset.sqlite3")
@@ -36,6 +39,31 @@ SCHEMA_2 = [
 
 class DatabaseError(RuntimeError):
     """A diagnostic safe to include in App startup logs."""
+
+
+def prepare_database_file(path: Path = DATABASE_PATH) -> None:
+    """Restore owner write access to the App's own file before SQLite opens it."""
+    try:
+        if os.statvfs(path.parent).f_flag & os.ST_RDONLY:
+            raise DatabaseError("Database directory is on a read-only filesystem")
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except FileNotFoundError:
+            # SQLite creates a new database on first start under umask 077.
+            return
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise DatabaseError("Database must be a regular file with one link")
+            if info.st_uid != os.geteuid():
+                raise DatabaseError("Database is not owned by the App user")
+            if not info.st_mode & stat.S_IWUSR:
+                os.fchmod(fd, stat.S_IRUSR | stat.S_IWUSR)
+        finally:
+            os.close(fd)
+    except OSError as error:
+        category = errno.errorcode.get(error.errno, "UNKNOWN")
+        raise DatabaseError(f"Database file preflight failed ({category})") from None
 
 
 @contextmanager
@@ -99,7 +127,9 @@ def _migrate(db):
         _check_integrity(db)
         db.execute("PRAGMA user_version=2")
         if _read_marker(db) != marker:
-            raise DatabaseError("Database initialization marker changed during migration")
+            raise DatabaseError(
+                "Database initialization marker changed during migration"
+            )
 
 
 def initialize(path=DATABASE_PATH):
