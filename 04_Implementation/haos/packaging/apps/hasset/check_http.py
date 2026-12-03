@@ -34,7 +34,7 @@ def main() -> None:
             diagnostics = json.loads(body)
             initialized_at = diagnostics.pop("initialized_at")
             assert datetime.fromisoformat(initialized_at).utcoffset() == timedelta(0)
-            assert diagnostics == {**json.load(identity), "schema_version": 1}
+            assert diagnostics == {**json.load(identity), "schema_version": 2}
         assert request("/diagnostics", {"X-Ingress-Path": PREFIX})[0] == 403
         status, body = request("/reconciliation", HEADERS)
         assert status == 200 and b"<h1>Reconciliation</h1>" in body
