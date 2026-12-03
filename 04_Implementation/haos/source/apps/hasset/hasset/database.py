@@ -2,8 +2,9 @@
 
 from contextlib import closing, contextmanager
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
+import re
 import sqlite3
+from pathlib import Path
 
 DATABASE_PATH = Path("/data/hasset/hasset.sqlite3")
 SCHEMA_VERSION = 2
@@ -34,7 +35,21 @@ SCHEMA_2 = [
 
 
 class DatabaseError(RuntimeError):
-    pass
+    """A diagnostic safe to include in App startup logs."""
+
+
+@contextmanager
+def _startup_step(stage):
+    try:
+        yield
+    except sqlite3.Error as error:
+        # SQLite messages can contain filenames, SQL or data. Log only its code.
+        category = getattr(error, "sqlite_errorname", "")
+        if not isinstance(category, str) or not re.fullmatch(
+            r"SQLITE_[A-Z0-9_]+", category
+        ):
+            category = "SQLITE_UNKNOWN"
+        raise DatabaseError(f"SQLite failure during {stage} ({category})") from None
 
 
 def _configure(db):
@@ -76,28 +91,35 @@ def _migrate(db):
     ):
         raise DatabaseError("Unexpected schema 1 database layout")
     marker = _read_marker(db)
-    for sql in SCHEMA_2:
-        db.execute(sql)
-    _check_schema_two(db)
-    _check_integrity(db)
-    db.execute("PRAGMA user_version=2")
-    if _read_marker(db) != marker:
-        raise DatabaseError("Database initialization marker changed during migration")
+    with _startup_step("schema 2 creation"):
+        for sql in SCHEMA_2:
+            db.execute(sql)
+    with _startup_step("schema 2 verification"):
+        _check_schema_two(db)
+        _check_integrity(db)
+        db.execute("PRAGMA user_version=2")
+        if _read_marker(db) != marker:
+            raise DatabaseError("Database initialization marker changed during migration")
 
 
 def initialize(path=DATABASE_PATH):
-    try:
-        with closing(sqlite3.connect(path, isolation_level=None, timeout=30)) as db:
+    with _startup_step("database open"):
+        connection = sqlite3.connect(path, isolation_level=None, timeout=30)
+    with closing(connection) as db:
+        with _startup_step("connection setup"):
             _configure(db)
+        with _startup_step("write transaction start"):
             db.execute("BEGIN IMMEDIATE")
-            try:
+        try:
+            with _startup_step("existing database inspection"):
                 version = db.execute("PRAGMA user_version").fetchone()[0]
                 if version not in (0, 1, 2):
                     raise DatabaseError("Unsupported database schema version")
                 _check_integrity(db)
                 if db.execute("PRAGMA journal_mode").fetchone()[0] != "delete":
                     raise DatabaseError("Unexpected database journal mode")
-                if version == 0:
+            if version == 0:
+                with _startup_step("schema 1 bootstrap"):
                     if db.execute(
                         "SELECT name FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*'"
                     ).fetchall():
@@ -109,19 +131,21 @@ def initialize(path=DATABASE_PATH):
                     )
                     db.execute("PRAGMA user_version=1")
                     version = 1
+            with _startup_step("migration source verification"):
                 if version == 1:
                     _migrate(db)
                 else:
                     _check_schema_two(db)
                     _read_marker(db)
+            with _startup_step("transaction commit"):
                 db.commit()
-            except Exception:
+        except Exception:
+            try:
                 db.rollback()
-                raise
-    except DatabaseError:
-        raise
-    except sqlite3.Error:
-        raise DatabaseError("Database could not be opened or migrated") from None
+            except sqlite3.Error:
+                # Closing the connection also rolls back any still-open transaction.
+                pass
+            raise
     return SCHEMA_VERSION
 
 

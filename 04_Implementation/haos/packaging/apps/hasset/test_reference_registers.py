@@ -33,6 +33,7 @@ class DatabaseTests(unittest.TestCase):
         self.sql(METADATA_SCHEMA)
         self.sql("INSERT INTO app_metadata VALUES ('initialized_at',?)", (marker,))
         self.sql("PRAGMA user_version=1")
+        before = self.path.read_bytes()
         real = sqlite3.connect
 
         def guarded(*args, **kwargs):
@@ -50,14 +51,25 @@ class DatabaseTests(unittest.TestCase):
 
         with patch(
             "hasset.database.sqlite3.connect", side_effect=guarded
-        ), self.assertRaises(DatabaseError):
+        ), self.assertRaisesRegex(
+            DatabaseError, r"^SQLite failure during schema 2 creation \(SQLITE_AUTH\)$"
+        ):
             initialize(self.path)
+        self.assertEqual(self.path.read_bytes(), before)
         self.assertEqual(self.sql("PRAGMA user_version"), [(1,)])
         self.assertEqual(self.sql("SELECT value FROM app_metadata"), [(marker,)])
         self.assertEqual(
             self.sql("SELECT name FROM sqlite_schema WHERE type='table'"),
             [("app_metadata",)],
         )
+
+    def test_open_failure_reports_stage_and_category_without_path(self):
+        missing = self.path.parent / "synthetic-private-directory" / self.path.name
+        with self.assertRaisesRegex(
+            DatabaseError, r"^SQLite failure during database open \(SQLITE_CANTOPEN\)$"
+        ):
+            initialize(missing)
+        self.assertFalse(missing.exists())
 
 
 class CatalogueTests(unittest.TestCase):
