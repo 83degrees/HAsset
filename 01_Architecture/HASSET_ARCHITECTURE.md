@@ -2,11 +2,11 @@
 
 ## 1. Authority and state
 
-This document is the authoritative architecture for HAsset's agreed target design established by `ASTV-377`.
+This document is the authoritative architecture for HAsset’s target design established by `ASTV-377` and its v0.1.0 foundation approved through `ASTV-378`.
 
 The design is an **approved target**. It is not a description of current runtime implementation. At the start of `ASTV-377`, the repository contained only the governance projection and a short README; HAsset application source, database, App packaging and deployment evidence did not exist.
 
-ASTV-378 proposes the v0.1.0 foundation described below for human review. The product baseline remains approved through ASTV-377. Accepted DDRs preserve the baseline decisions, and [DDR-08-004](../02_Decisions/DDR-08-004-foundation-deployment-and-recovery.md) records the proposed foundation deployment and recovery trade-offs.
+The accepted DDRs preserve the baseline decisions. [DDR-08-004](../02_Decisions/DDR-08-004-foundation-deployment-and-recovery.md) records the foundation deployment and recovery trade-offs.
 
 ## 2. Product intent and boundaries
 
@@ -217,7 +217,7 @@ Use a validated Supervisor-supplied `X-Ingress-Path` as the WSGI script prefix a
 
 ### 11.3 Repository, candidates and operational evidence
 
-The initial Beta environment is `ha-starburst`, using `https://github.com/83degrees/HAsset#beta`. The proposed stable delivery route uses `https://github.com/83degrees/HAsset#main` after a separately authorised stable release. Supervisor derives the repository/App identity from the exact source URL. Keep each channel’s source fixed, and treat a move between channels as a separate deployment with verified data-transfer and recovery steps. Use one HAsset channel per environment. The stable environment remains unselected and is required before any stable deployment.
+The initial Beta environment is `ha-starburst`, using `https://github.com/83degrees/HAsset#beta`. The approved stable delivery route uses `https://github.com/83degrees/HAsset#main` after a separately authorised stable release. Supervisor derives the repository/App identity from the exact source URL. Keep each channel’s source fixed, and treat a move between channels as a separate deployment with verified data-transfer and recovery steps. Use one HAsset channel per environment. The stable environment remains unselected and is required before any stable deployment.
 
 Each deployed candidate has a unique manifest version per channel. Use increasing SemVer prereleases such as `0.1.0-beta.1` on Beta and `0.1.0` at the stable release; verify update ordering in Supervisor during candidate preflight. Bind the governing issue, environment, full Git SHA, exact source and branch, slug, manifest version, base image digest and dependency lock to a SHA-256 manifest of the App build inputs. Compute the digest independently from the exact Git tree and in the build over a canonical UTF-8 list sorted by App-relative path, one line per file with its lowercase SHA-256, two spaces, path and LF terminator. Include the Dockerfile, App manifest, lock, launcher and all runtime sources/assets. Hash the original file bytes before generating any build metadata. Write version, input digest and target architecture into the image, log them once on startup and expose them on an Ingress-protected diagnostics route. Record a build run and matching running identity. Verify that the accepted branch SHA has not moved at the install/update and identity-verification steps. A version or mutable branch alone cannot establish the candidate.
 
@@ -236,7 +236,7 @@ Use the [deployment runbook](../08_Deployment/HASSET_APP_DEPLOYMENT_RUNBOOK.md) 
 - Linear team: `ASTV`.
 - Initiative/product context: `HAsset`.
 - Initial monthly project: `HAsset 2026.12`.
-- Repository: `83degrees/HAsset`. Current visibility is private. The proposed operating state is permanently public after initial publication review and separate explicit authority.
+- Repository: `83degrees/HAsset`. Current visibility is private. The approved operating model calls for permanent public visibility after initial publication review and separate explicit authority.
 - Governance: the existing projected Central Governance is authoritative; HAsset defines no parallel product governance.
 - Release model: SemVer from `v0.1.0` toward `v1.0.0`, separate from monthly Linear projects.
 
@@ -283,7 +283,7 @@ The table traces the `ASTV-377` decisions to architecture sections and their rel
 | 22 | One HA instance per deployment | 2 | Purpose; Scope | DDR-08-003 |
 | 23 | HA App, Ingress, no external hosting/DB/login | 3, 11 | Purpose; Deployable units | DDR-08-003 |
 | 24 | Linear team, initiative and monthly project | 12 | Linear work routing | — |
-| 25 | Repository private initially; separately authorised permanent public transition | 11, 12 | Product identity; App deployment | DDR-08-003; proposed DDR-08-004 |
+| 25 | Repository private initially; separately authorised permanent public transition | 11, 12 | Product identity; App deployment | DDR-08-003; DDR-08-004 |
 | 26 | Existing central governance | 12 | — | — |
 | 27 | SemVer from v0.1.0 independent of monthly projects | 12 | — | — |
 | 28 | Python and SQLite | 3, 10 | Dependencies; Deployable units | DDR-08-003 |
