@@ -1,6 +1,6 @@
 # PROJECT_PROFILE: HAsset
 
-The product baseline is an approved target. The v0.1.0 foundation is proposed for review. HAsset has no deployed runtime.
+The product baseline and v0.1.0 foundation are approved targets. HAsset has no deployed runtime.
 
 ## Product identity
 
@@ -34,7 +34,7 @@ HAsset helps Home Assistant users maintain an expected catalogue of physical ass
 
 ## Approved architecture location
 
-[HAsset architecture](../01_Architecture/HASSET_ARCHITECTURE.md) defines the approved product target, identifies the proposed foundation, and links to its decision record.
+[HAsset architecture](../01_Architecture/HASSET_ARCHITECTURE.md) defines the approved product and foundation targets and links to the decision records.
 
 ## Contracts provided
 
