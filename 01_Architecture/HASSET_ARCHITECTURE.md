@@ -2,11 +2,11 @@
 
 ## 1. Authority and state
 
-This document is the authoritative architecture for HAsset’s target design established by `ASTV-377`, its v0.1.0 foundation approved through `ASTV-378`, its v0.1.0 client-support boundary amended through `ASTV-381`, and its reference-register design extended through `ASTV-382`.
+This document is the authoritative architecture for HAsset’s target design established by `ASTV-377`, its v0.1.0 foundation approved through `ASTV-378`, its v0.1.0 client-support boundary amended through `ASTV-381`, its reference-register design extended through `ASTV-382`, and its Models-register design extended through `ASTV-385`.
 
 The design is an **approved target**. It is not a description of current runtime implementation. At the start of `ASTV-377`, the repository contained only the governance projection and a short README; HAsset application source, database, App packaging and deployment evidence did not exist.
 
-The DDRs preserve the durable decisions. [DDR-08-004](../02_Decisions/DDR-08-004-foundation-deployment-and-recovery.md) records the foundation deployment and recovery trade-offs. [DDR-08-005](../02_Decisions/DDR-08-005-v010-ios-ingress-compatibility-limitation.md) records the v0.1.0 iOS Ingress compatibility limitation. [DDR-08-006](../02_Decisions/DDR-08-006-reference-register-schema-and-extensible-model-attributes.md) records the relational reference-register and configurable model-attribute design.
+The DDRs preserve the durable decisions. [DDR-08-004](../02_Decisions/DDR-08-004-foundation-deployment-and-recovery.md) records the foundation deployment and recovery trade-offs. [DDR-08-005](../02_Decisions/DDR-08-005-v010-ios-ingress-compatibility-limitation.md) records the v0.1.0 iOS Ingress compatibility limitation. [DDR-08-006](../02_Decisions/DDR-08-006-reference-register-schema-and-extensible-model-attributes.md) records the relational reference-register and configurable model-attribute design. [DDR-08-009](../02_Decisions/DDR-08-009-device-class-model-masks-and-atomic-identifier-changes.md) records device-class-owned model masks and atomic identifier-impact changes.
 
 ## 2. Product intent and boundaries
 
@@ -86,21 +86,72 @@ Two database triggers, covering manufacturer insert and range update, reject an 
 
 An unreferenced code may be edited. Once a register or attribute-definition code contributes to a model, asset, expected identifier or rule, changing it requires the Section 5 impact preview and explicit confirmation; until that capability exists the write path rejects the change. Manufacturer range edits must also prove that every existing model number remains inside the proposed interval. Deletion is rejected while any dependent record exists.
 
-Display name, description and display order changes do not alter stored model values. Changing an attribute's type, required flag, identifying/descriptive classification, unit, owning device class, or choice population can change validity or identity. Once model values exist, such a change must run a complete compatibility and identifier-impact analysis and commit all accepted effects atomically; the Settings increment blocks it until the Models increment supplies that capability. Attribute-definition ownership is immutable. A choice label may change because values reference its UUID; choice code changes and choice deletion are blocked once referenced.
+Display name, description and display order changes do not alter stored model values. Changing an attribute's type, required flag, identifying/descriptive classification, unit, owning device class, numeric bounds or choice population can change validity or identity. Once model values exist, such a change must run the Section 4.2.3 compatibility and identifier-impact rules and commit all accepted effects atomically. Attribute-definition ownership is immutable. A choice label may change because values reference its UUID; a referenced choice code changes only through the impact path when it contributes to an identifier, and referenced choice deletion remains blocked.
 
 ### 4.2 Models
 
-A model belongs to a manufacturer and device class. The user manually assigns its model number within the configured manufacturer-specific range; HAsset validates range and uniqueness.
+A model has an immutable application-generated UUID and belongs to one manufacturer and one device class. It has a trimmed nonempty display name, optional description, manually assigned integer model number, generated model identifier and positive aggregate revision. The model number must fall inside the manufacturer's configured inclusive range and is unique within that manufacturer. The generated identifier is unique across the complete Models register. HAsset never appends or changes content silently to resolve a collision.
 
-A model holds:
+Manufacturer, device class and model number are core model fields rather than configurable attributes. Model attribute values belong to the model; physical assets inherit those specifications and do not duplicate them. Each model has at most one value per device-class attribute definition. The definition must belong to the model's device class, every required definition and every definition selected by the class mask must have a value, and a choice value references an immutable choice UUID owned by that definition. Missing is distinct from numeric zero and Boolean false.
 
-- identifying attributes used by the configured model mask;
-- descriptive attributes that do not affect identity unless a later accepted rule explicitly makes them identifying; and
-- zero or more expected entity definitions.
+Values use the following closed representations and validation rules:
 
-Manufacturer and model number are core model fields rather than configurable attributes. Model attribute values belong to the model; physical assets inherit those specifications and do not duplicate them. The Models increment must enforce one value at most per `(model, attribute definition)`, require the definition to belong to the model's device class, require every mandatory definition, validate the declared value type, and reference a choice UUID owned by the same choice-list definition. It must preserve the manufacturer-range and per-manufacturer model-number uniqueness rules transactionally. These future references must target immutable internal IDs and use restrictive deletion; this design does not create placeholder model or value tables.
+- `text` is trimmed nonempty Unicode of at most 255 code points. An identifying text value is additionally lowercase ASCII alphanumeric (`[a-z0-9]+`) and at most 64 characters. This increment does not add configurable regular expressions or silent character removal.
+- `number` is stored as canonical decimal text, not binary floating point. Input must be finite base-10 notation with no exponent, at most 18 significant digits and at most 6 fractional digits; canonicalisation removes a leading plus, redundant integer zeroes and trailing fractional zeroes and maps negative zero to `0`. A definition may specify inclusive canonical decimal minimum and maximum bounds. Bounds, values and comparisons use Python `Decimal` exact arithmetic and never SQLite numeric coercion.
+- `boolean` is stored as database integer `0` or `1`; both are present values.
+- `choice` stores the selected choice UUID. The choice must still belong to the model's definition at commit time.
 
-The existing lighting convention is only the initial configured pattern: device class + manufacturer + manually assigned model number, followed at asset level by a two-digit sequence. Fitting, wattage, colour, temperature and dimming remain descriptive in that initial configuration. Manufacturer and controller remain independent concepts.
+Changing a model's device class is an aggregate replacement: the command supplies the complete candidate value set for the new class, validates its mask and definitions, and removes old-class values only in the same successful transaction. Changing manufacturer revalidates the model number against the new range and manufacturer-local uniqueness. Deletion is rejected while any dependent asset, expected definition, identifier-history or other governed record exists. Foreign keys use restrictive update and deletion.
+
+The existing lighting convention remains only an initial configuration. A device class's configured mask determines the model identifier; a later asset sequence is outside this increment. Fitting, wattage, colour, temperature and dimming remain descriptive unless their definitions are explicitly classified as identifying and selected by that device class's mask. Manufacturer and controller remain independent concepts.
+
+#### 4.2.1 Device-class model masks
+
+Each device class owns exactly one model mask before any model of that class may be created. A mask is a versioned aggregate with an immutable UUID and ordered components; there is no global default, inheritance or per-model override. The mask is structured data, never an expression or executable code. Copying another class's mask is a possible later editing convenience only and does not create inheritance.
+
+A valid mask contains each of `device_class_code`, `manufacturer_code` and `model_number` exactly once. It may additionally contain an identifying attribute definition from the same device class at most once. Descriptive definitions, display names, descriptions and controller are ineligible. Any component may be ordered anywhere. The separator before each component after the first is independently either empty or `_`; the first has no separator. Empty separators are the UI default, but no mask or model data is seeded automatically.
+
+The `model_number` component may declare a minimum decimal digit width. Width adds leading zeroes without truncating or changing the stored integer, range rule or manufacturer-local uniqueness. An identifying numeric component may likewise declare a minimum integer-part width. Identifying Boolean components require distinct lowercase alphanumeric true and false codes. Choice components render the stable choice code, never the display label.
+
+Component rendering is deterministic:
+
+- device-class, manufacturer, identifying-text and choice components render their validated lowercase alphanumeric codes or value;
+- model number renders unsigned decimal digits with its configured minimum width;
+- a canonical identifying number renders an optional `n` negative marker, the zero-padded magnitude's integer part, and, when present, `d` followed by canonical fractional digits; for example `-12.50` renders `n12d5` before any configured padding;
+- Boolean renders the configured true or false code.
+
+The numeric `n` and `d` markers keep the component lowercase alphanumeric without rounding or losing sign or scale meaning. A configured minimum width is an integer from 1 through 19 for model number and 1 through 18 for an attribute number; `NULL` means no padding. Mask evaluation rejects missing values, invalid formatting and an identifier longer than 255 characters or outside lowercase ASCII alphanumeric plus configured underscore separators. Global identifier uniqueness remains the final protection against collisions between different component boundaries or masks.
+
+#### 4.2.2 Schema 3 model structures
+
+Schema 3 adds only the Models increment structures and the definition metadata needed to validate number values. It adds nullable `numeric_min` and `numeric_max` canonical-decimal columns to `device_class_attribute_definitions`; they are permitted only for `number`, must satisfy the common precision and scale limit, and minimum must not exceed maximum.
+
+| Table | Purpose and principal constraints |
+| --- | --- |
+| `device_class_model_masks` | `id`, unique restrictive `device_class_id`, `revision`. One committed row represents the class's complete mask aggregate; UUID and owner are immutable and revision is positive. |
+| `device_class_model_mask_components` | `id`, restrictive `mask_id`, unique nonnegative `position`, `component_kind`, nullable `attribute_definition_id`, `separator_before`, nullable `minimum_integer_width`, nullable `boolean_true_code`, nullable `boolean_false_code`. The closed kinds are the three core components plus `attribute`; partial uniqueness prevents a repeated core kind or attribute. Only an attribute component may name a same-class identifying definition. The first component has empty separator and later separators are empty or `_`; formatting columns are non-`NULL` only for their applicable kinds/types. |
+| `models` | `id`, restrictive `manufacturer_id`, restrictive `device_class_id`, `model_number`, `display_name`, nullable `description`, `generated_identifier`, `revision`. UUID and generated identifier are immutable except through their named aggregate/impact commands; revision is positive; model number has SQLite integer type; `UNIQUE(manufacturer_id, model_number)` and `UNIQUE(generated_identifier)` enforce both uniqueness scopes. |
+| `model_attribute_values` | `id`, restrictive `model_id`, restrictive `attribute_definition_id`, nullable `text_value`, nullable canonical `number_value`, nullable `boolean_value`, nullable restrictive `choice_id`. Exactly one value column is populated and `UNIQUE(model_id, attribute_definition_id)` holds. Cross-table triggers enforce same-class ownership, declared type, Boolean domain and choice ownership. |
+| `model_identifier_history` | `id`, restrictive `model_id`, `prior_identifier`, `replaced_at`. The UTC timestamp is canonical ISO 8601 text. A row records every committed replacement and is not a source for current identity. |
+
+Model and mask aggregate commands use `BEGIN IMMEDIATE`, re-read revisions and dependencies, validate the complete proposed aggregate, calculate all affected identifiers, append prior identifiers where values change, apply the complete change and increment revisions before commit. Database uniqueness, foreign keys, checks and triggers are the final race-safe authority. No Assets, expected-entity or other downstream placeholder tables are created.
+
+The application validates a submitted mask as one complete aggregate before opening the transaction, then revalidates it under the write lock. Database checks, foreign keys, partial unique indexes and triggers enforce every row-local and cross-row invariant that remains valid while components are being replaced. Model insert and update triggers reject a class whose committed mask lacks exactly the three mandatory components or contains an invalid definition reference. The service is the only supported mutation surface and never exposes partially replaced mask rows outside the transaction.
+
+#### 4.2.3 Compatibility and identifier-impact rules
+
+Compatibility checks apply to the complete affected model population, not a sample:
+
+- changing a manufacturer range is rejected if any model number falls outside it; overlap checks remain authoritative;
+- changing a model's manufacturer or number validates the destination range and manufacturer-local uniqueness;
+- changing a required flag from false to true succeeds only when every existing model of the class already has a value, unless the same aggregate command supplies all missing values; changing it to false does not make a mask-selected value optional;
+- changing an attribute type is rejected while any model value or mask component references the definition. An unused definition may change type subject to normal definition and choice constraints;
+- changing `identifying` to `descriptive` is rejected while the definition is in the mask unless the same mask command removes it; the removal follows impact preview. Changing to `identifying` does not affect identifiers until a later mask command selects it;
+- changing numeric bounds succeeds only when every existing value remains valid. Bound edits do not rewrite a valid canonical value;
+- changing a referenced choice code, manufacturer code, device-class code, mask, or selected identifying value recalculates all affected identifiers through Section 5. Choice deletion, definition deletion and register deletion remain blocked while referenced;
+- display labels, display names, descriptions, units and order may change without identifier preview when they leave value validity and rendered codes unchanged.
+
+If a proposed command would require implicit value conversion, silent truncation, rounding, automatic collision repair or deletion of a dependent value, it is rejected. The user must first make explicit compatible model changes through governed commands.
 
 ### 4.3 Physical assets
 
@@ -139,19 +190,22 @@ Exact Home Assistant fields, stable correlation keys and group APIs are unresolv
 
 ## 5. Naming and rule configuration
 
-Naming patterns are data-driven configuration. For each applicable identity or naming context, configuration defines selected attributes, ordering, formatting and separators. Validation must reject a rule that cannot generate valid, unambiguous identifiers.
+Naming patterns are data-driven configuration. For each applicable identity or naming context, configuration defines selected attributes, ordering, formatting and separators. Validation must reject a rule that cannot generate valid, unambiguous identifiers. Section 4.2.1 defines the closed component and formatting rules for model masks; broader rule syntax is outside the Models increment.
 
 A rule change follows a preview-before-commit workflow:
 
-1. evaluate the proposed rule without changing stored expected identifiers;
-2. calculate every affected model, asset, entity or group value;
-3. show old and proposed values plus validation failures and collisions;
-4. require explicit user confirmation; and
-5. commit the rule and affected expected values atomically to HAsset, retaining identifier history.
+1. validate the proposed command and evaluate it without changing stored identifiers;
+2. calculate every affected model and every currently implemented downstream identity, stopping when impact is no longer credible;
+3. show old and proposed values, affected counts, validation failures and collisions, including the conflicting model for a model-identifier collision;
+4. issue a short-lived signed confirmation artifact bound to the authenticated Ingress user and CSRF session, canonical command, source revisions, dependency set and preview-result digest;
+5. require explicit user confirmation; and
+6. inside one `BEGIN IMMEDIATE` transaction, re-read the submitted revisions and dependencies, recalculate the preview and commit only if its exact digest still matches the confirmed result.
+
+A stale, expired or mismatched confirmation performs no write and returns a refreshed preview for review. The confirmation artifact is not durable domain state and becomes invalid after an application restart. The transaction updates the rule or reference record, every affected current identifier, identifier history and all revisions as one unit. Any constraint failure or difference from the confirmed preview rolls back the complete command.
 
 Model-number and asset-sequence assignment likewise validate before commit. Suggestions are conveniences, never authority to bypass a user choice or uniqueness checks.
 
-Register and attribute codes are technical inputs to later rule evaluation, but this increment does not implement naming rules or identifier recalculation. A change that could affect an existing identifier is unavailable until the preview workflow can enumerate every affected value, detect collisions and commit the confirmed result atomically. Renaming a display label does not itself change a code or identifier.
+Manufacturer and device-class codes, choice codes and selected identifying values are technical inputs to model-mask evaluation. A code, mask, bound or definition change is unavailable unless the impact planner can enumerate every currently affected identifier, validate every dependent model and commit the confirmed result atomically. The Models increment covers model identifiers only; future Assets and expected entities must register their dependencies with the same impact boundary before their identifiers exist. Renaming a display label or description does not itself change a code or identifier.
 
 ## 6. Discovery, association and exclusions
 
@@ -222,25 +276,33 @@ In v0.1.0 each section is a navigable placeholder. A shared server-rendered layo
 
 Settings contains a separate screen for each of Manufacturers, Device classes, Controllers and Group classes. Each screen provides create, view, edit and dependency-safe delete; case-insensitive search across code, display name and description; field filters; and explicit ascending/descending sorting with a stable internal-ID tie-break. Device-class detail manages its attribute definitions independently, and a choice-type definition has a nested ordered choice editor. All lists start empty; no production seed data or inferred defaults are shown.
 
+Models replaces its placeholder with a register list and create/detail/edit/delete workflows. The list supports case-insensitive search across generated identifier, display name and description; manufacturer and device-class filters; exact or inclusive-range model-number filters; and, after selecting one device class, exact filters for Boolean/choice values and validated exact or inclusive-range filters for text/number values. Sorts cover generated identifier, display name, manufacturer, device class and model number in either direction, followed by the immutable-ID tie-break. Results use stable bounded pagination. Detail shows the current identifier, core fields, dynamic attribute values and prior identifier history. Forms derive their dynamic fields from the selected device class, preserve zero and false, and explain which fields are required by the definition or mask.
+
+Device-class detail also provides an ordered mask editor. It exposes only eligible components, keeps mandatory components visible and non-removable, prevents duplicates, supports keyboard ordering, configures each inter-component separator and shows representative rendering from synthetic form input only. Saving a new class mask or changing a mask with no models uses the normal validated command path. Any edit that can affect existing identifiers moves to the impact-preview confirmation screen rather than writing immediately.
+
+Model create validates the complete aggregate and shows the generated identifier before commit. Model edit detects a stale aggregate revision, retains non-secret submitted input and requires reload or re-preview. A manufacturer, device-class, model-number, mask-component value or other identifying edit shows an impact preview whenever the generated identifier changes. Reference or definition edits can show a multi-model preview. Confirmation pages display old and proposed identifiers, affected counts and all collisions, are keyboard operable and require an explicit submit distinct from ordinary save. Display-only edits that do not affect identity retain the normal atomic form workflow.
+
 Forms use associated labels, instructions, keyboard-operable controls, visible focus, error summaries linked to invalid fields and status text announced to assistive technology. Tables retain headers and usable actions on desktop and adapt to labelled stacked rows or horizontal scrolling at narrow widths without hiding data or requiring pointer-only interaction. Validation messages state the conflicting field and corrective action without exposing SQL, credentials or internal exception details. Destructive actions name the record, require explicit confirmation and explain blocking dependencies.
 
 Read routes use `GET`; state changes use explicit `POST` commands followed by redirect-after-success. Every mutation is server-side validated and protected by a synchronizer CSRF token bound to a short-lived signed session cookie. The application generates its signing secret cryptographically at process start, never logs or exposes it, marks the cookie `Secure`, `HttpOnly` and `SameSite=Strict`, and invalidates outstanding forms after restart. Mutations additionally require the authenticated Ingress request context already defined in Section 11.2 and reject an inconsistent `Origin` or `Referer` when supplied. No write occurs through a `GET`, and no form carries Home Assistant credentials or Ingress tokens.
 
 Settings documents declare a `same-origin` referrer policy before loading assets. This scopes browser-generated referrer information to the same origin and allows a normal same-origin form submission to carry its origin despite Home Assistant Core's response-level `no-referrer` default. Keep the server-side Ingress, CSRF and origin checks in place, including rejection of a supplied null origin. The App does not trust forwarded host or scheme headers to authorize writes. A client that withholds the Secure session cookie cannot write. See [DDR-08-008](../02_Decisions/DDR-08-008-settings-document-referrer-policy.md).
 
-Each accepted command runs in one `BEGIN IMMEDIATE` transaction containing revision, uniqueness, overlap and dependency checks plus the mutation. Expected validation conflicts return the form with retained non-secret input and actionable messages; unexpected persistence errors roll back and return a correlation identifier while detailed non-secret diagnostics remain in application logs. This write path grants no Home Assistant or Supervisor API permission and does not change the existing Ingress-only boundary.
+Each accepted command runs in one `BEGIN IMMEDIATE` transaction containing revision, uniqueness, overlap and dependency checks plus the mutation. Preview-confirmed commands additionally follow Section 5's transactional recalculation and exact-result comparison. Expected validation conflicts return the form with retained non-secret input and actionable messages; unexpected persistence errors roll back and return a correlation identifier while detailed non-secret diagnostics remain in application logs. This write path grants no Home Assistant or Supervisor API permission and does not change the existing Ingress-only boundary.
 
 ## 10. Persistence, lifecycle and recovery
 
 The foundation uses Python’s standard `sqlite3` module and SQLite rollback journaling in `DELETE` mode. The database is `/data/hasset/hasset.sqlite3` on Supervisor’s App-private persistent mount. Supervisor owns its App options at `/data/options.json`. v0.1.0 has empty options and no secrets or runtime configuration file. The image contains code and default settings only. The App process can write to its own directory under `/data`; no Home Assistant configuration or shared folder is mounted.
 
-Schema 1 consists of a single internal `app_metadata` table with `key TEXT NOT NULL PRIMARY KEY` and `value TEXT NOT NULL`, seeded with an immutable UTC `initialized_at` timestamp. Schema 2 adds only the six reference-register and attribute-definition tables and their indexes and triggers defined in Section 4.1. `PRAGMA user_version` holds the schema version and is independent of the App version. Model, value, asset, entity and group-membership tables remain later work.
+Schema 1 consists of a single internal `app_metadata` table with `key TEXT NOT NULL PRIMARY KEY` and `value TEXT NOT NULL`, seeded with an immutable UTC `initialized_at` timestamp. Schema 2 adds only the six reference-register and attribute-definition tables and their indexes and triggers defined in Section 4.1. Schema 3 adds the five model/mask/history tables and numeric-definition bounds defined in Section 4.2.2. `PRAGMA user_version` holds the schema version and is independent of the App version. Asset, entity and group-membership tables remain later work.
 
 Run ordered, bundled, forward-only migrations once at startup before serving. Enable foreign keys on connections. Use an explicit `BEGIN IMMEDIATE` transaction for each migration, with the version check, schema change and version increment committed together. Initialise a missing database once. An existing database with an unknown layout, a newer schema version, corruption or failed migration stops startup with a non-secret diagnostic and the existing data preserved. Restart and compatible image updates open the same file and keep the original initialisation marker. Startup has no fallback to an empty database after a failure.
 
 The schema 1-to-2 migration revalidates `user_version = 1` and the expected `app_metadata` shape inside its transaction, creates the new empty structures, verifies their foreign-key and integrity checks, sets `user_version = 2`, and commits. It neither rewrites nor reseeds `app_metadata`; the original `initialized_at` value is preserved byte-for-byte. A failure rolls back the entire migration and leaves schema 1 and its marker intact. Synthetic register fixtures belong only in tests.
 
-The implementation increment must test fresh schema 2 creation and schema 1 upgrade; exact marker preservation; restart persistence; code, field-domain, endpoint-overlap and stale-revision rejection; concurrent uniqueness and range attempts; restrictive dependency and attribute/choice ownership behaviour; empty initial registers; atomic rollback; CSRF and Ingress write rejection; and accessible form errors and adaptive list interaction. Tests use synthetic data only. Runtime installation, migration of the authorised Beta database and recovery evidence require their own later governed authority.
+The schema 2-to-3 migration revalidates `user_version = 2`, the expected schema 2 objects and the original `initialized_at` marker inside its transaction. It adds nullable numeric-bound columns and the empty mask/model/value/history structures, verifies foreign keys and integrity, sets `user_version = 3`, and commits. Existing reference-register records remain unchanged, no masks or models are inferred, and the marker is preserved byte-for-byte. A failure rolls back to the complete schema 2 state. Direct schema 1 startup applies the ordered 1-to-2 and 2-to-3 migrations; each committed step remains restart-safe.
+
+The Models implementation increment must retain the schema 2 coverage and test fresh schema 3 creation plus schema 1 and populated schema 2 upgrades; exact marker and existing-row preservation; migration rollback and restart; all model, value, mask and rendering domains; exact decimal bounds and canonicalisation; missing/zero/false semantics; choice and device-class ownership; manufacturer-local model-number and global identifier collisions under concurrent attempts; revision conflicts; restrictive dependencies; identifier history; single- and multi-model impact previews; preview expiry and every freshness mismatch; exact transactional recalculation and rollback; CRUD search/filter/sort/pagination; CSRF and Ingress rejection; and accessible dynamic fields, error summaries and confirmation workflows. Representative browser tests exercise a model from creation through an identifier-changing reference or mask edit. Recovery tests restore a populated schema 2 database, migrate it to schema 3, create a model, restart and prove the original marker and data remain writable. Tests use synthetic data only. Live installation, migration of the authorised Beta database and recovery evidence require their own later governed authority.
 
 Use Supervisor `backup: cold` and Home Assistant’s HAsset-only backup/restore. Include all App-private data and options. Keep the pre-update backup and a protected copy accessible during recovery. Restore the previous App and its matching data together if reverting an incompatible schema. A restore can discard HAsset changes since that backup, so record the recovery point and obtain restoration authority. The [HAsset deployment runbook](../08_Deployment/HASSET_APP_DEPLOYMENT_RUNBOOK.md) defines recovery and verification.
 
@@ -302,8 +364,8 @@ The following are intentionally unresolved and are not implementation authority:
 - supported Home Assistant APIs, authentication path, registry fields and stable correlation identifiers;
 - group-membership and nested-group capability detection;
 - exact base image digest, dependency pins and package manifest content for the implementation candidate;
-- Models, model-attribute values, assets, entities, groups, memberships and their audit/retention schemas beyond the schema 2 reference-register structures;
-- numeric model-attribute precision/range and optional text-value length or format rules, to be decided with the Models increment before values are persisted;
+- assets, entities, groups, memberships and their audit/retention schemas beyond the schema 3 Models structures;
+- broader mask-component or text-validation capabilities beyond the closed Models rules, which require a separate design increment if evidence establishes a need;
 - stable target environment and candidate-specific deployment, persistence and recovery evidence;
 - Excel interchange schema, workbook versioning and mapping from the original workbook;
 - exact Home Assistant entity-ID validation grammar and version compatibility policy;
@@ -356,3 +418,7 @@ The table traces the `ASTV-377` decisions to architecture sections and their rel
 | 39 | Schema 2 register constraints and mutually exclusive manufacturer ranges | 4.1, 10 | Scope; Dependencies | DDR-08-006 |
 | 40 | Linked configurable attribute and choice identities with future Models contract | 4.1, 4.2 | Purpose; Scope | DDR-08-006 |
 | 41 | Authenticated, CSRF-protected and atomic Settings write path | 9, 11.2 | Scope; Boundaries | DDR-08-006 |
+| 42 | Device-class-owned structured model masks and globally unique generated model identifiers | 4.2, 5 | Purpose; Scope | DDR-08-001; DDR-08-009 |
+| 43 | Typed relational model values with exact decimal semantics | 4.2, 10 | Purpose; Dependencies | DDR-08-006; DDR-08-009 |
+| 44 | Fresh impact preview, atomic recalculation and identifier history | 4.2, 5, 9 | Scope | DDR-08-001; DDR-08-009 |
+| 45 | Schema 3 Models migration and recovery coverage | 4.2, 10 | Production route; Deployable units | DDR-08-004; DDR-08-009 |
