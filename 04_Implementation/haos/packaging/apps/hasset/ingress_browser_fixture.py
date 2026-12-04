@@ -1,0 +1,123 @@
+"""Loopback-only HTTP hops for browser regression testing; never use on HAOS."""
+
+from contextlib import closing
+from http.client import HTTPConnection
+from pathlib import Path
+import ssl
+import sys
+from tempfile import TemporaryDirectory
+from threading import Thread
+from wsgiref.simple_server import WSGIRequestHandler, make_server
+
+from hasset.database import initialize
+from hasset.web import create_app
+
+PREFIX = "/api/hassio_ingress/fixture"
+
+
+class QuietHandler(WSGIRequestHandler):
+    def log_message(self, *_):
+        pass
+
+
+def proxy(port, environ, start, *, path=None, add=None, referrer_policy=None):
+    headers = {
+        name[5:].replace("_", "-").lower(): value
+        for name, value in environ.items()
+        if name.startswith("HTTP_")
+    }
+    headers.update(add or {})
+    if environ.get("CONTENT_TYPE"):
+        headers["content-type"] = environ["CONTENT_TYPE"]
+    body = environ["wsgi.input"].read(int(environ.get("CONTENT_LENGTH") or 0))
+    target = path or environ["PATH_INFO"]
+    if environ["QUERY_STRING"]:
+        target += "?" + environ["QUERY_STRING"]
+    with closing(HTTPConnection("127.0.0.1", port, timeout=5)) as connection:
+        connection.request(environ["REQUEST_METHOD"], target, body, headers)
+        response = connection.getresponse()
+        response_headers = [
+            (name, value)
+            for name, value in response.getheaders()
+            if name.lower() not in {"connection", "transfer-encoding", "server", "date"}
+        ]
+        if referrer_policy:
+            response_headers.append(("Referrer-Policy", referrer_policy))
+        start(f"{response.status} {response.reason}", response_headers)
+        return [response.read()]
+
+
+def start_background(app):
+    server = make_server("127.0.0.1", 0, app, handler_class=QuietHandler)
+    Thread(target=server.serve_forever, daemon=True).start()
+    return server
+
+
+def main(mode, cert, key):
+    with TemporaryDirectory() as directory:
+        db = Path(directory) / "synthetic.sqlite3"
+        initialize(db)
+        app = create_app({}, database_path=db)
+
+        def backend(environ, start):
+            # Model a connection from Supervisor; the fixture never sends HA requests.
+            environ["REMOTE_ADDR"] = "172.30.32.2"
+            return app(environ, start)
+
+        with start_background(backend) as app_server:
+
+            def supervisor(environ, start):
+                # Supervisor preserves the headers relevant to this check and
+                # supplies authenticated identity after its session check.
+                return proxy(
+                    app_server.server_port,
+                    environ,
+                    start,
+                    add={"x-remote-user-id": "synthetic-user"},
+                )
+
+            with start_background(supervisor) as supervisor_server:
+
+                def core(environ, start):
+                    path = environ["PATH_INFO"]
+                    if path == "/":
+                        start("200 OK", [("Content-Type", "text/html")])
+                        return [
+                            f'<iframe title="HAsset" src="{PREFIX}/settings/controllers"></iframe>'.encode()
+                        ]
+                    if not path.startswith(PREFIX + "/"):
+                        start("404 Not Found", [])
+                        return [b""]
+                    host = environ["HTTP_HOST"]
+                    headers = {
+                        "x-ingress-path": PREFIX,
+                        "x-forwarded-host": environ.get("HTTP_X_FORWARDED_HOST")
+                        or host,
+                        "x-forwarded-proto": environ.get("HTTP_X_FORWARDED_PROTO")
+                        or "https",
+                    }
+                    # Model an upstream reverse proxy that rewrites Host before
+                    # Core. This is a test case, not a claim about Nabu Casa.
+                    if mode == "rewritten-host":
+                        headers["host"] = "core.fixture.invalid"
+                    return proxy(
+                        supervisor_server.server_port,
+                        environ,
+                        start,
+                        path=path[len(PREFIX) :],
+                        add=headers,
+                        referrer_policy="origin" if mode == "origin-only" else None,
+                    )
+
+                with make_server(
+                    "127.0.0.1", 0, core, handler_class=QuietHandler
+                ) as server:
+                    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+                    context.load_cert_chain(cert, key)
+                    server.socket = context.wrap_socket(server.socket, server_side=True)
+                    print(server.server_port, flush=True)
+                    server.serve_forever()
+
+
+if __name__ == "__main__":
+    main(*sys.argv[1:])
