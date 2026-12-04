@@ -133,7 +133,11 @@ fixture "$populated" verify
 verify_identity
 store_operation restore "$record"
 stop_app
-echo "Copied populated schema 2 fixture migrated to schema 3 and supported read, update and delete as UID/GID 10001"
+start_app hasset-check "$populated"
+test "$(check_ingress 172.30.32.2 hasset-check allowed 3)" = "$marker"
+fixture "$populated" verify
+stop_app
+echo "Copied populated schema 2 fixture migrated to schema 3, supported writes as UID/GID 10001, and preserved its marker on restart"
 
 docker run --rm --user 10001:10001 \
     --mount "type=volume,source=$readable,target=/data" \

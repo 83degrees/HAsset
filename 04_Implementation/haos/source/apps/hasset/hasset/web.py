@@ -493,12 +493,15 @@ def create_app(build=None, *, database_path: Path = DATABASE_PATH):
         rows = [{field: (columns[field][index] if index < len(columns[field]) else "") for field in fields} for index in range(count)]
         rows = [row for row in rows if row["component_kind"]]
         try:
-            rows.sort(key=lambda row: int(row["position"]))
+            positions = [int(row["position"]) for row in rows]
+            if any(position < 0 for position in positions) or len(set(positions)) != len(positions):
+                raise ValueError
+            rows = [row for _, row in sorted(zip(positions, rows))]
         except ValueError:
-            raise ValidationError("Enter a whole-number position for every component.", "components") from None
+            raise ValidationError("Enter a distinct nonnegative whole-number position for every component.", "components") from None
         return rows
 
-    def render_mask(owner, error=None, submitted=None, status=200):
+    def render_mask(owner, error=None, submitted=None, status=200, sample=None):
         device = store.get("device_classes", owner)
         if not device:
             abort(404)
@@ -510,7 +513,7 @@ def create_app(build=None, *, database_path: Path = DATABASE_PATH):
                 f'{device["display_name"]} model mask', view="mask", owner=device,
                 revision=request.form.get("revision", "") if request.method == "POST" else (header["revision"] if header else ""),
                 components=submitted if submitted is not None else components,
-                definitions=definitions, error=error,
+                definitions=definitions, error=error, sample=sample,
             ),
         ), status
 
@@ -522,6 +525,8 @@ def create_app(build=None, *, database_path: Path = DATABASE_PATH):
     def save_model_mask(owner):
         try:
             components = submitted_components()
+            if request.form.get("action") == "sample":
+                return render_mask(owner, submitted=components, sample=models.sample_mask(owner, components))
             revision = request.form.get("revision") or None
             preview = models.preview_mask(owner, components, revision)
             if preview["changes"]:

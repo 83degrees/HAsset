@@ -3,7 +3,7 @@
 const assert = require("node:assert/strict");
 const { spawn } = require("node:child_process");
 const path = require("node:path");
-const { chromium, webkit } = require("playwright");
+const { chromium, webkit } = require(process.env.ASTV_PLAYWRIGHT || "playwright");
 
 async function exercise(browser, mode, scheme, host) {
   const fixture = spawn(process.env.ASTV_PY, [
@@ -101,6 +101,19 @@ async function exercise(browser, mode, scheme, host) {
       assert.equal(deleted.status(), 200);
       assert.equal((await post("/delete", () => form.getByRole("button", { name: "Confirm deletion" }).click())).status(), 303);
       await frame.getByText("No models match this view.").waitFor();
+      await frame.getByRole("link", { name: "Add model" }).click();
+      await form.locator('[name="manufacturer_id"]').selectOption({ label: "Browser fixture (-100–100)" });
+      await form.locator('[name="device_class_id"]').selectOption({ label: "Browser class" });
+      await form.locator('[name="model_number"]').fill("2");
+      await form.locator('[name="display_name"]').fill("Rename fixture");
+      assert.equal((await post("/models/preview", review)).status(), 200);
+      assert.equal((await post("/models/confirm", commit)).status(), 303);
+      await frame.getByRole("link", { name: "Edit model" }).click();
+      await form.locator('[name="model_number"]').fill("-2");
+      assert.equal((await post("/models/preview", review)).status(), 200);
+      await frame.getByRole("cell", { name: "classtestn2", exact: true }).waitFor();
+      assert.equal((await post("/models/confirm", commit)).status(), 303);
+      await frame.locator("main li").filter({ hasText: "classtest2" }).waitFor();
       return `Origin ${originClass}; Settings CRUD and Models validation, preview, confirmation and deletion passed`;
     }
     return `Origin ${originClass}; Secure cookie sent; CRUD and cleanup passed`;

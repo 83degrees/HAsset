@@ -3,14 +3,13 @@
 from contextlib import closing
 from http.client import HTTPConnection
 from ipaddress import IPv4Address, IPv4Network
+import os
 from pathlib import Path
 import ssl
 import sys
 from tempfile import TemporaryDirectory
 from threading import Thread
 from wsgiref.simple_server import WSGIRequestHandler, make_server
-
-import os
 
 from hasset.database import initialize
 from hasset.web import create_app

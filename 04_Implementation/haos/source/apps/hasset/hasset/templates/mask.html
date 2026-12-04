@@ -30,6 +30,8 @@
     <label>Boolean false code <input name="boolean_false_code" value="{{ component.boolean_false_code or '' }}"></label>
   </fieldset>{% endfor %}
   <p>Use the position fields for keyboard ordering. Mark unused rows as “Unused row”. The complete mask is validated together.</p>
+  {% if sample %}<p role="status">Identifier using synthetic input: <code>{{ sample }}</code></p>{% endif %}
+  <button name="action" value="sample">Preview synthetic example</button>
   <button>Save complete mask</button>
 </form>
 {% endif %}

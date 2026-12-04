@@ -1,5 +1,6 @@
 from contextlib import closing
 from pathlib import Path
+import re
 import sqlite3
 import tempfile
 import unittest
@@ -229,6 +230,59 @@ class ModelWebTests(unittest.TestCase):
         self.assertLess(body.index('name="referrer"'), body.index("theme.js"))
         denied = self.client.get(self.prefix + "/models")
         self.assertEqual(denied.status_code, 403)
+
+    def test_https_model_forms_redisplay_and_commit_identifier_change(self):
+        catalogue = Catalogue(self.path)
+        manufacturer = catalogue.save_register("manufacturers", {
+            "code": "mf", "display_name": "Fixture maker",
+            "model_number_min": "-20", "model_number_max": "20",
+        })
+        device_class = catalogue.save_register("device_classes", {"code": "class", "display_name": "Fixture class"})
+        models = ModelCatalogue(self.path)
+        models.save_mask(device_class, [{"component_kind": kind} for kind in ("device_class_code", "manufacturer_code", "model_number")])
+        origin = "https://hasset.test"
+
+        def request(method, path, values=None, user="synthetic-user"):
+            return self.client.open(
+                path, method=method, base_url=origin, data=values,
+                headers={"Origin": origin},
+                environ_overrides={**self.headers, "HTTP_X_REMOTE_USER_ID": user},
+            )
+
+        def hidden(reply, name):
+            return re.search(fr'name="{name}" value="([^"]+)"', reply.get_data(as_text=True))[1]
+
+        def protected(reply):
+            body = reply.get_data(as_text=True)
+            self.assertLess(body.index('name="referrer"'), body.index("theme.js"))
+
+        initial = request("GET", "/models/new")
+        protected(initial)
+        mask = request("GET", f"/settings/device_classes/{device_class}/mask")
+        self.assertEqual(mask.status_code, 200)
+        protected(mask)
+        csrf = hidden(initial, "_csrf")
+        form = {"_csrf": csrf, "manufacturer_id": manufacturer, "device_class_id": device_class, "model_number": 21, "display_name": "Fixture model"}
+        invalid = request("POST", "/models/preview", form)
+        self.assertEqual(invalid.status_code, 400)
+        protected(invalid)
+        self.assertIn('value="21"', invalid.get_data(as_text=True))
+        form["model_number"] = 1
+        preview = request("POST", "/models/preview", form)
+        self.assertEqual(preview.status_code, 200)
+        protected(preview)
+        artifact = {"_csrf": csrf, "preview": hidden(preview, "preview")}
+        self.assertEqual(request("POST", "/models/confirm", artifact, "other-user").status_code, 409)
+        self.assertEqual(request("POST", "/models/confirm", artifact).status_code, 303)
+        model = models.list_models({}, 1)[0][0]
+        form.update(id=model["id"], revision=model["revision"], model_number=-1)
+        preview = request("POST", "/models/preview", form)
+        protected(preview)
+        self.assertIn("classmfn1", preview.get_data(as_text=True))
+        artifact["preview"] = hidden(preview, "preview")
+        self.assertEqual(request("POST", "/models/confirm", artifact).status_code, 303)
+        self.assertEqual(request("POST", "/models/confirm", artifact).status_code, 409)
+        self.assertEqual(models.get(model["id"])[2][0]["prior_identifier"], "classmf1")
 
 
 if __name__ == "__main__":

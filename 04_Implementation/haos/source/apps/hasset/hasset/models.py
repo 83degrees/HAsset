@@ -130,8 +130,8 @@ class ModelCatalogue:
             kind = raw.get("component_kind")
             if kind not in (*CORE_COMPONENTS, "attribute"):
                 raise ValidationError("Choose a valid mask component.", "components")
-            separator = "" if position == 0 else raw.get("separator_before", "")
-            if separator not in ("", "_"):
+            separator = raw.get("separator_before", "")
+            if separator not in ("", "_") or (position == 0 and separator):
                 raise ValidationError("Choose an empty or underscore separator.", "components")
             attribute_id = raw.get("attribute_definition_id") or None
             width = raw.get("minimum_integer_width")
@@ -146,6 +146,8 @@ class ModelCatalogue:
                     raise ValidationError("Width is available only for numeric components.", "components")
                 if width is not None and width > 19:
                     raise ValidationError("Model-number width must be 1 through 19.", "components")
+                if attribute_id or true_code or false_code:
+                    raise ValidationError("Remove attribute formatting from mandatory components.", "components")
                 attribute_id = true_code = false_code = None
             else:
                 definition = definitions.get(attribute_id)
@@ -165,6 +167,8 @@ class ModelCatalogue:
                     if not IDENTIFYING_TEXT.fullmatch(true_code) or not IDENTIFYING_TEXT.fullmatch(false_code):
                         raise ValidationError("Boolean codes use lowercase letters and numbers.", "components")
                 else:
+                    if true_code or false_code:
+                        raise ValidationError("Boolean codes apply only to Boolean attributes.", "components")
                     true_code = false_code = None
             components.append(
                 {
@@ -192,6 +196,34 @@ class ModelCatalogue:
                 return self._replace_mask(db, device_class_id, components, revision)
         except sqlite3.IntegrityError as error:
             raise translated(error) from None
+
+    def sample_mask(self, device_class_id, raw_components):
+        """Render only fabricated component values in the mask editor."""
+        with connect(self.path) as db:
+            components = self._validate_mask(db, device_class_id, raw_components)
+            definitions, _ = self.definitions(db, device_class_id)
+            value_types = {row["id"]: row["value_type"] for row in definitions}
+            parts = []
+            for component in components:
+                kind = component["component_kind"]
+                width = component["minimum_integer_width"]
+                if kind == "model_number":
+                    value = render_number(-12, width)
+                elif kind == "device_class_code":
+                    value = "class"
+                elif kind == "manufacturer_code":
+                    value = "maker"
+                else:
+                    value_type = value_types[component["attribute_definition_id"]]
+                    value = {
+                        "text": "sample", "number": render_number("-12.5", width),
+                        "boolean": component["boolean_false_code"], "choice": "choice",
+                    }[value_type]
+                parts.append(component["separator_before"] + value)
+            result = "".join(parts)
+            if len(result) > 255 or not FINAL_IDENTIFIER.fullmatch(result):
+                raise ValidationError("The mask sample does not produce a valid identifier.", "components")
+            return result
 
     def _replace_mask(self, db, device_class_id, components, revision=None):
         mask = db.execute(
