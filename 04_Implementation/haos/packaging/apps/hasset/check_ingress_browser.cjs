@@ -78,6 +78,31 @@ async function exercise(browser, mode, scheme, host) {
     const confirm = frame.getByRole("button", { name: "Confirm deletion" });
     assert.equal((await post("/controllers/delete", () => confirm.click())).status(), 303);
     await frame.getByText("No records match this view.").waitFor();
+    if (!baseline && mode === "core-policy" && scheme === "https") {
+      await frame.getByRole("link", { name: "Models", exact: true }).click();
+      await frame.getByRole("link", { name: "Add model" }).click();
+      await form.locator('[name="manufacturer_id"]').selectOption({ label: "Browser fixture (-100–100)" });
+      await form.locator('[name="device_class_id"]').selectOption({ label: "Browser class" });
+      await form.locator('[name="model_number"]').fill("101");
+      await form.locator('[name="display_name"]').fill("Browser model");
+      const review = () => form.getByRole("button", { name: "Review generated identifier" }).click();
+      const invalid = await post("/models/preview", review);
+      assert.equal(invalid.status(), 400);
+      assert.match(await invalid.text(), /outside the manufacturer/);
+      await form.locator('[name="model_number"]').fill("1");
+      const preview = await post("/models/preview", review);
+      assert.equal(preview.status(), 200);
+      assert.equal((await preview.request().allHeaders()).origin, origin);
+      const commit = () => form.getByRole("button", { name: "Confirm model" }).click();
+      assert.equal((await post("/models/confirm", commit)).status(), 303);
+      await frame.getByText("classtest1", { exact: false }).waitFor();
+      const deleteForm = frame.getByRole("button", { name: "Delete model" });
+      const deleted = await post("/delete", () => deleteForm.click());
+      assert.equal(deleted.status(), 200);
+      assert.equal((await post("/delete", () => form.getByRole("button", { name: "Confirm deletion" }).click())).status(), 303);
+      await frame.getByText("No models match this view.").waitFor();
+      return `Origin ${originClass}; Settings CRUD and Models validation, preview, confirmation and deletion passed`;
+    }
     return `Origin ${originClass}; Secure cookie sent; CRUD and cleanup passed`;
   } finally {
     if (context) await context.close();

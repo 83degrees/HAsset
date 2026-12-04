@@ -1,0 +1,36 @@
+{% extends "shell.html" %}
+{% block document_policy %}<meta name="referrer" content="same-origin">{% endblock %}
+{% block content %}
+{% if notice %}<p role="status">{{ notice }}</p>{% endif %}
+{% if error %}<div class="errors" role="alert"><h2>There is a problem</h2><a href="#components">{{ error }}</a></div>{% endif %}
+{% if view in ['mask_preview','reference_preview'] %}
+<p>Review every affected identifier. Confirmation revalidates the complete dependency set under the database write lock.</p>
+<p>{{ preview.changes|length }} affected model{{ '' if preview.changes|length==1 else 's' }}.</p>
+<div class="table-wrap"><table><thead><tr><th>Current</th><th>Proposed</th></tr></thead><tbody>{% for change in preview.changes %}<tr><td>{{ change.old }}</td><td>{{ change.new }}</td></tr>{% endfor %}</tbody></table></div>
+<form id="components" method="post" action="{{ url_for('confirm_model_mask' if view=='mask_preview' else 'confirm_reference') }}"><input type="hidden" name="_csrf" value="{{ csrf_token() }}"><input type="hidden" name="preview" value="{{ token }}"><button>Confirm change</button>{% if back %} <a href="{{ back }}">Cancel</a>{% endif %}</form>
+{% else %}
+<p><a href="{{ url_for('register',name='device_classes',edit=owner.id) }}">Device class</a></p>
+<p>Each mask must contain device class, manufacturer and model number exactly once. Optional components must be identifying attributes from this class.</p>
+<form id="components" class="editor" method="post" action="{{ url_for('save_model_mask',owner=owner.id) }}">
+  <input type="hidden" name="_csrf" value="{{ csrf_token() }}"><input type="hidden" name="revision" value="{{ revision }}">
+  {% set current=components if components else [dict(component_kind='device_class_code',position=0),dict(component_kind='manufacturer_code',position=1),dict(component_kind='model_number',position=2)] %}
+  {% set shown=(current|list)+(range(definitions|length)|list) %}
+  {% for component in shown %}<fieldset><legend>Component {{ loop.index }}</legend>
+    <label>Position <input type="number" min="0" name="position" value="{{ component.position if component.position is defined else loop.index0 }}"></label>
+    {% if component.component_kind in ['device_class_code','manufacturer_code','model_number'] %}
+      <p>{{ {'device_class_code':'Device-class code','manufacturer_code':'Manufacturer code','model_number':'Model number'}[component.component_kind] }}</p>
+      <input type="hidden" name="component_kind" value="{{ component.component_kind }}">
+    {% else %}
+      <label>Kind <select name="component_kind"><option value="">Unused row</option><option value="attribute"{% if component.component_kind=='attribute' %} selected{% endif %}>Identifying attribute</option></select></label>
+    {% endif %}
+    <label>Attribute <select name="attribute_definition_id"><option value="">Not applicable</option>{% for definition in definitions %}<option value="{{ definition.id }}"{% if component.attribute_definition_id==definition.id %} selected{% endif %}>{{ definition.display_name }} ({{ definition.value_type }})</option>{% endfor %}</select></label>
+    <label>Separator before <select name="separator_before"><option value="">None</option><option value="_"{% if component.separator_before=='_' %} selected{% endif %}>Underscore</option></select></label>
+    <label>Minimum integer width <input type="number" min="1" max="19" name="minimum_integer_width" value="{{ component.minimum_integer_width or '' }}"></label>
+    <label>Boolean true code <input name="boolean_true_code" value="{{ component.boolean_true_code or '' }}"></label>
+    <label>Boolean false code <input name="boolean_false_code" value="{{ component.boolean_false_code or '' }}"></label>
+  </fieldset>{% endfor %}
+  <p>Use the position fields for keyboard ordering. Mark unused rows as “Unused row”. The complete mask is validated together.</p>
+  <button>Save complete mask</button>
+</form>
+{% endif %}
+{% endblock %}

@@ -1,0 +1,235 @@
+from contextlib import closing
+from pathlib import Path
+import sqlite3
+import tempfile
+import unittest
+
+from hasset.catalogue import Catalogue, ValidationError
+from hasset.database import METADATA_SCHEMA, SCHEMA_2, initialize
+from hasset.models import ModelCatalogue, canonical_decimal, render_number
+from hasset.web import create_app
+
+
+class ModelTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.path = Path(temporary.name) / "hasset.sqlite3"
+        self.assertEqual(initialize(self.path), 3)
+        self.catalogue = Catalogue(self.path)
+        self.models = ModelCatalogue(self.path)
+        self.manufacturer = self.catalogue.save_register(
+            "manufacturers",
+            {
+                "code": "acme",
+                "display_name": "Acme",
+                "model_number_min": str(-(2**63)),
+                "model_number_max": str(2**63 - 1),
+            },
+        )
+        self.device_class = self.catalogue.save_register(
+            "device_classes", {"code": "light", "display_name": "Light"}
+        )
+
+    def definition(self, code, value_type, order, **extra):
+        return self.catalogue.save_definition(
+            self.device_class,
+            {
+                "code": code,
+                "display_name": code.title(),
+                "value_type": value_type,
+                "classification": extra.get("classification", "identifying"),
+                "display_order": str(order),
+                "is_required": extra.get("is_required", "0"),
+                "numeric_min": extra.get("numeric_min", ""),
+                "numeric_max": extra.get("numeric_max", ""),
+            },
+        )
+
+    def mask(self, *attributes):
+        components = [
+            {"component_kind": "device_class_code"},
+            {"component_kind": "manufacturer_code"},
+            {"component_kind": "model_number", "minimum_integer_width": "4"},
+        ]
+        for attribute in attributes:
+            component = {"component_kind": "attribute", "attribute_definition_id": attribute}
+            if self.catalogue.get_definition(attribute)["value_type"] == "boolean":
+                component.update(boolean_true_code="yes", boolean_false_code="no")
+            components.append(component)
+        return self.models.save_mask(self.device_class, components)
+
+    def command(self, number=12, attributes=None, **extra):
+        return {
+            "manufacturer_id": self.manufacturer,
+            "device_class_id": self.device_class,
+            "model_number": str(number),
+            "display_name": extra.get("display_name", "Synthetic model"),
+            "description": extra.get("description", ""),
+            "revision": extra.get("revision"),
+            "attributes": attributes or {},
+        }
+
+    def test_decimal_and_signed_rendering_are_exact(self):
+        self.assertEqual(canonical_decimal("+00012.5000"), "12.5")
+        self.assertEqual(canonical_decimal("-0.000"), "0")
+        self.assertEqual(render_number(-12, 4), "n0012")
+        self.assertEqual(render_number(-(2**63), 19), "n9223372036854775808")
+        with self.assertRaises(ValidationError):
+            canonical_decimal("1e2")
+        with self.assertRaises(ValidationError):
+            canonical_decimal("1234567890123456789")
+        with self.assertRaises(ValidationError):
+            canonical_decimal("0.1234567")
+
+    def test_schema_three_model_aggregate_preserves_false_zero_and_history(self):
+        boolean = self.definition("enabled", "boolean", 0, is_required="1")
+        number = self.definition("power", "number", 1, numeric_min="0", numeric_max="100")
+        self.mask(boolean)
+        preview = self.models.preview(self.command(attributes={boolean: "0", number: "0"}))
+        self.assertEqual(preview["changes"][0]["new"], "lightacme0012no")
+        model_id = self.models.commit_preview(preview)
+        model, values, history = self.models.get(model_id)
+        self.assertEqual(values[boolean]["boolean_value"], 0)
+        self.assertEqual(values[number]["number_value"], "0")
+        self.assertEqual(history, [])
+        changed = self.command(number=-12, attributes={boolean: "1", number: "12.500"}, revision=str(model["revision"]))
+        preview = self.models.preview(changed, model_id)
+        self.assertEqual(preview["changes"][0]["new"], "lightacmen0012yes")
+        self.models.commit_preview(preview)
+        model, _, history = self.models.get(model_id)
+        self.assertEqual(model["revision"], 2)
+        self.assertEqual([row["prior_identifier"] for row in history], ["lightacme0012no"])
+
+    def test_mask_preview_rekeys_identifier_swap_atomically(self):
+        first = self.definition("first", "text", 0, is_required="1")
+        self.models.save_mask(
+            self.device_class,
+            [
+                {"component_kind": "device_class_code"},
+                {"component_kind": "manufacturer_code"},
+                {"component_kind": "model_number"},
+                {"component_kind": "attribute", "attribute_definition_id": first},
+            ],
+        )
+        one = self.models.commit_preview(self.models.preview(self.command(1, {first: "2"})))
+        two = self.models.commit_preview(self.models.preview(self.command(2, {first: "1"})))
+        header, _ = self.models.mask(self.device_class)
+        proposed = [
+            {"component_kind": "device_class_code"},
+            {"component_kind": "manufacturer_code"},
+            {"component_kind": "attribute", "attribute_definition_id": first},
+            {"component_kind": "model_number"},
+        ]
+        preview = self.models.preview_mask(self.device_class, proposed, header["revision"])
+        self.models.commit_mask_preview(preview)
+        self.assertEqual(self.models.get(one)[0]["generated_identifier"], "lightacme21")
+        self.assertEqual(self.models.get(two)[0]["generated_identifier"], "lightacme12")
+        with closing(sqlite3.connect(self.path)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM models WHERE generated_identifier GLOB '__hasset_rekey__*'").fetchone(), (0,))
+            self.assertEqual(db.execute("SELECT count(*) FROM model_identifier_history").fetchone(), (2,))
+
+    def test_reference_preview_does_not_write_and_rekeys_on_confirmation(self):
+        self.mask()
+        model = self.models.commit_preview(self.models.preview(self.command()))
+        command = {
+            "kind": "manufacturers", "owner": "manufacturers", "id": self.manufacturer,
+            "values": {"code": "other", "display_name": "Acme", "revision": "1",
+                       "model_number_min": str(-(2**63)), "model_number_max": str(2**63 - 1)},
+        }
+        preview = self.models.preview_reference(command)
+        self.assertEqual(self.catalogue.get("manufacturers", self.manufacturer)["code"], "acme")
+        self.assertEqual(preview["changes"][0]["new"], "lightother0012")
+        self.assertEqual(self.models.commit_reference(preview), 1)
+        self.assertEqual(self.models.get(model)[0]["generated_identifier"], "lightother0012")
+        self.assertEqual(self.models.get(model)[2][0]["prior_identifier"], "lightacme0012")
+
+    def test_stale_model_and_mask_previews_fail_without_partial_write(self):
+        self.mask()
+        preview = self.models.preview(self.command())
+        self.catalogue.save_register(
+            "manufacturers",
+            {"code": "acme", "display_name": "Changed", "model_number_min": str(-(2**63)), "model_number_max": str(2**63 - 1), "revision": "1"},
+            self.manufacturer,
+        )
+        with self.assertRaisesRegex(ValidationError, "stale"):
+            self.models.commit_preview(preview)
+        self.assertEqual(self.models.list_models({}, 1)[1], 0)
+
+    def test_populated_schema_two_migration_preserves_marker_and_signed_limits(self):
+        source = self.path.with_name("schema-two.sqlite3")
+        marker = "2026-01-02T03:04:05.123456+00:00"
+        with closing(sqlite3.connect(source)) as db, db:
+            for statement in (METADATA_SCHEMA, *SCHEMA_2):
+                db.execute(statement)
+            db.execute("INSERT INTO app_metadata VALUES ('initialized_at',?)", (marker,))
+            db.execute(
+                """INSERT INTO manufacturers(id,code,display_name,model_number_min,model_number_max)
+                   VALUES ('reference','test','Synthetic range',?,?)""", (-(2**63), 2**63 - 1),
+            )
+            db.execute("PRAGMA user_version=2")
+        self.assertEqual(initialize(source), 3)
+        self.assertEqual(initialize(source), 3)
+        with closing(sqlite3.connect(source)) as db:
+            self.assertEqual(db.execute("SELECT value FROM app_metadata").fetchone(), (marker,))
+            self.assertEqual(db.execute("SELECT model_number_min,model_number_max FROM manufacturers").fetchone(), (-(2**63), 2**63 - 1))
+            self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
+
+    def test_rekey_failure_rolls_back_the_mask_and_identifier(self):
+        self.mask()
+        model = self.models.commit_preview(self.models.preview(self.command()))
+        header, _ = self.models.mask(self.device_class)
+        changed = [
+            {"component_kind": "manufacturer_code"},
+            {"component_kind": "device_class_code"},
+            {"component_kind": "model_number"},
+        ]
+        preview = self.models.preview_mask(self.device_class, changed, header["revision"])
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("""
+                CREATE TRIGGER fixture_rekey_failure BEFORE INSERT ON model_identifier_history
+                BEGIN SELECT RAISE(ABORT,'synthetic failure'); END
+            """)
+        with self.assertRaises(ValidationError):
+            self.models.commit_mask_preview(preview)
+        current, _, history = self.models.get(model)
+        self.assertEqual(current["generated_identifier"], "lightacme0012")
+        self.assertEqual(current["revision"], 1)
+        self.assertEqual(self.models.mask(self.device_class)[0]["revision"], header["revision"])
+        self.assertFalse(history)
+
+
+class ModelWebTests(unittest.TestCase):
+    prefix = "/api/hassio_ingress/models_test"
+    headers = {
+        "REMOTE_ADDR": "172.30.32.2",
+        "HTTP_X_REMOTE_USER_ID": "synthetic-user",
+        "HTTP_X_INGRESS_PATH": prefix,
+    }
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.path = Path(temporary.name) / "hasset.sqlite3"
+        initialize(self.path)
+        app = create_app(
+            {"version": "0.3.0-beta.1", "input_digest": "a" * 64, "architecture": "amd64"},
+            database_path=self.path,
+        )
+        app.testing = True
+        self.client = app.test_client()
+
+    def get(self, path):
+        return self.client.get(path, environ_overrides=self.headers)
+
+    def test_models_documents_set_policy_before_assets_and_are_ingress_only(self):
+        response = self.get("/models")
+        self.assertEqual(response.status_code, 200)
+        body = response.get_data(as_text=True)
+        self.assertLess(body.index('name="referrer"'), body.index("theme.js"))
+        denied = self.client.get(self.prefix + "/models")
+        self.assertEqual(denied.status_code, 403)
+
+
+if __name__ == "__main__":
+    unittest.main()

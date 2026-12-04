@@ -10,6 +10,8 @@ from tempfile import TemporaryDirectory
 from threading import Thread
 from wsgiref.simple_server import WSGIRequestHandler, make_server
 
+import os
+
 from hasset.database import initialize
 from hasset.web import create_app
 
@@ -68,6 +70,22 @@ def main(mode, scheme, cert, key, browser_host="127.0.0.1"):
     with TemporaryDirectory() as directory:
         db = Path(directory) / "synthetic.sqlite3"
         initialize(db)
+        if os.environ.get("ASTV_BASELINE") != "1":
+            from hasset.catalogue import Catalogue
+            from hasset.models import ModelCatalogue
+
+            catalogue = Catalogue(db)
+            catalogue.save_register("manufacturers", {
+                "code": "test", "display_name": "Browser fixture",
+                "model_number_min": "-100", "model_number_max": "100",
+            })
+            device_class = catalogue.save_register(
+                "device_classes", {"code": "class", "display_name": "Browser class"}
+            )
+            ModelCatalogue(db).save_mask(device_class, [
+                {"component_kind": kind}
+                for kind in ("device_class_code", "manufacturer_code", "model_number")
+            ])
         app = create_app({}, database_path=db)
 
         def backend(environ, start):

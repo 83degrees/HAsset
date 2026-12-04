@@ -7,9 +7,11 @@ import secrets
 import sqlite3
 from urllib.parse import urlsplit
 from flask import Flask, abort, redirect, render_template, request, session, url_for
+from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 from werkzeug.wrappers import Response
 from .catalogue import Catalogue, REGISTER_LABELS, ValidationError
 from .database import DATABASE_PATH, SCHEMA_VERSION, DatabaseError, read_initialized_at
+from .models import ModelCatalogue, PAGE_SIZE
 from .startup import read_build
 
 SUPERVISOR_PEER = "172.30.32.2"
@@ -56,6 +58,10 @@ def create_app(build=None, *, database_path: Path = DATABASE_PATH):
     )
     identity = read_build() if build is None else build
     store = Catalogue(database_path)
+    models = ModelCatalogue(database_path)
+    preview_signer = URLSafeTimedSerializer(app.secret_key, salt="hasset-model-preview-v1")
+    mask_signer = URLSafeTimedSerializer(app.secret_key, salt="hasset-mask-preview-v1")
+    reference_signer = URLSafeTimedSerializer(app.secret_key, salt="hasset-reference-preview-v1")
 
     def csrf_token():
         token = session.get("_csrf")
@@ -121,10 +127,10 @@ def create_app(build=None, *, database_path: Path = DATABASE_PATH):
         )
         return response
 
-    def page_context(title, **extra):
+    def page_context(title, active="settings", **extra):
         return {
             "sections": SECTIONS,
-            "active": "settings",
+            "active": active,
             "title": title,
             "notice": session.pop("_status", None),
             **extra,
@@ -206,10 +212,64 @@ def create_app(build=None, *, database_path: Path = DATABASE_PATH):
     def save_register(name):
         register_or_404(name)
         try:
+            if name in ("manufacturers", "device_classes") and request.form.get("id"):
+                current = store.get(name, request.form["id"])
+                if current and current["code"] != request.form.get("code", "").strip():
+                    response = reference_preview(name, name)
+                    if response:
+                        return response
             store.save_register(name, request.form, request.form.get("id") or None)
         except ValidationError as error:
             return render_register(name, error=error, values=request.form, status=400)
         return completed("register", "Saved successfully.", name=name)
+
+    def reference_preview(kind, owner):
+        fields = (
+            ("code", "display_label", "display_order", "revision") if kind == "choice" else
+            ("code", "display_name", "description", "model_number_min", "model_number_max", "revision")
+        )
+        preview = models.preview_reference({
+            "kind": kind, "owner": owner, "id": request.form["id"],
+            "values": {key: request.form.get(key, "").strip() for key in fields},
+        })
+        if preview["changes"]:
+            return render_reference_confirmation(preview)
+
+    def render_reference_confirmation(preview, error=None):
+        bound = {"preview": preview, "user": request.headers.get("X-Remote-User-ID"), "csrf": session.get("_csrf")}
+        command = preview["command"]
+        back = (
+            url_for("choices", owner=command["owner"], edit=command["id"]) if command["kind"] == "choice"
+            else url_for("register", name=command["kind"], edit=command["id"])
+        )
+        return render_template(
+            "mask.html",
+            **page_context("Confirm reference change", view="reference_preview", preview=preview,
+                           token=reference_signer.dumps(bound), error=error, back=back),
+        ), (409 if error else 200)
+
+    @app.post("/settings/reference-impact/confirm")
+    def confirm_reference():
+        try:
+            bound = reference_signer.loads(request.form.get("preview", ""), max_age=600)
+            if bound.get("user") != request.headers.get("X-Remote-User-ID") or bound.get("csrf") != session.get("_csrf"):
+                raise BadSignature("binding mismatch")
+        except BadSignature:
+            abort(409, description="The preview expired or belongs to another session. Review it again.")
+        preview = bound["preview"]
+        command = preview["command"]
+        try:
+            count = models.commit_reference(preview)
+        except ValidationError as error:
+            try:
+                refreshed = models.preview_reference(command)
+            except ValidationError:
+                abort(409, description=str(error))
+            return render_reference_confirmation(refreshed, error)
+        message = f"Reference saved. {count} model identifiers changed."
+        if command["kind"] == "choice":
+            return completed("choices", message, owner=command["owner"])
+        return completed("register", message, name=command["kind"])
 
     @app.post("/settings/<name>/delete")
     def delete_register(name):
@@ -262,6 +322,233 @@ def create_app(build=None, *, database_path: Path = DATABASE_PATH):
     @app.get("/settings/device_classes/<owner>/attributes")
     def attributes(owner):
         return render_attributes(owner)
+
+    def model_form_values(model, stored):
+        values = dict(model) if model else {}
+        attributes = {}
+        for definition_id, row in stored.items():
+            attributes[definition_id] = next(
+                row[column]
+                for column in ("text_value", "number_value", "boolean_value", "choice_id")
+                if row[column] is not None
+            )
+        values["attributes"] = attributes
+        return values
+
+    def render_model_form(model_id=None, error=None, values=None, status=200):
+        model, stored, history = models.get(model_id) if model_id else (None, {}, [])
+        if model_id and not model:
+            abort(404)
+        if values is None:
+            values = model_form_values(model, stored)
+        device_class_id = values.get("device_class_id") or request.args.get("device_class_id")
+        definitions, choices, mask_ids = (
+            models.form_schema(device_class_id) if device_class_id else ([], {}, set())
+        )
+        return (
+            render_template(
+                "models.html",
+                **page_context(
+                    "Edit model" if model else "Add model",
+                    active="models",
+                    view="form",
+                    model=model,
+                    values=values,
+                    history=history,
+                    options=models.options(),
+                    definitions=definitions,
+                    choices=choices,
+                    mask_ids=mask_ids,
+                    error=error,
+                ),
+            ),
+            status,
+        )
+
+    @app.get("/models")
+    def model_index():
+        pagination = {key: value for key, value in request.args.items() if key != "page"}
+        selected_class = request.args.get("device_class_id")
+        definitions, choices, _ = models.form_schema(selected_class) if selected_class else ([], {}, set())
+        try:
+            rows, total, page_number = models.list_models(request.args, request.args.get("page", 1))
+        except ValidationError as error:
+            rows, total, page_number = [], 0, 1
+            status = 400
+            problem = error
+        else:
+            status = 200
+            problem = None
+        return render_template(
+            "models.html",
+            **page_context(
+                "Models", active="models", view="index", rows=rows, total=total,
+                page=page_number, page_size=PAGE_SIZE, pagination=pagination,
+                options=models.options(), definitions=definitions, choices=choices, error=problem,
+            ),
+        ), status
+
+    @app.get("/models/new")
+    def model_new():
+        return render_model_form()
+
+    @app.get("/models/<model_id>")
+    def model_detail(model_id):
+        model, stored, history = models.get(model_id)
+        if not model:
+            abort(404)
+        definitions, choices, mask_ids = models.form_schema(model["device_class_id"])
+        return render_template(
+            "models.html",
+            **page_context("Model detail", active="models", view="detail", model=model, stored=stored, history=history, definitions=definitions, choices=choices, mask_ids=mask_ids),
+        )
+
+    @app.get("/models/<model_id>/edit")
+    def model_edit(model_id):
+        return render_model_form(model_id)
+
+    def submitted_model():
+        attributes = {}
+        for key, value in request.form.items():
+            if key.startswith("value_"):
+                attributes[key[6:]] = value
+        return {
+            "manufacturer_id": request.form.get("manufacturer_id"),
+            "device_class_id": request.form.get("device_class_id"),
+            "model_number": request.form.get("model_number"),
+            "display_name": request.form.get("display_name"),
+            "description": request.form.get("description"),
+            "revision": request.form.get("revision"),
+            "attributes": attributes,
+        }
+
+    @app.post("/models/preview")
+    def model_preview():
+        model_id = request.form.get("id") or None
+        values = submitted_model()
+        if request.form.get("action") == "load_fields":
+            return render_model_form(model_id, values=values)
+        try:
+            preview = models.preview(values, model_id)
+            change = preview["changes"][0]
+            if model_id and change["old"] == change["new"]:
+                models.commit_preview(preview)
+                return completed("model_detail", "Model saved.", model_id=model_id)
+        except ValidationError as error:
+            return render_model_form(model_id, error, values, 400)
+        return render_model_preview(preview)
+
+    def render_model_preview(preview, error=None):
+        bound = {
+            "preview": preview,
+            "user": request.headers.get("X-Remote-User-ID"),
+            "csrf": session.get("_csrf"),
+        }
+        token = preview_signer.dumps(bound)
+        return render_template(
+            "models.html",
+            **page_context("Confirm model", active="models", view="preview", preview=preview, token=token, error=error),
+        ), (409 if error else 200)
+
+    @app.post("/models/confirm")
+    def model_confirm():
+        token = request.form.get("preview", "")
+        try:
+            bound = preview_signer.loads(token, max_age=600)
+            if bound.get("user") != request.headers.get("X-Remote-User-ID") or bound.get("csrf") != session.get("_csrf"):
+                raise BadSignature("binding mismatch")
+        except (BadSignature, SignatureExpired):
+            abort(409, description="The preview expired or belongs to another session. Review it again.")
+        try:
+            model_id = models.commit_preview(bound["preview"])
+        except ValidationError as error:
+            command = bound["preview"]["command"]
+            model_id = command["model_id"]
+            values = models.form_from_command(command)
+            try:
+                refreshed = models.preview(values, model_id)
+            except ValidationError:
+                return render_model_form(model_id, error, values, 409)
+            return render_model_preview(refreshed, error)
+        return completed("model_detail", "Model saved.", model_id=model_id)
+
+    @app.post("/models/<model_id>/delete")
+    def model_delete(model_id):
+        model, _, _ = models.get(model_id)
+        if not model:
+            abort(409, description="Reload the Models register before deleting.")
+        revision = request.form.get("revision")
+        if request.form.get("confirm") != "yes":
+            return render_template("models.html", **page_context("Confirm deletion", active="models", view="delete", model=model, revision=revision, error=None))
+        try:
+            models.delete(model_id, request.form.get("revision"))
+        except ValidationError as error:
+            return render_template("models.html", **page_context("Confirm deletion", active="models", view="delete", model=model, revision=revision, error=error)), 409
+        return completed("model_index", "Model deleted.")
+
+    def submitted_components():
+        fields = ["position", "component_kind", "attribute_definition_id", "separator_before", "minimum_integer_width", "boolean_true_code", "boolean_false_code"]
+        columns = {field: request.form.getlist(field) for field in fields}
+        count = len(columns["component_kind"])
+        rows = [{field: (columns[field][index] if index < len(columns[field]) else "") for field in fields} for index in range(count)]
+        rows = [row for row in rows if row["component_kind"]]
+        try:
+            rows.sort(key=lambda row: int(row["position"]))
+        except ValueError:
+            raise ValidationError("Enter a whole-number position for every component.", "components") from None
+        return rows
+
+    def render_mask(owner, error=None, submitted=None, status=200):
+        device = store.get("device_classes", owner)
+        if not device:
+            abort(404)
+        header, components = models.mask(owner)
+        definitions = [row for row in store.definitions(owner) if row["classification"] == "identifying"]
+        return render_template(
+            "mask.html",
+            **page_context(
+                f'{device["display_name"]} model mask', view="mask", owner=device,
+                revision=request.form.get("revision", "") if request.method == "POST" else (header["revision"] if header else ""),
+                components=submitted if submitted is not None else components,
+                definitions=definitions, error=error,
+            ),
+        ), status
+
+    @app.get("/settings/device_classes/<owner>/mask")
+    def model_mask(owner):
+        return render_mask(owner)
+
+    @app.post("/settings/device_classes/<owner>/mask")
+    def save_model_mask(owner):
+        try:
+            components = submitted_components()
+            revision = request.form.get("revision") or None
+            preview = models.preview_mask(owner, components, revision)
+            if preview["changes"]:
+                bound = {"preview": preview, "user": request.headers.get("X-Remote-User-ID"), "csrf": session.get("_csrf")}
+                token = mask_signer.dumps(bound)
+                return render_template(
+                    "mask.html",
+                    **page_context("Confirm model mask", view="mask_preview", preview=preview, token=token, error=None),
+                )
+            models.save_mask(owner, components, revision)
+        except ValidationError as error:
+            return render_mask(owner, error, locals().get("components", []), 400)
+        return completed("model_mask", "Model mask saved.", owner=owner)
+
+    @app.post("/settings/model-mask/confirm")
+    def confirm_model_mask():
+        try:
+            bound = mask_signer.loads(request.form.get("preview", ""), max_age=600)
+            if bound.get("user") != request.headers.get("X-Remote-User-ID") or bound.get("csrf") != session.get("_csrf"):
+                raise BadSignature("binding mismatch")
+            count = models.commit_mask_preview(bound["preview"])
+        except (BadSignature, SignatureExpired):
+            abort(409, description="The mask preview expired or belongs to another session. Review it again.")
+        except ValidationError as error:
+            abort(409, description=str(error))
+        session["_status"] = f"Model mask saved; {count} identifier{'s' if count != 1 else ''} changed."
+        return redirect(url_for("model_mask", owner=bound["preview"]["command"]["device_class_id"]), code=303)
 
     @app.post("/settings/device_classes/<owner>/attributes/save")
     def save_attribute(owner):
@@ -329,6 +616,12 @@ def create_app(build=None, *, database_path: Path = DATABASE_PATH):
     @app.post("/settings/attributes/<owner>/choices/save")
     def save_choice(owner):
         try:
+            if request.form.get("id"):
+                current = next((row for row in store.choices(owner) if row["id"] == request.form["id"]), None)
+                if current and current["code"] != request.form.get("code", "").strip():
+                    response = reference_preview("choice", owner)
+                    if response:
+                        return response
             store.save_choice(owner, request.form, request.form.get("id") or None)
         except ValidationError as error:
             return render_choices(owner, error, request.form, 400)
