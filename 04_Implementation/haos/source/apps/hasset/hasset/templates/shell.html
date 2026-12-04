@@ -3,6 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  {% block document_policy %}{% endblock %}
   <title>{{ title }} · HAsset</title>
   <script src="{{ url_for('static', filename='theme.js') }}"></script>
   <link rel="stylesheet" href="{{ url_for('static', filename='shell.css') }}">
@@ -27,7 +28,9 @@
     </nav>
     <main id="content">
       <h1>{{ title }}</h1>
+      {% block content %}
       <p class="placeholder">This section is reserved for a future update.</p>
+      {% endblock %}
     </main>
   </div>
 </body>

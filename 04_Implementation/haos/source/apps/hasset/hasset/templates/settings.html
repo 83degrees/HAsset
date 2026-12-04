@@ -1,0 +1,69 @@
+{% extends "shell.html" %}
+{% block document_policy %}
+  {# Core sets no-referrer on the response, which suppresses the POST origin. #}
+  <meta name="referrer" content="same-origin">
+{% endblock %}
+{% macro edit_identity(id, values, error, reload_url) %}
+<input type="hidden" name="id" value="{{ id }}">
+<input type="hidden" name="revision" value="{{ values.get('revision', '') }}">
+{% if error %}<p><a href="{{ reload_url }}">Reload latest saved values (discard this draft)</a></p>{% endif %}
+{% endmacro %}
+{% block content %}
+{% if notice %}<p role="status">{{ notice }}</p>{% endif %}
+{% if error %}<div class="errors" role="alert"><h2>There is a problem</h2><a href="#{{ error.field or 'form' }}">{{ error }}</a></div>{% endif %}
+{% if view=='confirm' %}
+<p>Delete “{{ label }}”? Records with dependencies must be removed from those dependencies first.</p>
+<form id="form" method="post" action="{{ request.script_root }}{{ request.path }}">
+  <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+  <input type="hidden" name="id" value="{{ request.form.get('id') }}">
+  <input type="hidden" name="revision" value="{{ request.form.get('revision') }}">
+  <button class="danger" name="confirm" value="yes">Confirm deletion</button>
+  <a href="{{ back }}">Cancel</a>
+</form>
+
+{% elif view=='index' %}<p>Manage the coded reference data used by HAsset.</p><ul class="cards">{% for key,label in registers.items() %}<li><a href="{{ url_for('register',name=key) }}">{{ label }}</a></li>{% endfor %}</ul>
+{% elif view=='register' %}<p><a href="{{ url_for('page',section='settings') }}">Settings</a></p><form class="tools" method="get" action="{{ url_for('register',name=register) }}"><label>Search <input name="q" value="{{ request.args.get('q','') }}" placeholder="Code, name or description"></label>
+<label>Search field <select name="field">
+{% for field,label in [('all','All fields'),('code','Code'),('display_name','Name'),('description','Description')] %}
+<option value="{{ field }}"{% if request.args.get('field')==field %} selected{% endif %}>{{ label }}</option>
+{% endfor %}</select></label>
+<label>Sort <select name="sort"><option value="display_name">Name</option><option value="code"{% if request.args.get('sort')=='code' %} selected{% endif %}>Code</option>{% if register=='manufacturers' %}<option value="model_number_min"{% if request.args.get('sort')=='model_number_min' %} selected{% endif %}>Range minimum</option>{% endif %}</select></label>
+<label>Direction <select name="direction"><option value="asc">Ascending</option><option value="desc"{% if request.args.get('direction')=='desc' %} selected{% endif %}>Descending</option></select></label>
+<button>Apply</button></form>
+
+<div class="table-wrap"><table><thead><tr><th>Code</th><th>Name</th><th>Description</th>{% if register=='manufacturers' %}<th>Range</th>{% endif %}<th>Revision</th><th>Actions</th></tr>
+</thead><tbody>{% for row in rows %}<tr><td data-label="Code">{{ row.code }}</td><td data-label="Name">{{ row.display_name }}</td><td data-label="Description">{{ row.description or '—' }}</td>{% if register=='manufacturers' %}<td data-label="Range">{{ row.model_number_min }}–{{ row.model_number_max }}</td>{% endif %}<td data-label="Revision">{{ row.revision }}</td><td data-label="Actions"><a href="{{ url_for('register',name=register,edit=row.id) }}">Edit</a>{% if register=='device_classes' %} · <a href="{{ url_for('attributes',owner=row.id) }}">Attributes</a>{% endif %}<form class="inline" method="post" action="{{ url_for('delete_register',name=register) }}"><input type="hidden" name="_csrf" value="{{ csrf_token() }}"><input type="hidden" name="id" value="{{ row.id }}"><input type="hidden" name="revision" value="{{ row.revision }}"><button class="danger" aria-label="Delete {{ row.display_name }}">Delete</button></form>
+</td></tr>
+{% else %}<tr><td colspan="7">No records match this view.</td></tr>
+{% endfor %}</tbody></table></div>
+<h2>{{ 'Edit' if record else 'Add' }} record</h2><form id="form" class="editor" method="post" action="{{ url_for('save_register',name=register) }}"><input type="hidden" name="_csrf" value="{{ csrf_token() }}">{% if record %}{{ edit_identity(record.id, values, error, url_for('register', name=register, edit=record.id)) }}{% endif %}<label id="code">Code <span>Lowercase letters and numbers.</span><input name="code" required pattern="[a-z0-9]+" value="{{ values.get('code','') }}"></label>
+<label id="display_name">Display name <input name="display_name" required value="{{ values.get('display_name','') }}"></label>
+<label id="description">Description <textarea name="description">{{ values.get('description','') or '' }}</textarea></label>
+{% if register=='manufacturers' %}<label id="model_number_min">Model number minimum <input type="number" name="model_number_min" required value="{{ values.get('model_number_min','') }}"></label>
+<label id="model_number_max">Model number maximum <input type="number" name="model_number_max" required value="{{ values.get('model_number_max','') }}"></label>
+{% endif %}<button>Save</button>{% if record %}<a href="{{ url_for('register',name=register) }}">Cancel</a>{% endif %}</form>
+
+{% elif view=='attributes' %}<p><a href="{{ url_for('register',name='device_classes') }}">Device classes</a></p><div class="table-wrap"><table><thead><tr><th>Order</th><th>Code</th><th>Name</th><th>Type</th><th>Class</th><th>Required</th><th>Actions</th></tr>
+</thead><tbody>{% for row in rows %}<tr><td data-label="Order">{{ row.display_order }}</td><td data-label="Code">{{ row.code }}</td><td data-label="Name">{{ row.display_name }}</td><td data-label="Type">{{ row.value_type }}</td><td data-label="Class">{{ row.classification }}</td><td data-label="Required">{{ 'Yes' if row.is_required else 'No' }}</td><td data-label="Actions"><a href="{{ url_for('attributes',owner=owner.id,edit=row.id) }}">Edit</a>{% if row.value_type=='choice' %} · <a href="{{ url_for('choices',owner=row.id) }}">Choices</a>{% endif %}<form class="inline" method="post" action="{{ url_for('delete_attribute',owner=owner.id) }}"><input type="hidden" name="_csrf" value="{{ csrf_token() }}"><input type="hidden" name="id" value="{{ row.id }}"><input type="hidden" name="revision" value="{{ row.revision }}"><button class="danger">Delete</button></form>
+</td></tr>
+{% else %}<tr><td colspan="7">No attributes defined.</td></tr>
+{% endfor %}</tbody></table></div><h2>{{ 'Edit' if record else 'Add' }} attribute</h2><form id="form" class="editor" method="post" action="{{ url_for('save_attribute',owner=owner.id) }}"><input type="hidden" name="_csrf" value="{{ csrf_token() }}">{% if record %}{{ edit_identity(record.id, values, error, url_for('attributes', owner=owner.id, edit=record.id)) }}{% endif %}<label id="code">Code <input name="code" required value="{{ values.get('code','') }}"></label>
+<label id="display_name">Display name <input name="display_name" required value="{{ values.get('display_name','') }}"></label>
+<label>Description <textarea name="description">{{ values.get('description','') or '' }}</textarea></label>
+<label id="value_type">Value type <select name="value_type">{% for option in ['text','number','boolean','choice'] %}<option{% if values.get('value_type')==option %} selected{% endif %}>{{ option }}</option>{% endfor %}</select></label>
+<label id="classification">Classification <select name="classification"><option value="descriptive">Descriptive</option><option value="identifying"{% if values.get('classification')=='identifying' %} selected{% endif %}>Identifying</option></select></label>
+<label id="display_order">Display order <input type="number" min="0" name="display_order" value="{{ values.get('display_order',0) }}"></label>
+<label id="numeric_unit">Numeric unit (number attributes only) <input name="numeric_unit" value="{{ values.get('numeric_unit','') or '' }}"></label>
+<label id="is_required" class="check"><input type="checkbox" name="is_required" value="1"{% if values.get('is_required') %} checked{% endif %}> Required</label>
+<button>Save</button></form>
+
+{% elif view=='choices' %}<p><a href="{{ url_for('attributes',owner=owner.device_class_id) }}">Attributes</a></p><div class="table-wrap"><table><thead><tr><th>Order</th><th>Code</th><th>Label</th><th>Actions</th></tr>
+</thead><tbody>{% for row in rows %}<tr><td data-label="Order">{{ row.display_order }}</td><td data-label="Code">{{ row.code }}</td><td data-label="Label">{{ row.display_label }}</td><td data-label="Actions"><a href="{{ url_for('choices',owner=owner.id,edit=row.id) }}">Edit</a><form class="inline" method="post" action="{{ url_for('delete_choice',owner=owner.id) }}"><input type="hidden" name="_csrf" value="{{ csrf_token() }}"><input type="hidden" name="id" value="{{ row.id }}"><input type="hidden" name="revision" value="{{ row.revision }}"><button class="danger">Delete</button></form>
+</td></tr>
+{% else %}<tr><td colspan="4">No choices defined.</td></tr>
+{% endfor %}</tbody></table></div><h2>{{ 'Edit' if record else 'Add' }} choice</h2><form id="form" class="editor" method="post" action="{{ url_for('save_choice',owner=owner.id) }}"><input type="hidden" name="_csrf" value="{{ csrf_token() }}">{% if record %}{{ edit_identity(record.id, values, error, url_for('choices', owner=owner.id, edit=record.id)) }}{% endif %}<label id="code">Code <input name="code" required value="{{ values.get('code','') }}"></label>
+<label id="display_label">Display label <input name="display_label" required value="{{ values.get('display_label','') }}"></label>
+<label id="display_order">Display order <input type="number" min="0" name="display_order" value="{{ values.get('display_order',0) }}"></label>
+<button>Save</button></form>
+{% endif %}
+{% endblock %}

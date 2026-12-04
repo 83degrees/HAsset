@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 import sys
 
-from .database import DatabaseError, initialize
+from .database import DatabaseError, initialize, prepare_database_file
 
 BUILD_PATH = Path("/opt/hasset/build.json")
 
@@ -31,6 +31,7 @@ def main() -> int:
         print("HAsset could not verify its build identity", file=sys.stderr)
         return 1
     try:
+        prepare_database_file()
         schema = initialize()
     except DatabaseError as error:
         print(f"HAsset startup stopped: {error}", file=sys.stderr)
