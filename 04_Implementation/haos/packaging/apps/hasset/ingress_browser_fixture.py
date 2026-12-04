@@ -1,7 +1,8 @@
-"""Loopback-only HTTP hops for browser regression testing; never use on HAOS."""
+"""Local-only HTTP hops for browser regression testing; never use on HAOS."""
 
 from contextlib import closing
 from http.client import HTTPConnection
+from ipaddress import IPv4Address, IPv4Network
 from pathlib import Path
 import ssl
 import sys
@@ -13,6 +14,9 @@ from hasset.database import initialize
 from hasset.web import create_app
 
 PREFIX = "/api/hassio_ingress/fixture"
+PRIVATE_NETWORKS = tuple(
+    map(IPv4Network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
+)
 
 
 class QuietHandler(WSGIRequestHandler):
@@ -53,7 +57,14 @@ def start_background(app):
     return server
 
 
-def main(mode, scheme, cert, key):
+def main(mode, scheme, cert, key, browser_host="127.0.0.1"):
+    address = IPv4Address(browser_host)
+    if browser_host != "127.0.0.1" and not any(
+        address in net for net in PRIVATE_NETWORKS
+    ):
+        raise ValueError(
+            "Browser host must be loopback or a local RFC 1918 IPv4 address"
+        )
     with TemporaryDirectory() as directory:
         db = Path(directory) / "synthetic.sqlite3"
         initialize(db)
@@ -79,6 +90,9 @@ def main(mode, scheme, cert, key):
             with start_background(supervisor) as supervisor_server:
 
                 def core(environ, start):
+                    if environ["REMOTE_ADDR"] != browser_host:
+                        start("403 Forbidden", [])
+                        return [b""]
                     path = environ["PATH_INFO"]
                     if path == "/":
                         start("200 OK", [("Content-Type", "text/html")])
@@ -113,7 +127,7 @@ def main(mode, scheme, cert, key):
                     )
 
                 with make_server(
-                    "127.0.0.1", 0, core, handler_class=QuietHandler
+                    browser_host, 0, core, handler_class=QuietHandler
                 ) as server:
                     if scheme == "https":
                         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
