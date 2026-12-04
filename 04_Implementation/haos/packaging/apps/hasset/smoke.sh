@@ -132,10 +132,12 @@ test "$(check_ingress 172.30.32.2 hasset-check allowed 3)" = "$marker"
 fixture "$populated" verify
 verify_identity
 store_operation restore "$record"
+model="$(store_operation create-model)"
 stop_app
 start_app hasset-check "$populated"
 test "$(check_ingress 172.30.32.2 hasset-check allowed 3)" = "$marker"
 fixture "$populated" verify
+store_operation verify-model "$model"
 stop_app
 echo "Copied populated schema 2 fixture migrated to schema 3, supported writes as UID/GID 10001, and preserved its marker on restart"
 

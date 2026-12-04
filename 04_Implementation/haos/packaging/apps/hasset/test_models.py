@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import patch
 
 from hasset.catalogue import Catalogue, ValidationError
-from hasset.database import METADATA_SCHEMA, SCHEMA_2, initialize
+from hasset.database import DatabaseError, METADATA_SCHEMA, SCHEMA_2, initialize
 from hasset.models import ModelCatalogue, canonical_decimal, render_number
 from hasset.web import create_app
 
@@ -219,6 +219,32 @@ class ModelTests(unittest.TestCase):
             self.assertEqual(db.execute("SELECT value FROM app_metadata").fetchone(), (marker,))
             self.assertEqual(db.execute("SELECT model_number_min,model_number_max FROM manufacturers").fetchone(), (-(2**63), 2**63 - 1))
             self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
+
+    def test_failed_schema_three_update_leaves_committed_schema_two_for_restart(self):
+        source = self.path.with_name("schema-one.sqlite3")
+        marker = "2026-01-02T03:04:05.654321+00:00"
+        connect = sqlite3.connect
+        with closing(connect(source)) as db, db:
+            db.execute(METADATA_SCHEMA)
+            db.execute("INSERT INTO app_metadata VALUES ('initialized_at',?)", (marker,))
+            db.execute("PRAGMA user_version=1")
+
+        def guarded(*args, **kwargs):
+            db = connect(*args, **kwargs)
+            db.set_authorizer(lambda action, name, *_: (
+                sqlite3.SQLITE_DENY if action == sqlite3.SQLITE_CREATE_TABLE and name == "models"
+                else sqlite3.SQLITE_OK
+            ))
+            return db
+
+        with patch("hasset.database.sqlite3.connect", side_effect=guarded):
+            with self.assertRaisesRegex(DatabaseError, "schema 3 creation"):
+                initialize(source)
+        with closing(connect(source)) as db:
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (2,))
+            self.assertEqual(db.execute("SELECT value FROM app_metadata").fetchone(), (marker,))
+            self.assertNotIn("numeric_min", {row[1] for row in db.execute("PRAGMA table_info(device_class_attribute_definitions)")})
+        self.assertEqual(initialize(source), 3)
 
     def test_rekey_failure_rolls_back_the_mask_and_identifier(self):
         self.mask()

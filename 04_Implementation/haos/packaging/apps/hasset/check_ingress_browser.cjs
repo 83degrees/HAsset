@@ -85,10 +85,13 @@ async function exercise(browser, mode, scheme, host) {
       await form.locator('[name="device_class_id"]').selectOption({ label: "Browser class" });
       await form.locator('[name="model_number"]').fill("101");
       await form.locator('[name="display_name"]').fill("Browser model");
+      await form.getByRole("button", { name: "Load fields" }).press("Enter");
+      await form.getByLabel("Fixture switch (required)").selectOption("0");
       const review = () => form.getByRole("button", { name: "Review generated identifier" }).click();
       const invalid = await post("/models/preview", review);
       assert.equal(invalid.status(), 400);
       assert.match(await invalid.text(), /outside the manufacturer/);
+      assert.equal(await form.getByLabel("Fixture switch (required)").inputValue(), "0");
       await form.locator('[name="model_number"]').fill("1");
       const preview = await post("/models/preview", review);
       assert.equal(preview.status(), 200);
@@ -106,6 +109,9 @@ async function exercise(browser, mode, scheme, host) {
       await form.locator('[name="device_class_id"]').selectOption({ label: "Browser class" });
       await form.locator('[name="model_number"]').fill("2");
       await form.locator('[name="display_name"]').fill("Rename fixture");
+      await form.getByRole("button", { name: "Load fields" }).focus();
+      await form.getByRole("button", { name: "Load fields" }).press("Enter");
+      await form.getByLabel("Fixture switch (required)").selectOption("0");
       assert.equal((await post("/models/preview", review)).status(), 200);
       assert.equal((await post("/models/confirm", commit)).status(), 303);
       await frame.getByRole("link", { name: "Edit model" }).click();

@@ -95,6 +95,40 @@ def exercise_catalogue(phase):
         assert store.get("controllers", record_id) is None
 
 
+def exercise_restored_models(phase):
+    from hasset.catalogue import Catalogue
+    from hasset.models import ModelCatalogue
+
+    assert (os.geteuid(), os.getegid()) == (APP_ID, APP_ID)
+    catalogue, models = Catalogue(), ModelCatalogue()
+    if phase == "create-model":
+        manufacturer = catalogue.save_register("manufacturers", {
+            "code": "recover", "display_name": "Synthetic recovery fixture",
+            "model_number_min": str(-(2**63)), "model_number_max": "0",
+        })
+        device_class = catalogue.save_register("device_classes", {
+            "code": "restore", "display_name": "Synthetic recovery class",
+        })
+        models.save_mask(device_class, [
+            {"component_kind": kind}
+            for kind in ("device_class_code", "manufacturer_code", "model_number")
+        ])
+        record_id = models.commit_preview(models.preview({
+            "manufacturer_id": manufacturer, "device_class_id": device_class,
+            "model_number": str(-(2**63)), "display_name": "Recovered model",
+        }))
+        print(record_id)
+    else:
+        record_id = sys.argv[2]
+        row, _, _ = models.get(record_id)
+        assert row["model_number"] == -(2**63)
+        assert row["generated_identifier"] == "restorerecovern9223372036854775808"
+        command = {**dict(row), "display_name": "Writable after restart"}
+        assert models.commit_preview(models.preview(command, record_id)) == record_id
+        row, _, history = models.get(record_id)
+        assert (row["display_name"], row["revision"], history) == ("Writable after restart", 2, [])
+
+
 def main():
     action = sys.argv[1]
     if action == "configure":
@@ -115,6 +149,8 @@ def main():
         assert OPTIONS.read_bytes() == b"{}\n"
     elif action in ("populate", "restore"):
         exercise_catalogue(action)
+    elif action in ("create-model", "verify-model"):
+        exercise_restored_models(action)
     elif action == "make-hot":
         make_hot_journal()
     elif action == "verify-hot":

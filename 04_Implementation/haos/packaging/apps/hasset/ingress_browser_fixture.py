@@ -81,6 +81,10 @@ def main(mode, scheme, cert, key, browser_host="127.0.0.1"):
             device_class = catalogue.save_register(
                 "device_classes", {"code": "class", "display_name": "Browser class"}
             )
+            catalogue.save_definition(device_class, {
+                "code": "switch", "display_name": "Fixture switch", "display_order": "0",
+                "value_type": "boolean", "classification": "descriptive", "is_required": "1",
+            })
             ModelCatalogue(db).save_mask(device_class, [
                 {"component_kind": kind}
                 for kind in ("device_class_code", "manufacturer_code", "model_number")

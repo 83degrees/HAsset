@@ -221,12 +221,17 @@ def initialize(path=DATABASE_PATH):
             with _startup_step("migration source verification"):
                 if version == 1:
                     _migrate_one_to_two(db)
-                    version = 2
+                    db.commit()
+                    db.execute("BEGIN IMMEDIATE")
+                    # A concurrent startup may have completed the next migration.
+                    version = db.execute("PRAGMA user_version").fetchone()[0]
                 if version == 2:
                     _migrate_two_to_three(db)
-                else:
+                elif version == 3:
                     _check_schema_three(db)
                     _read_marker(db)
+                else:
+                    raise DatabaseError("Unexpected schema version after schema 2 migration")
             with _startup_step("transaction commit"):
                 db.commit()
         except Exception:
