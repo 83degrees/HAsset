@@ -1,7 +1,7 @@
 """Models, typed values and device-class identifier masks."""
 
 from datetime import UTC, datetime
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 import hashlib
 import json
 from pathlib import Path
@@ -9,40 +9,20 @@ import re
 import sqlite3
 from uuid import uuid4
 
-from .catalogue import Catalogue, ValidationError, integer, text, translated
+from .catalogue import Catalogue, ValidationError, decimal_bound, integer, text, translated
 from .database import DATABASE_PATH, _check_integrity, connect
 
 IDENTIFYING_TEXT = re.compile(r"[a-z0-9]{1,64}")
-DECIMAL_INPUT = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)")
 FINAL_IDENTIFIER = re.compile(r"[a-z0-9]+(?:_?[a-z0-9]+)*")
 CORE_COMPONENTS = ("device_class_code", "manufacturer_code", "model_number")
 PAGE_SIZE = 25
 
 
 def canonical_decimal(value, field="value"):
-    raw = str(value if value is not None else "").strip()
-    if not DECIMAL_INPUT.fullmatch(raw):
-        raise ValidationError("Enter a finite base-10 number without an exponent.", field)
-    try:
-        number = Decimal(raw)
-    except InvalidOperation:
-        raise ValidationError("Enter a valid number.", field) from None
-    if not number.is_finite():
-        raise ValidationError("Enter a finite number.", field)
-    if number == 0:
-        return "0"
-    rendered = format(number, "f")
-    if "." in rendered:
-        rendered = rendered.rstrip("0").rstrip(".")
-    if rendered.startswith("+"):
-        rendered = rendered[1:]
-    digits = rendered.lstrip("-").replace(".", "").lstrip("0") or "0"
-    fractional = len(rendered.partition(".")[2])
-    if len(digits) > 18 or fractional > 6:
-        raise ValidationError(
-            "Use at most 18 significant digits and 6 fractional digits.", field
-        )
-    return rendered
+    canonical = decimal_bound(str(value) if value is not None else None, field)
+    if canonical is None:
+        raise ValidationError("Enter a number.", field)
+    return canonical
 
 
 def render_number(value, width=None):
@@ -358,19 +338,26 @@ class ModelCatalogue:
                         compact[definition_id] = (column, row[column])
                         break
             proposed = self._render_identifier(db, manufacturer, device_class, model["model_number"], compact, components)
-            mapping.append({"id": model["id"], "old": model["generated_identifier"], "new": proposed})
-        proposed_values = [row["new"] for row in mapping]
-        if len(proposed_values) != len(set(proposed_values)):
-            raise ValidationError("The proposed mask creates duplicate model identifiers.")
-        affected_ids = {row["id"] for row in mapping}
-        for identifier in proposed_values:
-            collision = db.execute(
-                "SELECT id,display_name FROM models WHERE generated_identifier=?",
-                (identifier,),
-            ).fetchone()
-            if collision and collision["id"] not in affected_ids:
-                raise ValidationError(f"The proposed mask conflicts with model {collision['display_name']}.")
+            mapping.append({"id": model["id"], "name": model["display_name"], "old": model["generated_identifier"], "new": proposed})
+        self._check_mapping_collisions(db, mapping)
         return mapping
+
+    def _check_mapping_collisions(self, db, mapping):
+        affected_ids = {row["id"] for row in mapping}
+        proposed = {}
+        for row in mapping:
+            proposed.setdefault(row["new"], []).append(row["name"])
+        collisions = []
+        for identifier, names in proposed.items():
+            other = db.execute(
+                "SELECT id,display_name FROM models WHERE generated_identifier=?", (identifier,)
+            ).fetchone()
+            if other and other["id"] not in affected_ids:
+                names = [*names, other["display_name"]]
+            if len(names) > 1:
+                collisions.append(f"{identifier} is shared by {', '.join(names)}.")
+        if collisions:
+            raise ValidationError("Resolve these model identifier collisions before saving. " + " ".join(collisions))
 
     def preview_mask(self, device_class_id, raw_components, revision=None):
         with connect(self.path) as db:
@@ -454,17 +441,9 @@ class ModelCatalogue:
                 for key, item in self._value_map(db, row["id"]).items()
             }
             proposed = self._identifier(db, row["manufacturer_id"], row["device_class_id"], row["model_number"], values)
-            mapping.append({"id": row["id"], "old": row["generated_identifier"], "new": proposed})
+            mapping.append({"id": row["id"], "name": row["display_name"], "old": row["generated_identifier"], "new": proposed})
             dependencies.append([row["id"], row["revision"], self._dependencies(db, {**dict(row), "attributes": values})])
-        ids = {row["id"] for row in mapping}
-        proposed_ids = set()
-        for row in mapping:
-            conflict = db.execute("SELECT id,display_name FROM models WHERE generated_identifier=?", (row["new"],)).fetchone()
-            if row["new"] in proposed_ids:
-                raise ValidationError(f"More than one model would use identifier {row['new']}.")
-            if conflict and conflict["id"] not in ids:
-                raise ValidationError(f"The proposed identifier conflicts with model {conflict['display_name']}.")
-            proposed_ids.add(row["new"])
+        self._check_mapping_collisions(db, mapping)
         return {"changes": mapping, "dependencies": dependencies}
 
     def preview_reference(self, command):

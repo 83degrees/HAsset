@@ -1,9 +1,12 @@
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
 import re
 import sqlite3
 import tempfile
+import time
 import unittest
+from unittest.mock import patch
 
 from hasset.catalogue import Catalogue, ValidationError
 from hasset.database import METADATA_SCHEMA, SCHEMA_2, initialize
@@ -145,6 +148,47 @@ class ModelTests(unittest.TestCase):
         self.assertEqual(self.models.get(model)[0]["generated_identifier"], "lightother0012")
         self.assertEqual(self.models.get(model)[2][0]["prior_identifier"], "lightacme0012")
 
+    def test_mask_preview_can_apply_three_way_identifier_cycle(self):
+        original = self.definition("original", "text", 0, is_required="1")
+        replacement = self.definition("replacement", "text", 1, is_required="1")
+        prefix = [{"component_kind": kind} for kind in ("device_class_code", "manufacturer_code")]
+        number = {"component_kind": "model_number"}
+        self.models.save_mask(self.device_class, [
+            *prefix, number, {"component_kind": "attribute", "attribute_definition_id": original},
+        ])
+        ids = [
+            self.models.commit_preview(self.models.preview(self.command(
+                model_number, {original: old_suffix, replacement: new_prefix},
+            )))
+            for model_number, old_suffix, new_prefix in ((1, "2", "3"), (2, "3", "1"), (3, "1", "2"))
+        ]
+        before = [self.models.get(model_id)[0]["generated_identifier"] for model_id in ids]
+        preview = self.models.preview_mask(self.device_class, [
+            *prefix, {"component_kind": "attribute", "attribute_definition_id": replacement}, number,
+        ], 1)
+        self.assertEqual(self.models.commit_mask_preview(preview), 3)
+        records = [self.models.get(model_id) for model_id in ids]
+        self.assertEqual([record[0]["generated_identifier"] for record in records], [before[2], *before[:2]])
+        self.assertEqual([record[2][0]["prior_identifier"] for record in records], before)
+        self.assertEqual([record[0]["revision"] for record in records], [2, 2, 2])
+
+    def test_mask_preview_names_collisions_with_unchanged_models(self):
+        original = self.definition("original", "text", 0, is_required="1")
+        proposed = self.definition("proposed", "text", 1, is_required="1")
+        core = [{"component_kind": kind} for kind in ("device_class_code", "manufacturer_code", "model_number")]
+        self.models.save_mask(self.device_class, [
+            *core, {"component_kind": "attribute", "attribute_definition_id": original},
+        ])
+        for number, old, new, name in ((1, "11", "11", "Unchanged fixture"), (11, "0", "1", "Changed fixture")):
+            self.models.commit_preview(self.models.preview(self.command(
+                number, {original: old, proposed: new}, display_name=name,
+            )))
+        with self.assertRaisesRegex(ValidationError, "lightacme111.*Unchanged fixture.*Changed fixture|lightacme111.*Changed fixture.*Unchanged fixture"):
+            self.models.preview_mask(self.device_class, [
+                *core, {"component_kind": "attribute", "attribute_definition_id": proposed},
+            ], 1)
+        self.assertEqual(self.models.mask(self.device_class)[0]["revision"], 1)
+
     def test_stale_model_and_mask_previews_fail_without_partial_write(self):
         self.mask()
         preview = self.models.preview(self.command())
@@ -198,6 +242,41 @@ class ModelTests(unittest.TestCase):
         self.assertEqual(current["revision"], 1)
         self.assertEqual(self.models.mask(self.device_class)[0]["revision"], header["revision"])
         self.assertFalse(history)
+
+    def test_concurrent_model_creation_uses_final_database_uniqueness(self):
+        self.mask()
+        previews = [self.models.preview(self.command()) for _ in range(2)]
+
+        def commit(preview):
+            try:
+                return self.models.commit_preview(preview)
+            except ValidationError:
+                return None
+
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            results = list(workers.map(commit, previews))
+        self.assertEqual(sum(result is not None for result in results), 1)
+        self.assertEqual(self.models.list_models({}, 1)[1], 1)
+
+    def test_filter_sort_and_pagination_are_stable(self):
+        number = self.definition("power", "number", 0)
+        flag = self.definition("enabled", "boolean", 1)
+        self.mask()
+        for index in range(30):
+            self.models.commit_preview(self.models.preview(self.command(
+                index, {number: str(index), flag: str(index % 2)}, display_name=f"Fixture {index:02d}",
+            )))
+        args = {"q": "fixture", "sort": "model_number", "direction": "desc"}
+        first, total, _ = self.models.list_models(args)
+        second, _, _ = self.models.list_models(args, 2)
+        self.assertEqual(total, 30)
+        self.assertEqual([row["model_number"] for row in [*first, *second]], list(reversed(range(30))))
+        filtered, count, _ = self.models.list_models({
+            "device_class_id": self.device_class, f"filter_{number}_min": "2",
+            f"filter_{number}_max": "8", f"filter_{flag}_exact": "0", "sort": "model_number",
+        })
+        self.assertEqual(count, 4)
+        self.assertEqual([row["model_number"] for row in filtered], [2, 4, 6, 8])
 
 
 class ModelWebTests(unittest.TestCase):
@@ -273,6 +352,12 @@ class ModelWebTests(unittest.TestCase):
         protected(preview)
         artifact = {"_csrf": csrf, "preview": hidden(preview, "preview")}
         self.assertEqual(request("POST", "/models/confirm", artifact, "other-user").status_code, 409)
+        with patch("itsdangerous.timed.time.time", return_value=time.time() + 601):
+            expired = request("POST", "/models/confirm", artifact)
+            self.assertEqual(expired.status_code, 409)
+            protected(expired)
+            self.assertNotEqual(hidden(expired, "preview"), artifact["preview"])
+            self.assertEqual(models.list_models({}, 1)[1], 0)
         self.assertEqual(request("POST", "/models/confirm", artifact).status_code, 303)
         model = models.list_models({}, 1)[0][0]
         form.update(id=model["id"], revision=model["revision"], model_number=-1)

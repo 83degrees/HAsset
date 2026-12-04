@@ -56,6 +56,8 @@ def decimal_bound(value, field):
         return None
     if not re.fullmatch(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)", raw):
         raise ValidationError("Enter a finite base-10 number without an exponent.", field)
+    if len(raw.partition(".")[2]) > 6:
+        raise ValidationError("Use at most 6 fractional digits.", field)
     try:
         number = Decimal(raw)
     except InvalidOperation:

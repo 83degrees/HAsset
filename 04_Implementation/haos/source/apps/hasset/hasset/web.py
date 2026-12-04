@@ -70,6 +70,18 @@ def create_app(build=None, *, database_path: Path = DATABASE_PATH):
             session["_csrf"] = token
         return token
 
+    def load_confirmation(signer):
+        token = request.form.get("preview", "")
+        expired = False
+        try:
+            bound = signer.loads(token, max_age=600)
+        except SignatureExpired:
+            expired = True
+            bound = signer.loads(token)
+        if bound.get("user") != request.headers.get("X-Remote-User-ID") or bound.get("csrf") != session.get("_csrf"):
+            raise BadSignature("binding mismatch")
+        return bound["preview"], expired
+
     app.jinja_env.globals["csrf_token"] = csrf_token
 
     @app.before_request
@@ -251,14 +263,13 @@ def create_app(build=None, *, database_path: Path = DATABASE_PATH):
     @app.post("/settings/reference-impact/confirm")
     def confirm_reference():
         try:
-            bound = reference_signer.loads(request.form.get("preview", ""), max_age=600)
-            if bound.get("user") != request.headers.get("X-Remote-User-ID") or bound.get("csrf") != session.get("_csrf"):
-                raise BadSignature("binding mismatch")
+            preview, expired = load_confirmation(reference_signer)
         except BadSignature:
             abort(409, description="The preview expired or belongs to another session. Review it again.")
-        preview = bound["preview"]
         command = preview["command"]
         try:
+            if expired:
+                raise ValidationError("The preview expired. Review the recalculated changes before confirming.")
             count = models.commit_reference(preview)
         except ValidationError as error:
             try:
@@ -452,17 +463,16 @@ def create_app(build=None, *, database_path: Path = DATABASE_PATH):
 
     @app.post("/models/confirm")
     def model_confirm():
-        token = request.form.get("preview", "")
         try:
-            bound = preview_signer.loads(token, max_age=600)
-            if bound.get("user") != request.headers.get("X-Remote-User-ID") or bound.get("csrf") != session.get("_csrf"):
-                raise BadSignature("binding mismatch")
-        except (BadSignature, SignatureExpired):
+            preview, expired = load_confirmation(preview_signer)
+        except BadSignature:
             abort(409, description="The preview expired or belongs to another session. Review it again.")
         try:
-            model_id = models.commit_preview(bound["preview"])
+            if expired:
+                raise ValidationError("The preview expired. Review the recalculated changes before confirming.")
+            model_id = models.commit_preview(preview)
         except ValidationError as error:
-            command = bound["preview"]["command"]
+            command = preview["command"]
             model_id = command["model_id"]
             values = models.form_from_command(command)
             try:
@@ -530,30 +540,40 @@ def create_app(build=None, *, database_path: Path = DATABASE_PATH):
             revision = request.form.get("revision") or None
             preview = models.preview_mask(owner, components, revision)
             if preview["changes"]:
-                bound = {"preview": preview, "user": request.headers.get("X-Remote-User-ID"), "csrf": session.get("_csrf")}
-                token = mask_signer.dumps(bound)
-                return render_template(
-                    "mask.html",
-                    **page_context("Confirm model mask", view="mask_preview", preview=preview, token=token, error=None),
-                )
+                return render_mask_confirmation(preview)
             models.save_mask(owner, components, revision)
         except ValidationError as error:
             return render_mask(owner, error, locals().get("components", []), 400)
         return completed("model_mask", "Model mask saved.", owner=owner)
 
+    def render_mask_confirmation(preview, error=None):
+        bound = {"preview": preview, "user": request.headers.get("X-Remote-User-ID"), "csrf": session.get("_csrf")}
+        return render_template(
+            "mask.html",
+            **page_context("Confirm model mask", view="mask_preview", preview=preview,
+                           token=mask_signer.dumps(bound), error=error,
+                           back=url_for("model_mask", owner=preview["command"]["device_class_id"])),
+        ), (409 if error else 200)
+
     @app.post("/settings/model-mask/confirm")
     def confirm_model_mask():
         try:
-            bound = mask_signer.loads(request.form.get("preview", ""), max_age=600)
-            if bound.get("user") != request.headers.get("X-Remote-User-ID") or bound.get("csrf") != session.get("_csrf"):
-                raise BadSignature("binding mismatch")
-            count = models.commit_mask_preview(bound["preview"])
-        except (BadSignature, SignatureExpired):
+            preview, expired = load_confirmation(mask_signer)
+        except BadSignature:
             abort(409, description="The mask preview expired or belongs to another session. Review it again.")
+        command = preview["command"]
+        try:
+            if expired:
+                raise ValidationError("The preview expired. Review the recalculated changes before confirming.")
+            count = models.commit_mask_preview(preview)
         except ValidationError as error:
-            abort(409, description=str(error))
+            try:
+                refreshed = models.preview_mask(command["device_class_id"], command["components"], command["revision"])
+            except ValidationError:
+                abort(409, description=str(error))
+            return render_mask_confirmation(refreshed, error)
         session["_status"] = f"Model mask saved; {count} identifier{'s' if count != 1 else ''} changed."
-        return redirect(url_for("model_mask", owner=bound["preview"]["command"]["device_class_id"]), code=303)
+        return redirect(url_for("model_mask", owner=command["device_class_id"]), code=303)
 
     @app.post("/settings/device_classes/<owner>/attributes/save")
     def save_attribute(owner):
