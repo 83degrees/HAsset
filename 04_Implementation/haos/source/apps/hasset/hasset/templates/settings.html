@@ -32,7 +32,7 @@
 <button>Apply</button></form>
 
 <div class="table-wrap"><table><thead><tr><th>Code</th><th>Name</th><th>Description</th>{% if register=='manufacturers' %}<th>Range</th>{% endif %}<th>Revision</th><th>Actions</th></tr>
-</thead><tbody>{% for row in rows %}<tr><td data-label="Code">{{ row.code }}</td><td data-label="Name">{{ row.display_name }}</td><td data-label="Description">{{ row.description or '—' }}</td>{% if register=='manufacturers' %}<td data-label="Range">{{ row.model_number_min }}–{{ row.model_number_max }}</td>{% endif %}<td data-label="Revision">{{ row.revision }}</td><td data-label="Actions"><a href="{{ url_for('register',name=register,edit=row.id) }}">Edit</a>{% if register=='device_classes' %} · <a href="{{ url_for('attributes',owner=row.id) }}">Attributes</a>{% endif %}<form class="inline" method="post" action="{{ url_for('delete_register',name=register) }}"><input type="hidden" name="_csrf" value="{{ csrf_token() }}"><input type="hidden" name="id" value="{{ row.id }}"><input type="hidden" name="revision" value="{{ row.revision }}"><button class="danger" aria-label="Delete {{ row.display_name }}">Delete</button></form>
+</thead><tbody>{% for row in rows %}<tr><td data-label="Code">{{ row.code }}</td><td data-label="Name">{{ row.display_name }}</td><td data-label="Description">{{ row.description or '—' }}</td>{% if register=='manufacturers' %}<td data-label="Range">{{ row.model_number_min }}–{{ row.model_number_max }}</td>{% endif %}<td data-label="Revision">{{ row.revision }}</td><td data-label="Actions"><a href="{{ url_for('register',name=register,edit=row.id) }}">Edit</a>{% if register=='device_classes' %} · <a href="{{ url_for('attributes',owner=row.id) }}">Attributes</a> · <a href="{{ url_for('model_mask',owner=row.id) }}">Model mask</a>{% endif %}<form class="inline" method="post" action="{{ url_for('delete_register',name=register) }}"><input type="hidden" name="_csrf" value="{{ csrf_token() }}"><input type="hidden" name="id" value="{{ row.id }}"><input type="hidden" name="revision" value="{{ row.revision }}"><button class="danger" aria-label="Delete {{ row.display_name }}">Delete</button></form>
 </td></tr>
 {% else %}<tr><td colspan="7">No records match this view.</td></tr>
 {% endfor %}</tbody></table></div>
@@ -54,6 +54,8 @@
 <label id="classification">Classification <select name="classification"><option value="descriptive">Descriptive</option><option value="identifying"{% if values.get('classification')=='identifying' %} selected{% endif %}>Identifying</option></select></label>
 <label id="display_order">Display order <input type="number" min="0" name="display_order" value="{{ values.get('display_order',0) }}"></label>
 <label id="numeric_unit">Numeric unit (number attributes only) <input name="numeric_unit" value="{{ values.get('numeric_unit','') or '' }}"></label>
+<label id="numeric_min">Numeric minimum (number attributes only) <input inputmode="decimal" name="numeric_min" value="{{ values.get('numeric_min','') or '' }}"></label>
+<label id="numeric_max">Numeric maximum (number attributes only) <input inputmode="decimal" name="numeric_max" value="{{ values.get('numeric_max','') or '' }}"></label>
 <label id="is_required" class="check"><input type="checkbox" name="is_required" value="1"{% if values.get('is_required') %} checked{% endif %}> Required</label>
 <button>Save</button></form>
 

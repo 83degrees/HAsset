@@ -8,19 +8,20 @@ volume=hasset-data-check
 readable=hasset-restore-0644
 private=hasset-restore-0600
 populated=hasset-restore-populated
+schema2=hasset-schema2-populated
 hot=hasset-restore-hot-journal
 fresh=hasset-first-install
 
 cleanup() {
     docker logs "$container" || true
     docker rm -f "$container" || true
-    docker volume rm "$volume" "$readable" "$private" "$populated" "$hot" "$fresh" || true
+    docker volume rm "$volume" "$readable" "$private" "$populated" "$schema2" "$hot" "$fresh" || true
     docker network rm "$network" || true
 }
 trap cleanup EXIT
 
 docker network create --subnet 172.30.32.0/24 "$network"
-for name in "$volume" "$readable" "$private" "$populated" "$hot" "$fresh"; do
+for name in "$volume" "$readable" "$private" "$populated" "$schema2" "$hot" "$fresh"; do
     docker volume create "$name"
 done
 
@@ -113,24 +114,32 @@ for restored in "$readable" "$private"; do
     test "$(fixture "$restored" fingerprint)" = "$before"
     docker rm "$container"
     start_app hasset-check "$restored"
-    test "$(check_ingress 172.30.32.2 hasset-check allowed 2)" = "$marker"
+    test "$(check_ingress 172.30.32.2 hasset-check allowed 3)" = "$marker"
     fixture "$restored" verify
     verify_identity
-    if [[ "$restored" == "$private" ]]; then
-        record="$(store_operation populate)"
-    fi
     stop_app
     echo "Copied schema 1 fixture migrated and preserved marker: $restored"
 done
 
-restore_copy "$private" "$populated"
+restore_copy "$volume" "$schema2"
+start_app hasset-schema2-check "$schema2"
+test "$(check_ingress 172.30.32.2 hasset-schema2-check allowed 2)" = "$marker"
+record="$(store_operation populate)"
+stop_app
+restore_copy "$schema2" "$populated"
 start_app hasset-check "$populated"
-test "$(check_ingress 172.30.32.2 hasset-check allowed 2)" = "$marker"
+test "$(check_ingress 172.30.32.2 hasset-check allowed 3)" = "$marker"
 fixture "$populated" verify
 verify_identity
 store_operation restore "$record"
+model="$(store_operation create-model)"
 stop_app
-echo "Copied populated schema 2 fixture supported create, read, update and delete as UID/GID 10001"
+start_app hasset-check "$populated"
+test "$(check_ingress 172.30.32.2 hasset-check allowed 3)" = "$marker"
+fixture "$populated" verify
+store_operation verify-model "$model"
+stop_app
+echo "Copied populated schema 2 fixture migrated to schema 3, supported writes as UID/GID 10001, and preserved its marker on restart"
 
 docker run --rm --user 10001:10001 \
     --mount "type=volume,source=$readable,target=/data" \
@@ -138,13 +147,13 @@ docker run --rm --user 10001:10001 \
     --entrypoint python hasset-check /checks/restore_fixture.py make-hot
 restore_copy "$readable" "$hot"
 start_app hasset-check "$hot"
-test "$(check_ingress 172.30.32.2 hasset-check allowed 2)" = "$marker"
+test "$(check_ingress 172.30.32.2 hasset-check allowed 3)" = "$marker"
 store_operation verify-hot
 stop_app
 echo "SQLite recovered a copied hot rollback journal as the App user"
 
 start_app hasset-check "$fresh"
-test -n "$(check_ingress 172.30.32.2 hasset-check allowed 2)"
+test -n "$(check_ingress 172.30.32.2 hasset-check allowed 3)"
 verify_identity
 stop_app
 
@@ -177,17 +186,17 @@ fi
 printf '%s\n' "$readonly_result" | grep -Fx 'HAsset storage preparation stopped: App-private data mount is read-only'
 
 start_app hasset-check "$volume"
-observed="$(check_ingress 172.30.32.2 hasset-check allowed 2)"
+observed="$(check_ingress 172.30.32.2 hasset-check allowed 3)"
 test "$observed" = "$marker"
 check_ingress 172.30.32.4 hasset-check rejected
 docker restart -t 45 "$container"
-observed="$(check_ingress 172.30.32.2 hasset-check allowed 2)"
+observed="$(check_ingress 172.30.32.2 hasset-check allowed 3)"
 test "$observed" = "$marker"
 docker stop -t 45 "$container"
 check_logs
 docker rm "$container"
 start_app hasset-check "$volume"
-observed="$(check_ingress 172.30.32.2 hasset-check allowed 2)"
+observed="$(check_ingress 172.30.32.2 hasset-check allowed 3)"
 test "$observed" = "$marker"
 check_logs
 echo "Protected diagnostics returned the original schema 1 marker after migration, restart and container replacement"
