@@ -189,6 +189,33 @@ class ModelTests(unittest.TestCase):
             ], 1)
         self.assertEqual(self.models.mask(self.device_class)[0]["revision"], 1)
 
+    def test_mask_confirmation_rejects_an_unaffected_model_created_after_preview(self):
+        self.mask()
+        source = self.models.commit_preview(self.models.preview(self.command(12)))
+        reordered = [
+            {"component_kind": kind}
+            for kind in ("device_class_code", "model_number", "manufacturer_code")
+        ]
+        preview = self.models.preview_mask(self.device_class, reordered, 1)
+        self.assertEqual(preview["changes"][0]["new"], "light12acme")
+        other_class = self.catalogue.save_register(
+            "device_classes", {"code": "light1", "display_name": "Unaffected class"},
+        )
+        self.models.save_mask(other_class, reordered)
+        other = self.models.commit_preview(self.models.preview({
+            **self.command(2, display_name="Unaffected model"), "device_class_id": other_class,
+        }))
+
+        with self.assertRaisesRegex(ValidationError, "light12acme.*Unaffected model"):
+            self.models.commit_mask_preview(preview)
+        with self.assertRaisesRegex(ValidationError, "light12acme.*Unaffected model"):
+            self.models.preview_mask(self.device_class, reordered, 1)
+        changed, _, history = self.models.get(source)
+        self.assertEqual((changed["generated_identifier"], changed["revision"], history), ("lightacme0012", 1, []))
+        unchanged, _, other_history = self.models.get(other)
+        self.assertEqual((unchanged["generated_identifier"], unchanged["revision"], other_history), ("light12acme", 1, []))
+        self.assertEqual(self.models.mask(self.device_class)[0]["revision"], 1)
+
     def test_stale_model_and_mask_previews_fail_without_partial_write(self):
         self.mask()
         preview = self.models.preview(self.command())
@@ -200,6 +227,161 @@ class ModelTests(unittest.TestCase):
         with self.assertRaisesRegex(ValidationError, "stale"):
             self.models.commit_preview(preview)
         self.assertEqual(self.models.list_models({}, 1)[1], 0)
+
+    def test_model_confirmation_rechecks_reference_revisions_even_if_result_is_unchanged(self):
+        definition = self.definition("colour", "choice", 0)
+        choice = self.catalogue.save_choice(definition, {
+            "code": "blue", "display_label": "Blue", "display_order": "0",
+        })
+        mask = self.mask(definition)
+        model = self.models.commit_preview(self.models.preview(self.command(12, {definition: choice})))
+        proposed = self.command(13, {definition: choice}, revision=1)
+        dependencies = {
+            "manufacturers": self.manufacturer,
+            "device_classes": self.device_class,
+            "device_class_model_masks": mask,
+            "device_class_attribute_definitions": definition,
+            "device_class_attribute_choices": choice,
+        }
+        for table, record_id in dependencies.items():
+            with self.subTest(dependency=table):
+                preview = self.models.preview(proposed, model)
+                with closing(sqlite3.connect(self.path)) as db, db:
+                    db.execute(f"UPDATE {table} SET revision=revision+1 WHERE id=?", (record_id,))
+                current_preview = self.models.preview(proposed, model)
+                self.assertEqual(current_preview["changes"], preview["changes"])
+                self.assertNotEqual(current_preview["digest"], preview["digest"])
+                with self.assertRaisesRegex(ValidationError, "stale"):
+                    self.models.commit_preview(preview)
+                current, _, history = self.models.get(model)
+                self.assertEqual((current["model_number"], current["revision"], history), (12, 1, []))
+
+    def test_mask_confirmation_rechecks_dependency_population(self):
+        self.mask()
+        first = self.models.commit_preview(self.models.preview(self.command(1)))
+        reordered = [
+            {"component_kind": kind}
+            for kind in ("manufacturer_code", "device_class_code", "model_number")
+        ]
+        preview = self.models.preview_mask(self.device_class, reordered, 1)
+        self.models.commit_preview(self.models.preview(self.command(2)))
+        with self.assertRaisesRegex(ValidationError, "stale"):
+            self.models.commit_mask_preview(preview)
+        model, _, history = self.models.get(first)
+        self.assertEqual((model["generated_identifier"], model["revision"], history), ("lightacme0001", 1, []))
+        self.assertEqual(self.models.mask(self.device_class)[0]["revision"], 1)
+
+    def test_reference_confirmation_rolls_back_when_a_model_joins_the_affected_set(self):
+        self.mask()
+        first = self.models.commit_preview(self.models.preview(self.command(1)))
+        command = {
+            "kind": "manufacturers", "owner": "manufacturers", "id": self.manufacturer,
+            "values": {"code": "next", "display_name": "Acme", "revision": "1",
+                       "model_number_min": str(-(2**63)), "model_number_max": str(2**63 - 1)},
+        }
+        preview = self.models.preview_reference(command)
+        second = self.models.commit_preview(self.models.preview(self.command(2)))
+        with self.assertRaisesRegex(ValidationError, "stale"):
+            self.models.commit_reference(preview)
+        self.assertEqual(self.catalogue.get("manufacturers", self.manufacturer)["code"], "acme")
+        for model_id, expected in ((first, "lightacme0001"), (second, "lightacme0002")):
+            model, _, history = self.models.get(model_id)
+            self.assertEqual((model["generated_identifier"], model["revision"], history), (expected, 1, []))
+
+    def test_confirmation_rejects_a_command_with_a_mismatched_result_digest(self):
+        self.mask()
+        preview = self.models.preview(self.command(12))
+        mismatched = {**preview, "command": {**preview["command"], "model_number": 13}}
+        with self.assertRaisesRegex(ValidationError, "stale"):
+            self.models.commit_preview(mismatched)
+        self.assertEqual(self.models.list_models({}, 1)[1], 0)
+
+    def test_class_replacement_is_atomic_and_rejects_foreign_choices(self):
+        old_field = self.definition("finish", "choice", 0, is_required="1")
+        old_choice = self.catalogue.save_choice(old_field, {
+            "code": "matte", "display_label": "Matte", "display_order": "0",
+        })
+        self.mask(old_field)
+        original = self.models.commit_preview(self.models.preview(self.command(12, {old_field: old_choice})))
+        new_class = self.catalogue.save_register(
+            "device_classes", {"code": "new", "display_name": "Replacement class"},
+        )
+        new_field = self.catalogue.save_definition(new_class, {
+            "code": "finish", "display_name": "Finish", "display_order": "0",
+            "value_type": "choice", "classification": "identifying", "is_required": "1",
+        })
+        new_choice = self.catalogue.save_choice(new_field, {
+            "code": "gloss", "display_label": "Gloss", "display_order": "0",
+        })
+        self.models.save_mask(new_class, [
+            *({"component_kind": kind} for kind in ("device_class_code", "manufacturer_code", "model_number")),
+            {"component_kind": "attribute", "attribute_definition_id": new_field},
+        ])
+        replacement = {**self.command(12, revision=1), "device_class_id": new_class}
+        for attributes in ({old_field: old_choice}, {new_field: old_choice}, {}):
+            with self.subTest(attributes=attributes):
+                with self.assertRaises(ValidationError):
+                    self.models.preview({**replacement, "attributes": attributes}, original)
+                record, values, history = self.models.get(original)
+                self.assertEqual((record["device_class_id"], record["revision"], history), (self.device_class, 1, []))
+                self.assertEqual(values[old_field]["choice_id"], old_choice)
+        valid = self.models.preview({**replacement, "attributes": {new_field: new_choice}}, original)
+        self.assertEqual(self.models.commit_preview(valid), original)
+        record, values, history = self.models.get(original)
+        self.assertEqual((record["device_class_id"], record["generated_identifier"], record["revision"]), (new_class, "newacme12gloss", 2))
+        self.assertEqual(list(values), [new_field])
+        self.assertEqual(values[new_field]["choice_id"], new_choice)
+        self.assertEqual([row["prior_identifier"] for row in history], ["lightacme0012matte"])
+        with self.assertRaises(ValidationError):
+            self.catalogue.delete_choice(new_field, new_choice, 1)
+        with self.assertRaises(ValidationError):
+            self.models.delete(original, 2)
+
+    def test_malformed_mask_components_leave_class_unconfigured(self):
+        core = [{"component_kind": kind} for kind in
+                ("device_class_code", "manufacturer_code", "model_number")]
+        descriptive = self.definition("description", "text", 0, classification="descriptive")
+        boolean = self.definition("switch", "boolean", 1)
+        invalid = [
+            core[:-1],
+            [*core, core[-1]],
+            [{**core[0], "separator_before": "_"}, *core[1:]],
+            [*core[:-1], {**core[-1], "minimum_integer_width": "20"}],
+            [*core, {"component_kind": "attribute", "attribute_definition_id": descriptive}],
+            [*core, {"component_kind": "attribute", "attribute_definition_id": boolean,
+                     "boolean_true_code": "same", "boolean_false_code": "same"}],
+        ]
+        for components in invalid:
+            with self.subTest(components=components):
+                with self.assertRaises(ValidationError):
+                    self.models.save_mask(self.device_class, components)
+                self.assertIsNone(self.models.mask(self.device_class)[0])
+
+    def test_concurrent_distinct_class_and_number_commands_cannot_share_an_identifier(self):
+        components = [{"component_kind": kind} for kind in
+                      ("device_class_code", "model_number", "manufacturer_code")]
+        other = self.catalogue.save_register(
+            "device_classes", {"code": "light1", "display_name": "Other class"},
+        )
+        for device_class in (self.device_class, other):
+            self.models.save_mask(device_class, components)
+        previews = [
+            self.models.preview({**self.command(number), "device_class_id": device_class})
+            for device_class, number in ((self.device_class, 12), (other, 2))
+        ]
+        self.assertEqual([preview["changes"][0]["new"] for preview in previews], ["light12acme"] * 2)
+
+        def confirm(preview):
+            try:
+                return self.models.commit_preview(preview)
+            except ValidationError as error:
+                self.assertIn("conflicts", str(error))
+                return None
+
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            results = list(workers.map(confirm, previews))
+        self.assertEqual(sum(result is not None for result in results), 1)
+        self.assertEqual(self.models.list_models({}, 1)[1], 1)
 
     def test_populated_schema_two_migration_preserves_marker_and_signed_limits(self):
         source = self.path.with_name("schema-two.sqlite3")
@@ -269,9 +451,18 @@ class ModelTests(unittest.TestCase):
         self.assertEqual(self.models.mask(self.device_class)[0]["revision"], header["revision"])
         self.assertFalse(history)
 
-    def test_concurrent_model_creation_uses_final_database_uniqueness(self):
+    def test_concurrent_model_creation_enforces_manufacturer_local_number_uniqueness(self):
         self.mask()
-        previews = [self.models.preview(self.command()) for _ in range(2)]
+        other = self.catalogue.save_register(
+            "device_classes", {"code": "other", "display_name": "Another class"},
+        )
+        self.models.save_mask(other, [{"component_kind": kind} for kind in
+                                    ("device_class_code", "manufacturer_code", "model_number")])
+        previews = [
+            self.models.preview(self.command()),
+            self.models.preview({**self.command(), "device_class_id": other}),
+        ]
+        self.assertNotEqual(previews[0]["changes"][0]["new"], previews[1]["changes"][0]["new"])
 
         def commit(preview):
             try:
@@ -378,6 +569,24 @@ class ModelWebTests(unittest.TestCase):
         protected(preview)
         artifact = {"_csrf": csrf, "preview": hidden(preview, "preview")}
         self.assertEqual(request("POST", "/models/confirm", artifact, "other-user").status_code, 409)
+        signed_data, signature = artifact["preview"].rsplit(".", 1)
+        changed_signature = ("B" if signature[0] == "A" else "A") + signature[1:]
+        self.assertEqual(request("POST", "/models/confirm", {
+            **artifact, "preview": f"{signed_data}.{changed_signature}",
+        }).status_code, 409)
+        original_client = self.client
+        restarted_app = create_app({}, database_path=self.path)
+        for other_app in (original_client.application, restarted_app):
+            with self.subTest(restarted=other_app is restarted_app):
+                self.client = other_app.test_client()
+                try:
+                    other_csrf = hidden(request("GET", "/models/new"), "_csrf")
+                    self.assertEqual(request("POST", "/models/confirm", {
+                        **artifact, "_csrf": other_csrf,
+                    }).status_code, 409)
+                finally:
+                    self.client = original_client
+        self.assertEqual(models.list_models({}, 1)[1], 0)
         with patch("itsdangerous.timed.time.time", return_value=time.time() + 601):
             expired = request("POST", "/models/confirm", artifact)
             self.assertEqual(expired.status_code, 409)
