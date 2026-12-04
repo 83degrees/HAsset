@@ -29,7 +29,7 @@ def main() -> None:
         raise SystemExit("App failed to start listening")
 
     if sys.argv[1] == "allowed":
-        schema_version = int(sys.argv[2]) if len(sys.argv) > 2 else 2
+        schema_version = int(sys.argv[2]) if len(sys.argv) > 2 else 3
         with open("/opt/hasset/build.json", encoding="utf-8") as identity:
             assert status == 200
             diagnostics = json.loads(body)

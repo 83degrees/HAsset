@@ -1,5 +1,7 @@
 """Validated, revision-aware reference-register commands."""
 
+from contextlib import nullcontext
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 import re, sqlite3
 from uuid import uuid4
@@ -45,6 +47,31 @@ def integer(value, field, minimum=None):
         raise ValidationError("Enter a whole number.", field) from None
     if minimum is not None and result < minimum:
         raise ValidationError(f"Enter {minimum} or more.", field)
+    return result
+
+
+def decimal_bound(value, field):
+    raw = str(value or "").strip()
+    if not raw:
+        return None
+    if not re.fullmatch(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)", raw):
+        raise ValidationError("Enter a finite base-10 number without an exponent.", field)
+    if len(raw.partition(".")[2]) > 6:
+        raise ValidationError("Use at most 6 fractional digits.", field)
+    try:
+        number = Decimal(raw)
+    except InvalidOperation:
+        raise ValidationError("Enter a valid number.", field) from None
+    if not number.is_finite():
+        raise ValidationError("Enter a finite number.", field)
+    if number == 0:
+        return "0"
+    result = format(number, "f")
+    result = result.rstrip("0").rstrip(".") if "." in result else result.lstrip("+")
+    digits = result.lstrip("-").replace(".", "").lstrip("0") or "0"
+    fractional = len(result.partition(".")[2])
+    if len(digits) > 18 or fractional > 6:
+        raise ValidationError("Use at most 18 significant digits and 6 fractional digits.", field)
     return result
 
 
@@ -116,6 +143,9 @@ class Catalogue:
             ).fetchone()
 
     def save_register(self, table, values, record_id=None):
+        return self._save_register(table, values, record_id)
+
+    def _save_register(self, table, values, record_id, *, impact_db=None):
         if table not in REGISTER_TABLES:
             raise KeyError(table)
         data = [
@@ -133,18 +163,28 @@ class Catalogue:
                 )
             data += [low, high]
         try:
-            with connect(self.path, write=True) as db:
+            with (nullcontext(impact_db) if impact_db is not None else connect(self.path, write=True)) as db:
                 if record_id:
                     revision = integer(values.get("revision"), "revision", 1)
                     current = db.execute(
-                        f"SELECT revision FROM {table} WHERE id=?", (record_id,)
+                        f"SELECT * FROM {table} WHERE id=?", (record_id,)
                     ).fetchone()
                     if not current:
                         raise ValidationError("This record no longer exists.")
-                    if current[0] != revision:
+                    if current["revision"] != revision:
                         raise ValidationError(
                             "This record changed in another session. Reload it before saving."
                         )
+                    if impact_db is None and current["code"] != data[0] and table in {"manufacturers", "device_classes"} and db.execute(
+                        f"SELECT 1 FROM models WHERE {'manufacturer_id' if table=='manufacturers' else 'device_class_id'}=? LIMIT 1",
+                        (record_id,),
+                    ).fetchone():
+                        raise ValidationError("This code contributes to model identifiers. Use the identifier-impact preview.", "code")
+                    if table == "manufacturers" and db.execute(
+                        "SELECT 1 FROM models WHERE manufacturer_id=? AND model_number NOT BETWEEN ? AND ? LIMIT 1",
+                        (record_id, data[3], data[4]),
+                    ).fetchone():
+                        raise ValidationError("The proposed range excludes an existing model number.", "model_number_min")
                     assignments = "code=?,display_name=?,description=?" + (
                         ",model_number_min=?,model_number_max=?"
                         if table == "manufacturers"
@@ -215,6 +255,12 @@ class Catalogue:
             raise ValidationError(
                 "Choose whether this attribute is required.", "is_required"
             )
+        numeric_min = decimal_bound(values.get("numeric_min"), "numeric_min") if vt == "number" else None
+        numeric_max = decimal_bound(values.get("numeric_max"), "numeric_max") if vt == "number" else None
+        if vt != "number" and (str(values.get("numeric_min") or "").strip() or str(values.get("numeric_max") or "").strip()):
+            raise ValidationError("Numeric bounds are available only for number attributes.", "numeric_min")
+        if numeric_min is not None and numeric_max is not None and Decimal(numeric_min) > Decimal(numeric_max):
+            raise ValidationError("Minimum must not exceed maximum.", "numeric_min")
         data = [
             code(values.get("code")),
             text(values.get("display_name"), "display_name"),
@@ -224,6 +270,8 @@ class Catalogue:
             classification,
             integer(values.get("display_order"), "display_order", 0),
             text(values.get("numeric_unit"), "numeric_unit", True),
+            numeric_min,
+            numeric_max,
         ]
         try:
             with connect(self.path, write=True) as db:
@@ -233,8 +281,33 @@ class Catalogue:
                     raise ValidationError("The device class no longer exists.")
                 if record_id:
                     rev = integer(values.get("revision"), "revision", 1)
+                    current = db.execute("SELECT * FROM device_class_attribute_definitions WHERE id=? AND device_class_id=?", (record_id, owner)).fetchone()
+                    if not current or current["revision"] != rev:
+                        raise ValidationError("This attribute changed or no longer exists. Reload before saving.")
+                    used = db.execute("SELECT 1 FROM model_attribute_values WHERE attribute_definition_id=? LIMIT 1", (record_id,)).fetchone()
+                    masked = db.execute("SELECT 1 FROM device_class_model_mask_components WHERE attribute_definition_id=? LIMIT 1", (record_id,)).fetchone()
+                    if (used or masked) and current["value_type"] != vt:
+                        raise ValidationError("An attribute used by a model or mask cannot change type.", "value_type")
+                    if masked and classification != "identifying":
+                        raise ValidationError("Remove this attribute from the model mask before making it descriptive.", "classification")
+                    if data[4] and not current["is_required"] and db.execute(
+                        """SELECT 1 FROM models m WHERE m.device_class_id=?
+                           AND NOT EXISTS (SELECT 1 FROM model_attribute_values v
+                           WHERE v.model_id=m.id AND v.attribute_definition_id=?) LIMIT 1""",
+                        (owner, record_id),
+                    ).fetchone():
+                        raise ValidationError("Supply this value on every model before making it required.", "is_required")
+                    if used and vt == "text" and classification == "identifying":
+                        for row in db.execute("SELECT text_value FROM model_attribute_values WHERE attribute_definition_id=?", (record_id,)):
+                            if not CODE.fullmatch(row[0]) or len(row[0]) > 64:
+                                raise ValidationError("Existing values must satisfy identifying text rules.", "classification")
+                    if used and vt == "number":
+                        for row in db.execute("SELECT number_value FROM model_attribute_values WHERE attribute_definition_id=?", (record_id,)):
+                            number = Decimal(row[0])
+                            if (numeric_min is not None and number < Decimal(numeric_min)) or (numeric_max is not None and number > Decimal(numeric_max)):
+                                raise ValidationError("The proposed bounds exclude an existing model value.", "numeric_min")
                     result = db.execute(
-                        "UPDATE device_class_attribute_definitions SET code=?,display_name=?,description=?,value_type=?,is_required=?,classification=?,display_order=?,numeric_unit=?,revision=revision+1 WHERE id=? AND device_class_id=? AND revision=?",
+                        "UPDATE device_class_attribute_definitions SET code=?,display_name=?,description=?,value_type=?,is_required=?,classification=?,display_order=?,numeric_unit=?,numeric_min=?,numeric_max=?,revision=revision+1 WHERE id=? AND device_class_id=? AND revision=?",
                         [*data, record_id, owner, rev],
                     )
                     if result.rowcount != 1:
@@ -242,9 +315,13 @@ class Catalogue:
                             "This attribute changed or no longer exists. Reload before saving."
                         )
                     return record_id
+                if data[4] and db.execute(
+                    "SELECT 1 FROM models WHERE device_class_id=? LIMIT 1", (owner,)
+                ).fetchone():
+                    raise ValidationError("Create an optional attribute, populate it on every model, then make it required.", "is_required")
                 record_id = str(uuid4())
                 db.execute(
-                    "INSERT INTO device_class_attribute_definitions (id,device_class_id,code,display_name,description,value_type,is_required,classification,display_order,numeric_unit) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                    "INSERT INTO device_class_attribute_definitions (id,device_class_id,code,display_name,description,value_type,is_required,classification,display_order,numeric_unit,numeric_min,numeric_max) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                     [record_id, owner, *data],
                 )
                 return record_id
@@ -275,15 +352,26 @@ class Catalogue:
             ).fetchall()
 
     def save_choice(self, owner, values, record_id=None):
+        return self._save_choice(owner, values, record_id)
+
+    def _save_choice(self, owner, values, record_id, *, impact_db=None):
         data = [
             code(values.get("code")),
             text(values.get("display_label"), "display_label"),
             integer(values.get("display_order"), "display_order", 0),
         ]
         try:
-            with connect(self.path, write=True) as db:
+            with (nullcontext(impact_db) if impact_db is not None else connect(self.path, write=True)) as db:
                 if record_id:
                     rev = integer(values.get("revision"), "revision", 1)
+                    if impact_db is None and db.execute(
+                        """SELECT 1 FROM device_class_attribute_choices c
+                           JOIN model_attribute_values v ON v.choice_id=c.id
+                           JOIN device_class_model_mask_components p ON p.attribute_definition_id=c.attribute_definition_id
+                           WHERE c.id=? AND c.attribute_definition_id=? AND c.code<>? LIMIT 1""",
+                        (record_id, owner, data[0]),
+                    ).fetchone():
+                        raise ValidationError("This choice code contributes to model identifiers and requires an impact preview.", "code")
                     result = db.execute(
                         "UPDATE device_class_attribute_choices SET code=?,display_label=?,display_order=?,revision=revision+1 WHERE id=? AND attribute_definition_id=? AND revision=?",
                         [*data, record_id, owner, rev],

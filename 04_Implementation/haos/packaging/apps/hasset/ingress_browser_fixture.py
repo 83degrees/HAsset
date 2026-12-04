@@ -3,6 +3,7 @@
 from contextlib import closing
 from http.client import HTTPConnection
 from ipaddress import IPv4Address, IPv4Network
+import os
 from pathlib import Path
 import ssl
 import sys
@@ -68,6 +69,26 @@ def main(mode, scheme, cert, key, browser_host="127.0.0.1"):
     with TemporaryDirectory() as directory:
         db = Path(directory) / "synthetic.sqlite3"
         initialize(db)
+        if os.environ.get("ASTV_BASELINE") != "1":
+            from hasset.catalogue import Catalogue
+            from hasset.models import ModelCatalogue
+
+            catalogue = Catalogue(db)
+            catalogue.save_register("manufacturers", {
+                "code": "test", "display_name": "Browser fixture",
+                "model_number_min": "-100", "model_number_max": "100",
+            })
+            device_class = catalogue.save_register(
+                "device_classes", {"code": "class", "display_name": "Browser class"}
+            )
+            catalogue.save_definition(device_class, {
+                "code": "switch", "display_name": "Fixture switch", "display_order": "0",
+                "value_type": "boolean", "classification": "descriptive", "is_required": "1",
+            })
+            ModelCatalogue(db).save_mask(device_class, [
+                {"component_kind": kind}
+                for kind in ("device_class_code", "manufacturer_code", "model_number")
+            ])
         app = create_app({}, database_path=db)
 
         def backend(environ, start):

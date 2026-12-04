@@ -10,7 +10,7 @@ import stat
 from pathlib import Path
 
 DATABASE_PATH = Path("/data/hasset/hasset.sqlite3")
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 METADATA_SCHEMA = (
     "CREATE TABLE app_metadata (key TEXT NOT NULL PRIMARY KEY, value TEXT NOT NULL)"
 )
@@ -34,6 +34,30 @@ SCHEMA_2 = [
     """CREATE TRIGGER choices_require_choice_insert BEFORE INSERT ON device_class_attribute_choices WHEN (SELECT value_type FROM device_class_attribute_definitions WHERE id=NEW.attribute_definition_id)<>'choice' BEGIN SELECT RAISE(ABORT,'choice owner must be choice type'); END""",
     """CREATE TRIGGER choices_require_choice_update BEFORE UPDATE ON device_class_attribute_choices WHEN (SELECT value_type FROM device_class_attribute_definitions WHERE id=NEW.attribute_definition_id)<>'choice' BEGIN SELECT RAISE(ABORT,'choice owner must be choice type'); END""",
     """CREATE TRIGGER definition_choice_type_restrict BEFORE UPDATE OF value_type ON device_class_attribute_definitions WHEN OLD.value_type='choice' AND NEW.value_type<>'choice' AND EXISTS(SELECT 1 FROM device_class_attribute_choices WHERE attribute_definition_id=OLD.id) BEGIN SELECT RAISE(ABORT,'choice definition has choices'); END""",
+]
+
+SCHEMA_3 = [
+    "ALTER TABLE device_class_attribute_definitions ADD COLUMN numeric_min TEXT",
+    "ALTER TABLE device_class_attribute_definitions ADD COLUMN numeric_max TEXT",
+    """CREATE TABLE device_class_model_masks (id TEXT NOT NULL PRIMARY KEY, device_class_id TEXT NOT NULL UNIQUE REFERENCES device_classes(id) ON UPDATE RESTRICT ON DELETE RESTRICT, revision INTEGER NOT NULL DEFAULT 1 CHECK(typeof(revision)='integer' AND revision>0))""",
+    """CREATE TABLE device_class_model_mask_components (id TEXT NOT NULL PRIMARY KEY, mask_id TEXT NOT NULL REFERENCES device_class_model_masks(id) ON UPDATE RESTRICT ON DELETE RESTRICT, position INTEGER NOT NULL CHECK(typeof(position)='integer' AND position>=0), component_kind TEXT NOT NULL CHECK(component_kind IN ('device_class_code','manufacturer_code','model_number','attribute')), attribute_definition_id TEXT REFERENCES device_class_attribute_definitions(id) ON UPDATE RESTRICT ON DELETE RESTRICT, separator_before TEXT NOT NULL CHECK(separator_before IN ('','_')), minimum_integer_width INTEGER CHECK(minimum_integer_width IS NULL OR (typeof(minimum_integer_width)='integer' AND minimum_integer_width BETWEEN 1 AND 19)), boolean_true_code TEXT, boolean_false_code TEXT, UNIQUE(mask_id,position), CHECK((component_kind='attribute')=(attribute_definition_id IS NOT NULL)), CHECK((position=0 AND separator_before='') OR position>0), CHECK(boolean_true_code IS NULL OR (length(boolean_true_code)>0 AND boolean_true_code NOT GLOB '*[^a-z0-9]*')), CHECK(boolean_false_code IS NULL OR (length(boolean_false_code)>0 AND boolean_false_code NOT GLOB '*[^a-z0-9]*')), CHECK(boolean_true_code IS NULL OR boolean_false_code IS NULL OR boolean_true_code<>boolean_false_code))""",
+    "CREATE UNIQUE INDEX mask_core_once ON device_class_model_mask_components(mask_id,component_kind) WHERE component_kind<>'attribute'",
+    "CREATE UNIQUE INDEX mask_attribute_once ON device_class_model_mask_components(mask_id,attribute_definition_id) WHERE component_kind='attribute'",
+    """CREATE TABLE models (id TEXT NOT NULL PRIMARY KEY, manufacturer_id TEXT NOT NULL REFERENCES manufacturers(id) ON UPDATE RESTRICT ON DELETE RESTRICT, device_class_id TEXT NOT NULL REFERENCES device_classes(id) ON UPDATE RESTRICT ON DELETE RESTRICT, model_number INTEGER NOT NULL CHECK(typeof(model_number)='integer'), display_name TEXT NOT NULL CHECK(length(trim(display_name))>0 AND display_name=trim(display_name)), description TEXT CHECK(description IS NULL OR (length(trim(description))>0 AND description=trim(description))), generated_identifier TEXT NOT NULL UNIQUE CHECK((length(generated_identifier)>0 AND length(generated_identifier)<=255 AND generated_identifier NOT GLOB '*[^a-z0-9_]*' AND substr(generated_identifier,1,1)<>'_') OR generated_identifier GLOB '__hasset_rekey__*'), revision INTEGER NOT NULL DEFAULT 1 CHECK(typeof(revision)='integer' AND revision>0), UNIQUE(manufacturer_id,model_number))""",
+    """CREATE TABLE model_attribute_values (id TEXT NOT NULL PRIMARY KEY, model_id TEXT NOT NULL REFERENCES models(id) ON UPDATE RESTRICT ON DELETE RESTRICT, attribute_definition_id TEXT NOT NULL REFERENCES device_class_attribute_definitions(id) ON UPDATE RESTRICT ON DELETE RESTRICT, text_value TEXT, number_value TEXT, boolean_value INTEGER CHECK(boolean_value IS NULL OR (typeof(boolean_value)='integer' AND boolean_value IN (0,1))), choice_id TEXT REFERENCES device_class_attribute_choices(id) ON UPDATE RESTRICT ON DELETE RESTRICT, UNIQUE(model_id,attribute_definition_id), CHECK((text_value IS NOT NULL)+(number_value IS NOT NULL)+(boolean_value IS NOT NULL)+(choice_id IS NOT NULL)=1))""",
+    """CREATE TABLE model_identifier_history (id TEXT NOT NULL PRIMARY KEY, model_id TEXT NOT NULL REFERENCES models(id) ON UPDATE RESTRICT ON DELETE RESTRICT, prior_identifier TEXT NOT NULL, replaced_at TEXT NOT NULL)""",
+    "CREATE TRIGGER masks_immutable_identity BEFORE UPDATE OF id,device_class_id ON device_class_model_masks BEGIN SELECT RAISE(ABORT,'immutable mask identity'); END",
+    "CREATE TRIGGER mask_components_immutable_identity BEFORE UPDATE OF id,mask_id ON device_class_model_mask_components BEGIN SELECT RAISE(ABORT,'immutable mask component identity'); END",
+    "CREATE TRIGGER models_immutable_id BEFORE UPDATE OF id ON models BEGIN SELECT RAISE(ABORT,'immutable model id'); END",
+    "CREATE TRIGGER values_immutable_identity BEFORE UPDATE OF id,model_id,attribute_definition_id ON model_attribute_values BEGIN SELECT RAISE(ABORT,'immutable model value identity'); END",
+    """CREATE TRIGGER mask_attribute_valid_insert BEFORE INSERT ON device_class_model_mask_components WHEN NEW.component_kind='attribute' AND NOT EXISTS(SELECT 1 FROM device_class_model_masks m JOIN device_class_attribute_definitions d ON d.device_class_id=m.device_class_id WHERE m.id=NEW.mask_id AND d.id=NEW.attribute_definition_id AND d.classification='identifying') BEGIN SELECT RAISE(ABORT,'invalid mask attribute'); END""",
+    """CREATE TRIGGER mask_attribute_valid_update BEFORE UPDATE ON device_class_model_mask_components WHEN NEW.component_kind='attribute' AND NOT EXISTS(SELECT 1 FROM device_class_model_masks m JOIN device_class_attribute_definitions d ON d.device_class_id=m.device_class_id WHERE m.id=NEW.mask_id AND d.id=NEW.attribute_definition_id AND d.classification='identifying') BEGIN SELECT RAISE(ABORT,'invalid mask attribute'); END""",
+    """CREATE TRIGGER model_requires_complete_mask_insert BEFORE INSERT ON models WHEN (SELECT count(*) FROM device_class_model_masks m JOIN device_class_model_mask_components c ON c.mask_id=m.id WHERE m.device_class_id=NEW.device_class_id AND c.component_kind IN ('device_class_code','manufacturer_code','model_number'))<>3 BEGIN SELECT RAISE(ABORT,'model requires complete mask'); END""",
+    """CREATE TRIGGER model_requires_complete_mask_update BEFORE UPDATE OF device_class_id ON models WHEN (SELECT count(*) FROM device_class_model_masks m JOIN device_class_model_mask_components c ON c.mask_id=m.id WHERE m.device_class_id=NEW.device_class_id AND c.component_kind IN ('device_class_code','manufacturer_code','model_number'))<>3 BEGIN SELECT RAISE(ABORT,'model requires complete mask'); END""",
+    """CREATE TRIGGER model_number_in_range_insert BEFORE INSERT ON models WHEN NOT EXISTS(SELECT 1 FROM manufacturers WHERE id=NEW.manufacturer_id AND NEW.model_number BETWEEN model_number_min AND model_number_max) BEGIN SELECT RAISE(ABORT,'model number outside manufacturer range'); END""",
+    """CREATE TRIGGER model_number_in_range_update BEFORE UPDATE OF manufacturer_id,model_number ON models WHEN NOT EXISTS(SELECT 1 FROM manufacturers WHERE id=NEW.manufacturer_id AND NEW.model_number BETWEEN model_number_min AND model_number_max) BEGIN SELECT RAISE(ABORT,'model number outside manufacturer range'); END""",
+    """CREATE TRIGGER model_value_valid_insert BEFORE INSERT ON model_attribute_values WHEN NOT EXISTS(SELECT 1 FROM models m JOIN device_class_attribute_definitions d ON d.device_class_id=m.device_class_id WHERE m.id=NEW.model_id AND d.id=NEW.attribute_definition_id AND ((d.value_type='text' AND NEW.text_value IS NOT NULL) OR (d.value_type='number' AND NEW.number_value IS NOT NULL) OR (d.value_type='boolean' AND NEW.boolean_value IS NOT NULL) OR (d.value_type='choice' AND NEW.choice_id IS NOT NULL AND EXISTS(SELECT 1 FROM device_class_attribute_choices c WHERE c.id=NEW.choice_id AND c.attribute_definition_id=d.id)))) BEGIN SELECT RAISE(ABORT,'invalid model value ownership'); END""",
+    """CREATE TRIGGER model_value_valid_update BEFORE UPDATE ON model_attribute_values WHEN NOT EXISTS(SELECT 1 FROM models m JOIN device_class_attribute_definitions d ON d.device_class_id=m.device_class_id WHERE m.id=NEW.model_id AND d.id=NEW.attribute_definition_id AND ((d.value_type='text' AND NEW.text_value IS NOT NULL) OR (d.value_type='number' AND NEW.number_value IS NOT NULL) OR (d.value_type='boolean' AND NEW.boolean_value IS NOT NULL) OR (d.value_type='choice' AND NEW.choice_id IS NOT NULL AND EXISTS(SELECT 1 FROM device_class_attribute_choices c WHERE c.id=NEW.choice_id AND c.attribute_definition_id=d.id)))) BEGIN SELECT RAISE(ABORT,'invalid model value ownership'); END""",
 ]
 
 
@@ -116,7 +140,19 @@ def _check_schema_two(db):
         raise DatabaseError("Unexpected schema 2 database layout")
 
 
-def _migrate(db):
+def _check_schema_three(db):
+    query = "SELECT sql FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*' ORDER BY type,name"
+    with closing(sqlite3.connect(":memory:")) as reference:
+        for statement in (METADATA_SCHEMA, *SCHEMA_2, *SCHEMA_3):
+            reference.execute(statement)
+        expected = [row[0] for row in reference.execute(query)]
+    if [row[0] for row in db.execute(query)] != expected:
+        raise DatabaseError("Unexpected schema 3 database layout")
+    if db.execute("SELECT 1 FROM models WHERE generated_identifier GLOB '__hasset_rekey__*'").fetchone():
+        raise DatabaseError("Unexpected reserved model identifier")
+
+
+def _migrate_one_to_two(db):
     if db.execute("PRAGMA user_version").fetchone()[0] != 1 or not _schema_one_is_exact(
         db
     ):
@@ -135,6 +171,24 @@ def _migrate(db):
             )
 
 
+def _migrate_two_to_three(db):
+    if db.execute("PRAGMA user_version").fetchone()[0] != 2:
+        raise DatabaseError("Unexpected schema 2 database version")
+    _check_schema_two(db)
+    marker = _read_marker(db)
+    with _startup_step("schema 3 creation"):
+        for sql in SCHEMA_3:
+            db.execute(sql)
+    with _startup_step("schema 3 verification"):
+        _check_schema_three(db)
+        _check_integrity(db)
+        db.execute("PRAGMA user_version=3")
+        if _read_marker(db) != marker:
+            raise DatabaseError(
+                "Database initialization marker changed during migration"
+            )
+
+
 def initialize(path=DATABASE_PATH):
     with _startup_step("database open"):
         connection = sqlite3.connect(path, isolation_level=None, timeout=30)
@@ -146,7 +200,7 @@ def initialize(path=DATABASE_PATH):
         try:
             with _startup_step("existing database inspection"):
                 version = db.execute("PRAGMA user_version").fetchone()[0]
-                if version not in (0, 1, 2):
+                if version not in (0, 1, 2, 3):
                     raise DatabaseError("Unsupported database schema version")
                 _check_integrity(db)
                 if db.execute("PRAGMA journal_mode").fetchone()[0] != "delete":
@@ -166,10 +220,18 @@ def initialize(path=DATABASE_PATH):
                     version = 1
             with _startup_step("migration source verification"):
                 if version == 1:
-                    _migrate(db)
-                else:
-                    _check_schema_two(db)
+                    _migrate_one_to_two(db)
+                    db.commit()
+                    db.execute("BEGIN IMMEDIATE")
+                    # A concurrent startup may have completed the next migration.
+                    version = db.execute("PRAGMA user_version").fetchone()[0]
+                if version == 2:
+                    _migrate_two_to_three(db)
+                elif version == 3:
+                    _check_schema_three(db)
                     _read_marker(db)
+                else:
+                    raise DatabaseError("Unexpected schema version after schema 2 migration")
             with _startup_step("transaction commit"):
                 db.commit()
         except Exception:
