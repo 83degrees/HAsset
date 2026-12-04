@@ -1,4 +1,8 @@
 {% extends "shell.html" %}
+{% block document_policy %}
+  {# Core sets no-referrer on the response, which suppresses the POST origin. #}
+  <meta name="referrer" content="same-origin">
+{% endblock %}
 {% macro edit_identity(id, values, error, reload_url) %}
 <input type="hidden" name="id" value="{{ id }}">
 <input type="hidden" name="revision" value="{{ values.get('revision', '') }}">
