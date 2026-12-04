@@ -362,6 +362,61 @@ class WebTests(unittest.TestCase):
         self.assertIn("HttpOnly", cookie)
         self.assertIn("SameSite=Strict", cookie)
 
+    def test_settings_document_policy_is_scoped(self):
+        for path, expected in (("/settings/controllers", True), ("/overview", False)):
+            with self.subTest(path=path):
+                page = self.request("GET", path).get_data(as_text=True)
+                self.assertEqual(
+                    '<meta name="referrer" content="same-origin">' in page, expected
+                )
+
+    def test_browser_policy_does_not_relax_the_origin_guard(self):
+        path = "/settings/controllers/save"
+        record = {"code": "sample", "display_name": "Sample"}
+        copied_token = self.token("/settings/controllers")
+        valid_referrer = f"http://localhost{self.prefix}/settings/controllers"
+        cases = [
+            {"Origin": "null"},
+            {"Origin": "http://[invalid"},
+            {"Origin": "ftp://localhost"},
+            {"Origin": "http://localhost:9000"},
+            {"Origin": "http://localhost", "Referer": "http://localhost/"},
+            {"Origin": "http://outside.invalid", "X-Forwarded-Host": "outside.invalid"},
+            {
+                "Origin": "https://outside.invalid",
+                "X-Forwarded-Host": "localhost, outside.invalid",
+                "X-Forwarded-Proto": "http, https",
+            },
+            {"Origin": "http://localhost, http://outside.invalid"},
+            {"Origin": "http://localhost", "Referer": "http://outside.invalid/"},
+        ]
+        for headers in cases:
+            with self.subTest(headers=headers):
+                result = self.request(
+                    "POST",
+                    path,
+                    headers=headers,
+                    data={**record, "_csrf": copied_token},
+                )
+                self.assertEqual(result.status_code, 403)
+                self.assertIn(
+                    "The request origin is not allowed", result.get_data(as_text=True)
+                )
+                self.assertEqual(Catalogue(self.path).list_register("controllers"), [])
+        self.assertEqual(
+            self.request(
+                "POST", path, headers={"Referer": valid_referrer}, data=record
+            ).status_code,
+            403,
+        )
+        self.assertEqual(
+            self.client.post(
+                path, headers=self.headers, data={**record, "_csrf": copied_token}
+            ).status_code,
+            403,
+        )
+        self.assertEqual(Catalogue(self.path).list_register("controllers"), [])
+
     def test_delete_confirmation_names_record_and_requires_second_command(self):
         store = Catalogue(self.path)
         record = store.save_register(

@@ -53,7 +53,7 @@ def start_background(app):
     return server
 
 
-def main(mode, cert, key):
+def main(mode, scheme, cert, key):
     with TemporaryDirectory() as directory:
         db = Path(directory) / "synthetic.sqlite3"
         initialize(db)
@@ -94,7 +94,7 @@ def main(mode, cert, key):
                         "x-forwarded-host": environ.get("HTTP_X_FORWARDED_HOST")
                         or host,
                         "x-forwarded-proto": environ.get("HTTP_X_FORWARDED_PROTO")
-                        or "https",
+                        or scheme,
                     }
                     # Model an upstream reverse proxy that rewrites Host before
                     # Core. This is a test case, not a claim about Nabu Casa.
@@ -106,15 +106,21 @@ def main(mode, cert, key):
                         start,
                         path=path[len(PREFIX) :],
                         add=headers,
-                        referrer_policy="origin" if mode == "origin-only" else None,
+                        referrer_policy={
+                            "origin-only": "origin",
+                            "core-policy": "no-referrer",
+                        }.get(mode),
                     )
 
                 with make_server(
                     "127.0.0.1", 0, core, handler_class=QuietHandler
                 ) as server:
-                    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-                    context.load_cert_chain(cert, key)
-                    server.socket = context.wrap_socket(server.socket, server_side=True)
+                    if scheme == "https":
+                        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+                        context.load_cert_chain(cert, key)
+                        server.socket = context.wrap_socket(
+                            server.socket, server_side=True
+                        )
                     print(server.server_port, flush=True)
                     server.serve_forever()
 

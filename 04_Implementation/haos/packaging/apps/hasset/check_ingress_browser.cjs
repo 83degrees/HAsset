@@ -4,10 +4,10 @@ const { spawn } = require("node:child_process");
 const path = require("node:path");
 const { chromium, webkit } = require("playwright");
 
-async function exercise(browser, mode) {
+async function exercise(browser, mode, scheme = "https") {
   const fixture = spawn(process.env.ASTV_PY, [
     "-B", "-u", path.join(__dirname, "ingress_browser_fixture.py"),
-    mode, process.env.ASTV_CERT, process.env.ASTV_KEY,
+    mode, scheme, process.env.ASTV_CERT, process.env.ASTV_KEY,
   ], { stdio: ["ignore", "pipe", "inherit"] });
   let context;
   try {
@@ -16,7 +16,7 @@ async function exercise(browser, mode) {
       fixture.once("exit", code => reject(Error(`Fixture exited ${code}`)));
       fixture.once("error", reject);
     });
-    const origin = `https://127.0.0.1:${port}`;
+    const origin = `${scheme}://127.0.0.1:${port}`;
     context = await browser.newContext({ ignoreHTTPSErrors: true });
     const page = await context.newPage();
     page.setDefaultTimeout(8000);
@@ -32,9 +32,19 @@ async function exercise(browser, mode) {
     const save = () => form.getByRole("button", { name: "Save", exact: true }).click();
     const response = await post("/controllers/save", save);
     const requestHeaders = await response.request().allHeaders();
-    assert.equal(requestHeaders.origin, origin);
-    assert(requestHeaders.cookie.includes("hasset_settings="));
-    if (mode !== "preserved-host") {
+    const baseline = process.env.ASTV_BASELINE === "1";
+    const suppressed = baseline && mode === "core-policy";
+    assert.equal(requestHeaders.origin, suppressed ? "null" : origin);
+    if (suppressed) assert.equal(requestHeaders.referer, undefined);
+    if (scheme === "http" && !requestHeaders.cookie?.includes("hasset_settings=")) {
+      assert.equal(response.status(), 403);
+      assert.match(await response.text(), /The form expired/);
+      await page.reload();
+      await frame.getByText("No records match this view.").waitFor();
+      return "browser withheld Secure cookie; CSRF rejected the write";
+    }
+    assert(requestHeaders.cookie?.includes("hasset_settings="));
+    if (mode === "rewritten-host" || (baseline && mode !== "preserved-host")) {
       assert.equal(response.status(), 403);
       assert.match(await response.text(), /The request origin is not allowed/);
       if (mode === "origin-only") assert.equal(requestHeaders.referer, origin + "/");
@@ -43,6 +53,7 @@ async function exercise(browser, mode) {
       return "origin guard rejected valid-token POST; register stayed empty";
     }
     assert.equal(response.status(), 303);
+    assert(requestHeaders.referer?.startsWith(origin + "/api/hassio_ingress/fixture/"));
     await frame.getByText("Original fixture", { exact: true }).waitFor();
     await frame.getByRole("link", { name: "Edit", exact: true }).click();
     await form.locator('input[name="id"]').waitFor({ state: "attached" });
@@ -70,8 +81,12 @@ async function exercise(browser, mode) {
   ]) {
     const browser = await engine.launch(options);
     try {
-      for (const mode of ["preserved-host", "origin-only", "rewritten-host"]) {
-        console.log(`${name} ${mode}: ${await exercise(browser, mode)}`);
+      for (const [mode, scheme] of [
+        ["preserved-host", "https"], ["origin-only", "https"],
+        ["rewritten-host", "https"], ["core-policy", "https"],
+        ["core-policy", "http"],
+      ]) {
+        console.log(`${name} ${scheme} ${mode}: ${await exercise(browser, mode, scheme)}`);
       }
     } finally {
       await browser.close();
