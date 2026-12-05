@@ -2,7 +2,9 @@
 
 ## Status
 
-`Accepted`
+`Superseded`
+
+[DDR-08-012](DDR-08-012-model-owned-expected-entities.md) supersedes the primary/secondary entity naming decision. The other decisions in this record carry forward.
 
 ## Decision
 

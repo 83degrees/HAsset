@@ -2,7 +2,7 @@
 
 ## Status
 
-`Proposed`
+`Accepted`
 
 ## Decision
 
@@ -12,7 +12,7 @@ Create, rekey and retire derived rows in the same impact transaction as their ow
 
 ## Context
 
-[DDR-08-001](DDR-08-001-stable-asset-identity-and-configurable-naming.md) establishes immutable identity, inherited naming and configurable model masks. [DDR-08-009](DDR-08-009-device-class-model-masks-and-atomic-identifier-changes.md) establishes the atomic impact planner. [DDR-08-011](DDR-08-011-physical-asset-identity-allocation-and-lifecycle.md) extends it to physical assets and preserves permanent sequence reservations. ASTV-389 completed the schema 4 implementation. The owner agreed the v0.5.0 design scope on 5 December 2026 and confirmed the deletion and definition restoration rules during design. The [proposed architecture](../01_Architecture/HASSET_ARCHITECTURE.md#44-expected-entity-definitions-and-expected-entities) specifies the schema, commands and migration.
+[DDR-08-001](DDR-08-001-stable-asset-identity-and-configurable-naming.md) establishes immutable identity, inherited naming and configurable model masks. [DDR-08-009](DDR-08-009-device-class-model-masks-and-atomic-identifier-changes.md) establishes the atomic impact planner. [DDR-08-011](DDR-08-011-physical-asset-identity-allocation-and-lifecycle.md) extends it to physical assets and preserves permanent sequence reservations. ASTV-389 completed the schema 4 implementation. The owner agreed the v0.5.0 design scope on 5 December 2026 and confirmed the deletion and definition restoration rules during design. The [accepted architecture](../01_Architecture/HASSET_ARCHITECTURE.md#44-expected-entity-definitions-and-expected-entities) specifies the schema, commands and migration.
 
 ## Alternatives considered
 
@@ -39,4 +39,4 @@ Model ownership makes one definition apply consistently to every active asset of
 
 ## Supersedes
 
-Proposes replacing [DDR-08-001](DDR-08-001-stable-asset-identity-and-configurable-naming.md)'s primary/secondary entity naming decision only. Its physical asset identity, configurable model naming, permanent sequence reservations, immutable IDs, and separate logical group identity carry forward. Extends DDR-08-011's asset-deletion design for generated children while retaining independent dependency checks and existing asset history.
+Supersedes [DDR-08-001](DDR-08-001-stable-asset-identity-and-configurable-naming.md)'s primary/secondary entity naming decision only. Its physical asset identity, configurable model naming, permanent sequence reservations, immutable IDs, and separate logical group identity carry forward. Extends DDR-08-011's asset-deletion design for generated children while retaining independent dependency checks and existing asset history.
