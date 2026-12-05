@@ -129,6 +129,36 @@ def exercise_restored_models(phase):
         assert (row["display_name"], row["revision"], history) == ("Writable after restart", 2, [])
 
 
+def exercise_restored_assets(phase):
+    from hasset.assets import AssetCatalogue, MAX_SEQUENCE
+    from hasset.models import ModelCatalogue
+
+    assert (os.geteuid(), os.getegid()) == (APP_ID, APP_ID)
+    assets = AssetCatalogue()
+    record_id = sys.argv[2]
+    if phase == "create-asset":
+        model, _, _ = ModelCatalogue().get(record_id)
+        assert model["generated_identifier"] == "restorerecovern9223372036854775808"
+        assert model["display_name"] == "Recovered model"
+        assert model["revision"] == 1
+        owner = model["device_class_id"]
+        assert assets.format(owner)[1] is None
+        assets.commit_format(assets.preview_format(owner, {
+            "separator": "_", "minimum_width": 19, "revision": 0,
+        }))
+        asset_id = assets.commit_preview(assets.preview({
+            "event": "created", "model_id": record_id, "sequence": str(MAX_SEQUENCE),
+        }))
+        print(asset_id)
+    else:
+        record = assets.get(record_id)
+        assert record["sequence"] == MAX_SEQUENCE
+        assert record["generated_identifier"] == "restorerecovern9223372036854775808_9223372036854775807"
+        assets.apply(record_id, {"revision": record["revision"], "action": "edit",
+                                "display_name": "Writable after restart"})
+        assert assets.get(record_id)["display_name"] == "Writable after restart"
+
+
 def main():
     action = sys.argv[1]
     if action == "configure":
@@ -151,6 +181,8 @@ def main():
         exercise_catalogue(action)
     elif action in ("create-model", "verify-model"):
         exercise_restored_models(action)
+    elif action in ("create-asset", "verify-asset"):
+        exercise_restored_assets(action)
     elif action == "make-hot":
         make_hot_journal()
     elif action == "verify-hot":

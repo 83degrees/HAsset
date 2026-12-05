@@ -49,14 +49,15 @@ jobs:
         run: |
           docker run --rm --entrypoint python -v "$PWD/$CHECKS:/checks:ro" \
             hasset-check -m unittest discover -s /checks -v
-      - name: Build the exact schema 1 baseline and failed Beta for migration comparison
+      - name: Build exact prior App images for migration and recovery
         env:
           FOUNDATION: 9f0c9768bf13222912aa98554e6535382a1f075b
           FAILED_BETA: 34f4447a90eab7f5b44ab916dedff3caa24e8a0a
           SCHEMA_TWO: 6f019eeaa06e740e131e742e0969a69a078f4060
+          SCHEMA_THREE: c93740c512172bf58cc660dc4bde8c2f368d0480
         run: |
           set -euo pipefail
-          git fetch --no-tags --depth=1 origin "$FOUNDATION" "$FAILED_BETA" "$SCHEMA_TWO"
+          git fetch --no-tags --depth=1 origin "$FOUNDATION" "$FAILED_BETA" "$SCHEMA_TWO" "$SCHEMA_THREE"
           build_fixture() {
             local sha="$1" name="$2" directory
             directory="$(mktemp -d "$RUNNER_TEMP/hasset-fixture.XXXXXX")"
@@ -66,5 +67,6 @@ jobs:
           build_fixture "$FOUNDATION" hasset-schema1-check
           build_fixture "$FAILED_BETA" hasset-failed-check
           build_fixture "$SCHEMA_TWO" hasset-schema2-check
+          build_fixture "$SCHEMA_THREE" hasset-schema3-check
       - name: Compare migrations and smoke-test Ingress and persistence
         run: bash "$CHECKS/smoke.sh" "$PWD/$CHECKS"

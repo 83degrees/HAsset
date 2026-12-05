@@ -9,8 +9,10 @@ import sqlite3
 import stat
 from pathlib import Path
 
+from .asset_schema import SCHEMA_4
+
 DATABASE_PATH = Path("/data/hasset/hasset.sqlite3")
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 METADATA_SCHEMA = (
     "CREATE TABLE app_metadata (key TEXT NOT NULL PRIMARY KEY, value TEXT NOT NULL)"
 )
@@ -109,6 +111,7 @@ def _startup_step(stage):
 
 def _configure(db):
     db.execute("PRAGMA foreign_keys=ON")
+    db.execute("PRAGMA recursive_triggers=ON")
     db.execute("PRAGMA trusted_schema=OFF")
     db.row_factory = sqlite3.Row
     db.create_function("casefold", 1, str.casefold, deterministic=True)
@@ -140,16 +143,23 @@ def _check_schema_two(db):
         raise DatabaseError("Unexpected schema 2 database layout")
 
 
-def _check_schema_three(db):
+def _check_model_schema(db, version):
     query = "SELECT sql FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*' ORDER BY type,name"
+    statements = (METADATA_SCHEMA, *SCHEMA_2, *SCHEMA_3)
+    if version == 4:
+        statements += tuple(SCHEMA_4)
     with closing(sqlite3.connect(":memory:")) as reference:
-        for statement in (METADATA_SCHEMA, *SCHEMA_2, *SCHEMA_3):
+        for statement in statements:
             reference.execute(statement)
         expected = [row[0] for row in reference.execute(query)]
     if [row[0] for row in db.execute(query)] != expected:
-        raise DatabaseError("Unexpected schema 3 database layout")
+        raise DatabaseError(f"Unexpected schema {version} database layout")
     if db.execute("SELECT 1 FROM models WHERE generated_identifier GLOB '__hasset_rekey__*'").fetchone():
         raise DatabaseError("Unexpected reserved model identifier")
+    if version == 4 and db.execute(
+        "SELECT 1 FROM physical_assets WHERE generated_identifier GLOB '__hasset_rekey__*'"
+    ).fetchone():
+        raise DatabaseError("Unexpected reserved physical asset identifier")
 
 
 def _migrate_one_to_two(db):
@@ -180,13 +190,29 @@ def _migrate_two_to_three(db):
         for sql in SCHEMA_3:
             db.execute(sql)
     with _startup_step("schema 3 verification"):
-        _check_schema_three(db)
+        _check_model_schema(db, 3)
         _check_integrity(db)
         db.execute("PRAGMA user_version=3")
         if _read_marker(db) != marker:
             raise DatabaseError(
                 "Database initialization marker changed during migration"
             )
+
+
+def _migrate_three_to_four(db):
+    if db.execute("PRAGMA user_version").fetchone()[0] != 3:
+        raise DatabaseError("Unexpected schema 3 database version")
+    _check_model_schema(db, 3)
+    marker = _read_marker(db)
+    with _startup_step("schema 4 creation"):
+        for sql in SCHEMA_4:
+            db.execute(sql)
+    with _startup_step("schema 4 verification"):
+        _check_model_schema(db, 4)
+        _check_integrity(db)
+        db.execute("PRAGMA user_version=4")
+        if _read_marker(db) != marker:
+            raise DatabaseError("Database initialization marker changed during migration")
 
 
 def initialize(path=DATABASE_PATH):
@@ -200,7 +226,7 @@ def initialize(path=DATABASE_PATH):
         try:
             with _startup_step("existing database inspection"):
                 version = db.execute("PRAGMA user_version").fetchone()[0]
-                if version not in (0, 1, 2, 3):
+                if version not in (0, 1, 2, 3, SCHEMA_VERSION):
                     raise DatabaseError("Unsupported database schema version")
                 _check_integrity(db)
                 if db.execute("PRAGMA journal_mode").fetchone()[0] != "delete":
@@ -227,11 +253,14 @@ def initialize(path=DATABASE_PATH):
                     version = db.execute("PRAGMA user_version").fetchone()[0]
                 if version == 2:
                     _migrate_two_to_three(db)
-                elif version == 3:
-                    _check_schema_three(db)
-                    _read_marker(db)
+                    db.commit()
+                    db.execute("BEGIN IMMEDIATE")
+                    version = db.execute("PRAGMA user_version").fetchone()[0]
+                if version == 3:
+                    _migrate_three_to_four(db)
                 else:
-                    raise DatabaseError("Unexpected schema version after schema 2 migration")
+                    _check_model_schema(db, SCHEMA_VERSION)
+                    _read_marker(db)
             with _startup_step("transaction commit"):
                 db.commit()
         except Exception:

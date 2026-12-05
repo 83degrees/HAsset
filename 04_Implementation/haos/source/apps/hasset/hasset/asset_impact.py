@@ -1,0 +1,117 @@
+"""Physical asset pass of the identifier impact planner."""
+
+from datetime import UTC, datetime
+import hashlib
+import json
+import re
+from uuid import uuid4
+
+from .catalogue import ValidationError
+from .database import _check_integrity
+
+
+def snapshot_digest(command, result):
+    payload = json.dumps(
+        {"command": command, "result": result},
+        sort_keys=True, separators=(",", ":"), ensure_ascii=True,
+    )
+    return hashlib.sha256(payload.encode()).hexdigest()
+
+
+def plan_assets(db, models=(), *, suffix=None, action=None):
+    """Evaluate against the final model, allocation and format values."""
+    candidates = {row["id"]: row for row in models}
+    formats = {
+        row["device_class_id"]: dict(row)
+        for row in db.execute(
+            "SELECT * FROM device_class_asset_sequence_formats ORDER BY device_class_id"
+        )
+    }
+    changes, dependencies, holders = [], [], {}
+    rows = [
+        dict(row) for row in db.execute(
+            """SELECT a.id, a.model_id, a.sequence, a.generated_identifier, a.status,
+                      a.revision, a.display_name, m.device_class_id, m.revision AS model_revision,
+                      m.generated_identifier AS model_identifier
+               FROM physical_assets a JOIN models m ON m.id=a.model_id ORDER BY a.id"""
+        )
+    ]
+    if action and action["event"] == "created":
+        rows.append(action["row"])
+    for row in rows:
+        explicit = action and action["row"]["id"] == row["id"]
+        target = action["row"] if explicit else row
+        model = candidates.get(target["model_id"])
+        class_id = model.get("device_class_id", target["device_class_id"]) if model else target["device_class_id"]
+        affected = explicit or model is not None or (
+            suffix and suffix["device_class_id"] == class_id
+        )
+        current_format = formats.get(class_id)
+        result_format = suffix if suffix and suffix["device_class_id"] == class_id else current_format
+        identifier = row["generated_identifier"]
+        if affected and target["status"] == "active":
+            if not result_format or result_format.get("remove"):
+                raise ValidationError(
+                    f"Configure a sequence suffix for the device class of model {target['model_identifier']}.",
+                    "model_id",
+                )
+            base = model["new"] if model else target["model_identifier"]
+            digits = str(target["sequence"]).zfill(result_format["minimum_width"])
+            identifier = base + result_format["separator"] + digits
+            if len(identifier) > 255 or not re.fullmatch(r"[a-z0-9]+(?:_[a-z0-9]+)*", identifier):
+                raise ValidationError(f"Model {base} and sequence {target['sequence']} do not produce a valid asset identifier of at most 255 characters.")
+        if affected:
+            changes.append({
+                "id": row["id"], "old": row["generated_identifier"], "new": identifier,
+                "status": target["status"], "name": row["display_name"],
+                "revision": row["revision"],
+            })
+            dependencies.append([row, target, current_format])
+        holders.setdefault(identifier, []).append((row["id"], row["display_name"], target["status"]))
+    for identifier, claimants in holders.items():
+        if len(claimants) > 1:
+            labels = ", ".join(
+                f"{name} ({state}, {asset_id})" if name else f"{asset_id} ({state})"
+                for asset_id, name, state in claimants
+            )
+            raise ValidationError(f"Asset identifier {identifier} is claimed by {labels}. Resolve the collision before saving.")
+    return {"changes": changes, "dependencies": dependencies}
+
+
+def stage_assets(db, plan):
+    for row in plan["changes"]:
+        if row["old"] is not None and row["old"] != row["new"]:
+            db.execute(
+                "UPDATE physical_assets SET generated_identifier=? WHERE id=?",
+                (f"__hasset_rekey__asset_{uuid4().hex}_{row['id']}", row["id"]),
+            )
+
+
+def record_identifier(db, row, revision, now):
+    if row["old"] != row["new"]:
+        db.execute(
+            """INSERT INTO physical_asset_identifier_history
+               (asset_id, change_revision, prior_identifier, replaced_at) VALUES (?,?,?,?)""",
+            (row["id"], revision, row["old"], now),
+        )
+
+
+def finish_asset_impact(db, plan):
+    now = datetime.now(UTC).isoformat()
+    for row in plan["changes"]:
+        if row["old"] != row["new"]:
+            db.execute(
+                """UPDATE physical_assets SET generated_identifier=?, revision=revision+1
+                   WHERE id=?""", (row["new"], row["id"]),
+            )
+            record_identifier(db, row, row["revision"] + 1, now)
+    verify_impact(db)
+
+
+def verify_impact(db):
+    for table in ("models", "physical_assets"):
+        if db.execute(
+            f"SELECT 1 FROM {table} WHERE generated_identifier GLOB '__hasset_rekey__*'"
+        ).fetchone():
+            raise ValidationError("The identifier update did not complete safely.")
+    _check_integrity(db)

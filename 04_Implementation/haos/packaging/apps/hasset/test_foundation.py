@@ -21,22 +21,22 @@ class TestDatabase(unittest.TestCase):
             return connection.execute(sql).fetchall()
 
     def test_bootstrap_and_restart_preserve_marker(self):
-        self.assertEqual(initialize(self.database), 3)
+        self.assertEqual(initialize(self.database), 4)
         original = self.run_sql("SELECT key, value FROM app_metadata")
         self.assertEqual(len(original), 1)
         self.assertEqual(original[0][0], "initialized_at")
-        self.assertEqual(initialize(self.database), 3)
+        self.assertEqual(initialize(self.database), 4)
         self.assertEqual(self.run_sql("SELECT key, value FROM app_metadata"), original)
-        self.assertEqual(self.run_sql("PRAGMA user_version"), [(3,)])
+        self.assertEqual(self.run_sql("PRAGMA user_version"), [(4,)])
         self.assertEqual(self.run_sql("PRAGMA journal_mode"), [("delete",)])
 
     def test_concurrent_startup_initializes_once(self):
         with ThreadPoolExecutor(max_workers=4) as pool:
-            self.assertEqual(list(pool.map(initialize, [self.database] * 4)), [3] * 4)
+            self.assertEqual(list(pool.map(initialize, [self.database] * 4)), [4] * 4)
         self.assertEqual(self.run_sql("SELECT count(*) FROM app_metadata"), [(1,)])
 
     def test_unknown_layout_is_preserved(self):
-        for version in (0, 1, 2, 3):
+        for version in (0, 1, 2, 3, 4, 5):
             with self.subTest(version=version):
                 self.run_sql("CREATE TABLE IF NOT EXISTS unrelated (value TEXT)")
                 self.run_sql(f"PRAGMA user_version = {version}")
@@ -79,7 +79,7 @@ class TestDatabase(unittest.TestCase):
 
         self.assertEqual(self.run_sql("SELECT name FROM sqlite_schema"), [])
         self.assertEqual(self.run_sql("PRAGMA user_version"), [(0,)])
-        self.assertEqual(initialize(self.database), 3)
+        self.assertEqual(initialize(self.database), 4)
 
 
 class TestIngress(unittest.TestCase):
@@ -105,7 +105,7 @@ class TestIngress(unittest.TestCase):
         paths = {
             "/": "Overview",
             "/models": "Models",
-            "/assets": "Assets",
+            "/assets": "Physical Assets",
             "/entities": "Entities",
             "/groups": "Groups",
             "/reconciliation": "Reconciliation",
@@ -162,7 +162,7 @@ class TestIngress(unittest.TestCase):
         response = self.visit("/diagnostics")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(
-            response.json, {**self.build, "schema_version": 3, "initialized_at": expected}
+            response.json, {**self.build, "schema_version": 4, "initialized_at": expected}
         )
         self.assertEqual(response.headers["Cache-Control"], "no-store")
 

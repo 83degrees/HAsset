@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 from flask import Flask, abort, redirect, render_template, request, session, url_for
 from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 from werkzeug.wrappers import Response
+from .asset_routes import register_asset_routes
 from .catalogue import Catalogue, REGISTER_LABELS, ValidationError
 from .database import DATABASE_PATH, SCHEMA_VERSION, DatabaseError, read_initialized_at
 from .models import ModelCatalogue, PAGE_SIZE
@@ -152,6 +153,15 @@ def create_app(build=None, *, database_path: Path = DATABASE_PATH):
         session["_status"] = message
         return redirect(url_for(endpoint, **params), code=303)
 
+    def bind_preview(preview):
+        return {
+            "preview": {key: preview[key] for key in ("command", "digest")},
+            "user": request.headers.get("X-Remote-User-ID"),
+            "csrf": session.get("_csrf"),
+        }
+
+    register_asset_routes(app, database_path, page_context, completed, bind_preview, load_confirmation)
+
     def confirmation(label, back, *, error=None):
         return render_template(
             "settings.html",
@@ -226,7 +236,8 @@ def create_app(build=None, *, database_path: Path = DATABASE_PATH):
         try:
             if name in ("manufacturers", "device_classes") and request.form.get("id"):
                 current = store.get(name, request.form["id"])
-                if current and current["code"] != request.form.get("code", "").strip():
+                technical = ("code", "model_number_min", "model_number_max") if name == "manufacturers" else ("code",)
+                if current and any(str(current[key]) != request.form.get(key, "").strip() for key in technical):
                     response = reference_preview(name, name)
                     if response:
                         return response
@@ -238,6 +249,8 @@ def create_app(build=None, *, database_path: Path = DATABASE_PATH):
     def reference_preview(kind, owner):
         fields = (
             ("code", "display_label", "display_order", "revision") if kind == "choice" else
+            ("code", "display_name", "description", "value_type", "is_required", "classification",
+             "display_order", "numeric_unit", "numeric_min", "numeric_max", "revision") if kind == "definition" else
             ("code", "display_name", "description", "model_number_min", "model_number_max", "revision")
         )
         preview = models.preview_reference({
@@ -248,12 +261,14 @@ def create_app(build=None, *, database_path: Path = DATABASE_PATH):
             return render_reference_confirmation(preview)
 
     def render_reference_confirmation(preview, error=None):
-        bound = {"preview": preview, "user": request.headers.get("X-Remote-User-ID"), "csrf": session.get("_csrf")}
+        bound = bind_preview(preview)
         command = preview["command"]
-        back = (
-            url_for("choices", owner=command["owner"], edit=command["id"]) if command["kind"] == "choice"
-            else url_for("register", name=command["kind"], edit=command["id"])
-        )
+        if command["kind"] == "choice":
+            back = url_for("choices", owner=command["owner"], edit=command["id"])
+        elif command["kind"] == "definition":
+            back = url_for("attributes", owner=command["owner"], edit=command["id"])
+        else:
+            back = url_for("register", name=command["kind"], edit=command["id"])
         return render_template(
             "mask.html",
             **page_context("Confirm reference change", view="reference_preview", preview=preview,
@@ -280,6 +295,8 @@ def create_app(build=None, *, database_path: Path = DATABASE_PATH):
         message = f"Reference saved. {count} model identifiers changed."
         if command["kind"] == "choice":
             return completed("choices", message, owner=command["owner"])
+        if command["kind"] == "definition":
+            return completed("attributes", message, owner=command["owner"])
         return completed("register", message, name=command["kind"])
 
     @app.post("/settings/<name>/delete")
@@ -450,11 +467,7 @@ def create_app(build=None, *, database_path: Path = DATABASE_PATH):
         return render_model_preview(preview)
 
     def render_model_preview(preview, error=None):
-        bound = {
-            "preview": preview,
-            "user": request.headers.get("X-Remote-User-ID"),
-            "csrf": session.get("_csrf"),
-        }
+        bound = bind_preview(preview)
         token = preview_signer.dumps(bound)
         return render_template(
             "models.html",
@@ -547,7 +560,7 @@ def create_app(build=None, *, database_path: Path = DATABASE_PATH):
         return completed("model_mask", "Model mask saved.", owner=owner)
 
     def render_mask_confirmation(preview, error=None):
-        bound = {"preview": preview, "user": request.headers.get("X-Remote-User-ID"), "csrf": session.get("_csrf")}
+        bound = bind_preview(preview)
         return render_template(
             "mask.html",
             **page_context("Confirm model mask", view="mask_preview", preview=preview,
@@ -578,7 +591,18 @@ def create_app(build=None, *, database_path: Path = DATABASE_PATH):
     @app.post("/settings/device_classes/<owner>/attributes/save")
     def save_attribute(owner):
         try:
-            store.save_definition(owner, request.form, request.form.get("id") or None)
+            record_id = request.form.get("id") or None
+            current = store.get_definition(record_id) if record_id else None
+            technical = ("value_type", "classification", "numeric_min", "numeric_max", "is_required")
+            if current and any(
+                str(current[key] if current[key] is not None else "") !=
+                request.form.get(key, "0" if key == "is_required" else "").strip()
+                for key in technical
+            ):
+                response = reference_preview("definition", owner)
+                if response:
+                    return response
+            store.save_definition(owner, request.form, record_id)
         except ValidationError as error:
             return render_attributes(owner, error, request.form, 400)
         return completed("attributes", "Attribute saved.", owner=owner)
