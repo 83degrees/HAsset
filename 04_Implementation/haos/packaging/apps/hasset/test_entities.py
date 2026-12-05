@@ -308,15 +308,26 @@ class EntityTests(unittest.TestCase):
         pristine = prior.read_bytes()
         real_connect = sqlite3.connect
 
-        def block_version_change(*args, **kwargs):
-            db = real_connect(*args, **kwargs)
-            db.set_authorizer(lambda action, name, value, *_: (
-                sqlite3.SQLITE_DENY if action == sqlite3.SQLITE_PRAGMA
-                and name == "user_version" and value == "6" else sqlite3.SQLITE_OK
-            ))
-            return db
+        failures = (
+            ("schema 6 rebuild and backfill", sqlite3.SQLITE_ALTER_TABLE, "main", "expected_entities"),
+            ("schema 6 rebuild and backfill", sqlite3.SQLITE_INSERT, "expected_entity_identifiers", None),
+            ("schema 6 verification", sqlite3.SQLITE_PRAGMA, "user_version", "6"),
+        )
+        for message, operation, target, value in failures:
+            def block_stage(*args, **kwargs):
+                db = real_connect(*args, **kwargs)
+                db.set_authorizer(lambda action, first, second, *_: (
+                    sqlite3.SQLITE_DENY if (action, first, second) == (operation, target, value)
+                    else sqlite3.SQLITE_OK
+                ))
+                return db
 
-        with patch("hasset.database.sqlite3.connect", side_effect=block_version_change):
+            with self.subTest(operation=operation), patch("hasset.database.sqlite3.connect", side_effect=block_stage):
+                with self.assertRaisesRegex(DatabaseError, message):
+                    initialize(prior)
+                self.assertEqual(prior.read_bytes(), pristine)
+        with patch("hasset.database.verify_group_state",
+                   side_effect=sqlite3.IntegrityError("injected verification failure")):
             with self.assertRaisesRegex(DatabaseError, "schema 6 verification"):
                 initialize(prior)
         self.assertEqual(prior.read_bytes(), pristine)
@@ -352,6 +363,12 @@ class EntityTests(unittest.TestCase):
             db.rollback()
 
             db.execute("BEGIN IMMEDIATE")
+            for owner in (None, entity["id"]):
+                with self.assertRaises(sqlite3.IntegrityError):
+                    db.execute(
+                        "INSERT INTO expected_entity_identifiers (expected_entity_id,asset_entity_id) VALUES (?,?)",
+                        ("sensor.duplicate", owner),
+                    )
             db.execute("DELETE FROM expected_entity_identifiers WHERE asset_entity_id=?", (entity["id"],))
             with self.assertRaises(sqlite3.IntegrityError):
                 db.commit()

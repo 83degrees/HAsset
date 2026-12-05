@@ -138,7 +138,13 @@ class GroupTests(unittest.TestCase):
         rows, _, _ = self.groups.list_groups({})
         found = next(row for row in rows if row["id"] == first)
         self.assertEqual((found["active_members"], found["total_members"]), (1, 2))
+        self.groups.commit(self.preview(second, "retire"))
         self.groups.commit(self.membership(first))
+        self.assertEqual(self.groups.get(second)["status"], "retired")
+        self.assertEqual(self.groups.get(second)["containing"], [])
+        with self.assertRaisesRegex(ValidationError, "Reactivate"):
+            self.preview(second, "delete")
+        self.groups.commit(self.preview(second, "reactivate"))
         self.groups.commit(self.membership(second))
         self.fixture.action(asset, "deleted")
         self.groups.commit(self.preview(first, "delete"))
