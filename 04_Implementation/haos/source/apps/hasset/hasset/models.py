@@ -2,15 +2,14 @@
 
 from datetime import UTC, datetime
 from decimal import Decimal
-import hashlib
-import json
 from pathlib import Path
 import re
 import sqlite3
 from uuid import uuid4
 
+from .asset_impact import finish_asset_impact, plan_assets, snapshot_digest as _snapshot_digest, stage_assets
 from .catalogue import Catalogue, ValidationError, decimal_bound, integer, text, translated
-from .database import DATABASE_PATH, _check_integrity, connect
+from .database import DATABASE_PATH, connect
 
 IDENTIFYING_TEXT = re.compile(r"[a-z0-9]{1,64}")
 FINAL_IDENTIFIER = re.compile(r"[a-z0-9]+(?:_?[a-z0-9]+)*")
@@ -32,16 +31,6 @@ def render_number(value, width=None):
     whole, dot, fraction = magnitude.partition(".")
     whole = whole.zfill(width or 0)
     return ("n" if negative else "") + whole + ("d" + fraction if dot else "")
-
-
-def _snapshot_digest(command, rows):
-    encoded = json.dumps(
-        {"command": command, "result": rows},
-        sort_keys=True,
-        separators=(",", ":"),
-        ensure_ascii=True,
-    ).encode()
-    return hashlib.sha256(encoded).hexdigest()
 
 
 class ModelCatalogue:
@@ -271,11 +260,16 @@ class ModelCatalogue:
                 normalised[key] = ("choice_id", raw)
         return normalised
 
-    def _identifier(self, db, manufacturer_id, device_class_id, model_number, values):
+    def _identifier(self, db, manufacturer_id, device_class_id, model_number, values, *, reference=None):
         manufacturer = db.execute("SELECT * FROM manufacturers WHERE id=?", (manufacturer_id,)).fetchone()
         device_class = db.execute("SELECT * FROM device_classes WHERE id=?", (device_class_id,)).fetchone()
         if not manufacturer or not device_class:
             raise ValidationError("Choose a current manufacturer and device class.")
+        kind, record = reference or (None, None)
+        if kind == "manufacturers":
+            manufacturer = record
+        elif kind == "device_classes":
+            device_class = record
         if not manufacturer["model_number_min"] <= model_number <= manufacturer["model_number_max"]:
             raise ValidationError("The model number is outside the manufacturer's range.", "model_number")
         components = db.execute(
@@ -284,9 +278,13 @@ class ModelCatalogue:
         ).fetchall()
         if len([row for row in components if row["component_kind"] in CORE_COMPONENTS]) != 3:
             raise ValidationError("Configure a complete device-class mask before creating models.", "device_class_id")
-        return self._render_identifier(db, manufacturer, device_class, model_number, values, components)
+        return self._render_identifier(
+            db, manufacturer, device_class, model_number, values, components,
+            candidate_choice=record if kind == "choice" else None,
+        )
 
-    def _render_identifier(self, db, manufacturer, device_class, model_number, values, components):
+    def _render_identifier(self, db, manufacturer, device_class, model_number, values, components,
+                           *, candidate_choice=None):
         rendered = []
         for component in components:
             kind = component["component_kind"]
@@ -309,10 +307,12 @@ class ModelCatalogue:
                 elif value_type == "boolean":
                     value = component["boolean_true_code"] if raw else component["boolean_false_code"]
                 elif value_type == "choice":
-                    choice = db.execute("SELECT code FROM device_class_attribute_choices WHERE id=?", (raw,)).fetchone()
+                    choice = candidate_choice if candidate_choice and candidate_choice["id"] == raw else db.execute(
+                        "SELECT code FROM device_class_attribute_choices WHERE id=?", (raw,),
+                    ).fetchone()
                     if not choice:
                         raise ValidationError("A mask-selected choice no longer exists.")
-                    value = choice[0]
+                    value = choice["code"]
                 else:
                     value = raw
             rendered.append(component["separator_before"] + value)
@@ -361,13 +361,16 @@ class ModelCatalogue:
 
     def preview_mask(self, device_class_id, raw_components, revision=None):
         with connect(self.path) as db:
+            db.execute("BEGIN")
             components = self._validate_mask(db, device_class_id, raw_components)
             mask = db.execute("SELECT * FROM device_class_model_masks WHERE device_class_id=?", (device_class_id,)).fetchone()
             if mask and integer(revision, "revision", 1) != mask["revision"]:
                 raise ValidationError("This mask changed in another session. Reload it before saving.")
             mapping = self._mask_mapping(db, device_class_id, components)
             command = {"device_class_id": device_class_id, "revision": revision, "components": components, "dependencies": self._mask_dependencies(db, device_class_id, components)}
-            return {"command": command, "changes": mapping, "digest": _snapshot_digest(command, mapping)}
+            assets = plan_assets(db, mapping)
+            return {"command": command, "changes": mapping, "asset_changes": assets["changes"],
+                    "digest": _snapshot_digest(command, [mapping, assets])}
 
     def _mask_dependencies(self, db, device_class_id, components):
         attribute_ids = sorted(component["attribute_definition_id"] for component in components if component["attribute_definition_id"])
@@ -393,29 +396,37 @@ class ModelCatalogue:
                 if mask and mask["revision"] != integer(command.get("revision"), "revision", 1):
                     raise ValidationError("The mask preview is stale. Review a refreshed preview.")
                 mapping = self._mask_mapping(db, command["device_class_id"], components)
+                assets = plan_assets(db, mapping)
                 rebuilt = {"device_class_id": command["device_class_id"], "revision": command.get("revision"), "components": components, "dependencies": self._mask_dependencies(db, command["device_class_id"], components)}
-                if _snapshot_digest(rebuilt, mapping) != preview.get("digest"):
+                if _snapshot_digest(rebuilt, [mapping, assets]) != preview.get("digest"):
                     raise ValidationError("The mask preview is stale. Review a refreshed preview.")
+                stage_assets(db, assets)
+                self._stage_model_identifiers(db, mapping)
                 self._replace_mask(db, command["device_class_id"], components, command.get("revision"))
-                return self._rekey(db, mapping)
+                changed = self._rekey(db, mapping)
+                finish_asset_impact(db, assets)
+                return changed
         except sqlite3.IntegrityError as error:
             raise translated(error) from None
 
+    def _stage_model_identifiers(self, db, mapping):
+        transaction_id = uuid4().hex
+        for row in mapping:
+            if row["old"] != row["new"]:
+                db.execute(
+                    "UPDATE models SET generated_identifier=? WHERE id=?",
+                    (f"__hasset_rekey__model_{transaction_id}_{row['id']}", row["id"]),
+                )
+
     def _rekey(self, db, mapping):
         changed = [row for row in mapping if row["old"] != row["new"]]
-        transaction_id = uuid4().hex
-        for row in changed:
-            db.execute("UPDATE models SET generated_identifier=? WHERE id=?", (f"__hasset_rekey__{transaction_id}__{row['id']}", row["id"]))
         now = datetime.now(UTC).isoformat()
         for row in changed:
             db.execute("UPDATE models SET generated_identifier=?,revision=revision+1 WHERE id=?", (row["new"], row["id"]))
             db.execute("INSERT INTO model_identifier_history(id,model_id,prior_identifier,replaced_at) VALUES (?,?,?,?)", (str(uuid4()), row["id"], row["old"], now))
-        if db.execute("SELECT 1 FROM models WHERE generated_identifier GLOB '__hasset_rekey__*'").fetchone():
-            raise ValidationError("The identifier update did not complete safely.")
-        _check_integrity(db)
         return len(changed)
 
-    def _apply_reference(self, db, command):
+    def _reference_plan(self, db, command):
         kind, owner, record_id = (command[key] for key in ("kind", "owner", "id"))
         catalogue = Catalogue(self.path)
         if kind == "choice":
@@ -427,11 +438,20 @@ class ModelCatalogue:
                    AND c.attribute_definition_id=v.attribute_definition_id
                    WHERE v.choice_id=? ORDER BY m.id""", (record_id,),
             ).fetchall()
-            catalogue._save_choice(owner, command["values"], record_id, impact_db=db)
+            proposed_reference = catalogue._save_choice(
+                owner, command["values"], record_id, impact_db=db, preview=True,
+            )
+        elif kind == "definition":
+            rows = db.execute("SELECT * FROM models WHERE device_class_id=? ORDER BY id", (owner,)).fetchall()
+            proposed_reference = catalogue._save_definition(
+                owner, command["values"], record_id, impact_db=db, preview=True,
+            )
         elif kind in ("manufacturers", "device_classes"):
             column = {"manufacturers": "manufacturer_id", "device_classes": "device_class_id"}[kind]
             rows = db.execute(f"SELECT * FROM models WHERE {column}=? ORDER BY id", (record_id,)).fetchall()
-            catalogue._save_register(kind, command["values"], record_id, impact_db=db)
+            proposed_reference = catalogue._save_register(
+                kind, command["values"], record_id, impact_db=db, preview=True,
+            )
         else:
             raise ValidationError("Unsupported reference change.")
         mapping, dependencies = [], []
@@ -440,30 +460,44 @@ class ModelCatalogue:
                 key: next((column, item[column]) for column in ("text_value", "number_value", "boolean_value", "choice_id") if item[column] is not None)
                 for key, item in self._value_map(db, row["id"]).items()
             }
-            proposed = self._identifier(db, row["manufacturer_id"], row["device_class_id"], row["model_number"], values)
+            proposed = self._identifier(
+                db, row["manufacturer_id"], row["device_class_id"], row["model_number"],
+                values, reference=(kind, proposed_reference),
+            )
             mapping.append({"id": row["id"], "name": row["display_name"], "old": row["generated_identifier"], "new": proposed})
             dependencies.append([row["id"], row["revision"], self._dependencies(db, {**dict(row), "attributes": values})])
         self._check_mapping_collisions(db, mapping)
-        return {"changes": mapping, "dependencies": dependencies}
+        return {
+            "reference": proposed_reference, "changes": mapping,
+            "dependencies": dependencies, "assets": plan_assets(db, mapping),
+        }
 
     def preview_reference(self, command):
-        with connect(self.path, write=True) as db:
-            db.execute("SAVEPOINT reference_preview")
-            try:
-                result = self._apply_reference(db, command)
-            finally:
-                db.execute("ROLLBACK TO reference_preview")
-                db.execute("RELEASE reference_preview")
-        return {"command": command, "changes": result["changes"], "digest": _snapshot_digest(command, result)}
+        with connect(self.path) as db:
+            db.execute("BEGIN")
+            result = self._reference_plan(db, command)
+        return {"command": command, "changes": result["changes"],
+                "asset_changes": result["assets"]["changes"], "digest": _snapshot_digest(command, result)}
 
     def commit_reference(self, preview):
         command = preview["command"]
         try:
             with connect(self.path, write=True) as db:
-                result = self._apply_reference(db, command)
+                result = self._reference_plan(db, command)
                 if _snapshot_digest(command, result) != preview["digest"]:
                     raise ValidationError("This impact preview is stale. Review it again.")
-                return self._rekey(db, result["changes"])
+                stage_assets(db, result["assets"])
+                self._stage_model_identifiers(db, result["changes"])
+                catalogue = Catalogue(self.path)
+                if command["kind"] == "choice":
+                    catalogue._save_choice(command["owner"], command["values"], command["id"], impact_db=db)
+                elif command["kind"] == "definition":
+                    catalogue._save_definition(command["owner"], command["values"], command["id"], impact_db=db)
+                else:
+                    catalogue._save_register(command["kind"], command["values"], command["id"], impact_db=db)
+                changed = self._rekey(db, result["changes"])
+                finish_asset_impact(db, result["assets"])
+                return changed
         except sqlite3.IntegrityError as error:
             raise translated(error) from None
 
@@ -523,6 +557,7 @@ class ModelCatalogue:
 
     def preview(self, values, model_id=None):
         with connect(self.path) as db:
+            db.execute("BEGIN")
             candidate = self._candidate(db, values)
             current = db.execute("SELECT * FROM models WHERE id=?", (model_id,)).fetchone() if model_id else None
             if model_id and not current:
@@ -539,7 +574,17 @@ class ModelCatalogue:
             command["attributes"] = {key: list(value) for key, value in candidate["attributes"].items()}
             command["dependencies"] = self._dependencies(db, candidate)
             result = [{"id": model_id, "old": current["generated_identifier"] if current else None, "new": candidate["generated_identifier"]}]
-            return {"command": command, "changes": result, "digest": _snapshot_digest(command, result)}
+            assets = self._asset_plan(db, model_id, current, candidate)
+            return {"command": command, "changes": result, "asset_changes": assets["changes"],
+                    "digest": _snapshot_digest(command, [result, assets])}
+
+    def _asset_plan(self, db, model_id, current, candidate):
+        if not current:
+            return {"changes": [], "dependencies": []}
+        return plan_assets(db, [{
+            "id": model_id, "new": candidate["generated_identifier"],
+            "device_class_id": candidate["device_class_id"],
+        }])
 
     @staticmethod
     def form_from_command(command):
@@ -561,11 +606,14 @@ class ModelCatalogue:
                 rebuilt = {"model_id": model_id, "revision": command.get("revision"), **candidate}
                 rebuilt["attributes"] = {key: list(value) for key, value in candidate["attributes"].items()}
                 rebuilt["dependencies"] = self._dependencies(db, candidate)
-                if _snapshot_digest(rebuilt, result) != preview.get("digest"):
+                assets = self._asset_plan(db, model_id, current, candidate)
+                if _snapshot_digest(rebuilt, [result, assets]) != preview.get("digest"):
                     raise ValidationError("The preview is stale. Review a refreshed preview.")
                 if db.execute("SELECT 1 FROM models WHERE generated_identifier=? AND id<>coalesce(?, '')", (candidate["generated_identifier"], model_id)).fetchone():
                     raise ValidationError("The generated identifier now conflicts with another model.")
                 if current:
+                    stage_assets(db, assets)
+                    self._stage_model_identifiers(db, result)
                     db.execute(
                         "UPDATE models SET manufacturer_id=?,device_class_id=?,model_number=?,display_name=?,description=?,generated_identifier=?,revision=revision+1 WHERE id=?",
                         (candidate["manufacturer_id"], candidate["device_class_id"], candidate["model_number"], candidate["display_name"], candidate["description"], candidate["generated_identifier"], model_id),
@@ -583,6 +631,7 @@ class ModelCatalogue:
                     columns = {"text_value": None, "number_value": None, "boolean_value": None, "choice_id": None}
                     columns[column] = value
                     db.execute("INSERT INTO model_attribute_values(id,model_id,attribute_definition_id,text_value,number_value,boolean_value,choice_id) VALUES (?,?,?,?,?,?,?)", (str(uuid4()), model_id, definition_id, *columns.values()))
+                finish_asset_impact(db, assets)
                 return model_id
         except sqlite3.IntegrityError as error:
             raise translated(error) from None
@@ -667,6 +716,8 @@ class ModelCatalogue:
                 current = db.execute("SELECT revision FROM models WHERE id=?", (model_id,)).fetchone()
                 if not current or current["revision"] != revision:
                     raise ValidationError("This model changed or no longer exists. Reload before deleting.")
+                if db.execute("SELECT 1 FROM physical_asset_sequence_allocations WHERE model_id=?", (model_id,)).fetchone():
+                    raise ValidationError("This model has permanent asset sequence allocations and cannot be deleted.")
                 db.execute("DELETE FROM model_attribute_values WHERE model_id=?", (model_id,))
                 if db.execute("DELETE FROM models WHERE id=? AND revision=?", (model_id, revision)).rowcount != 1:
                     raise ValidationError("This model changed or no longer exists. Reload before deleting.")

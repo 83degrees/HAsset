@@ -1,0 +1,16 @@
+{% macro asset_impact(changes) %}
+<h2>Physical asset impact</h2>
+<p>{{ changes|length }} affected physical asset{{ '' if changes|length == 1 else 's' }}.</p>
+{% if changes %}
+<div class="table-wrap"><table>
+  <thead><tr><th scope="col">Current identifier</th><th scope="col">Proposed identifier</th><th scope="col">Lifecycle</th></tr></thead>
+  <tbody>
+  {% for change in changes %}
+    <tr><td data-label="Current identifier">{{ change.old or 'New asset' }}</td>
+      <td data-label="Proposed identifier">{{ change.new }}</td>
+      <td data-label="Lifecycle">{{ 'Retired · frozen' if change.status == 'retired' else 'Active' }}</td></tr>
+  {% endfor %}
+  </tbody>
+</table></div>
+{% endif %}
+{% endmacro %}
