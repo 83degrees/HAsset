@@ -22,6 +22,10 @@ async function exercise(browser, mode, scheme, host) {
     const page = await context.newPage();
     page.setDefaultTimeout(8000);
     await page.goto(origin);
+    await page.locator('iframe[title="HAsset"]').evaluate(element => {
+      element.style.width = "100%";
+      element.style.height = "80vh";
+    });
     const frame = page.frameLocator('iframe[title="HAsset"]');
     const post = (suffix, action) => Promise.all([
       page.waitForResponse(res => res.request().method() === "POST" && res.url().endsWith(suffix)),
@@ -170,7 +174,7 @@ async function exercise(browser, mode, scheme, host) {
       assert.equal(assetPreview.status(), 200);
       assert.equal((await assetPreview.request().allHeaders()).origin, origin);
       await earlyPolicy("Confirm asset change");
-      await frame.getByRole("cell", { name: identifier, exact: true }).waitFor();
+      assert.equal(await frame.locator('td[data-label="Proposed identifier"]').innerText(), identifier);
       assert.equal((await post("/assets/confirm", confirmAsset)).status(), 303);
       await frame.getByRole("heading", { name: identifier, exact: true }).waitFor();
       await frame.getByRole("link", { name: "Settings", exact: true }).click();
