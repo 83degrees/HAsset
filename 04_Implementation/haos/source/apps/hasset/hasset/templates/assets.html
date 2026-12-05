@@ -1,5 +1,6 @@
 {% extends "shell.html" %}
 {% from "asset_changes.html" import asset_impact %}
+{% from "entity_changes.html" import entity_impact %}
 {% block document_policy %}<meta name="referrer" content="same-origin">{% endblock %}
 
 {% macro model_select(selected, required=false, default_label="Choose a model") %}
@@ -99,6 +100,7 @@
   </li>
 {% endfor %}</ul>
 
+<p><a href="{{ url_for('entity_index',asset_id=asset.id,status='all') }}">View generated entities</a></p>
 {% elif view == "editor" %}
 <p><a href="{{ url_for('asset_detail', asset_id=asset.id) if asset else url_for('asset_index') }}">Cancel</a></p>
 {% if asset %}<p>Asset <strong>{{ asset.generated_identifier }}</strong> · {{ asset.status|capitalize }}</p>{% endif %}
@@ -155,8 +157,11 @@
   {% if preview.assignment.previous %}
   <p>The prior allocation {{ preview.assignment.previous.model_identifier }} / {{ preview.assignment.previous.sequence }} remains permanently reserved.</p>
   {% endif %}
+{% elif command.event == 'retired' %}<p>Retire this asset and freeze its Expected Entity IDs.</p>
+{% elif command.event == 'deleted' %}<p>Delete this asset and its generated rows. Retain allocation and audit history.</p>
 {% else %}<p>Reactivate this asset using its retained sequence {{ command.sequence }}.</p>{% endif %}
 {{ asset_impact(preview.asset_changes) }}
+{{ entity_impact(preview.entity_plan|default(none)) }}
 <form id="form" method="post" action="{{ url_for('asset_confirm') }}">
   <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
   <input type="hidden" name="preview" value="{{ token }}">

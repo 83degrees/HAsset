@@ -1,5 +1,6 @@
 {% extends "shell.html" %}
 {% from "asset_changes.html" import asset_impact %}
+{% from "entity_changes.html" import entity_impact %}
 {% block document_policy %}<meta name="referrer" content="same-origin">{% endblock %}
 {% block content %}
 {% if notice %}<p role="status">{{ notice }}</p>{% endif %}
@@ -70,6 +71,7 @@
 <p>Review the generated identifier before committing this complete model aggregate.</p>
 <div class="table-wrap"><table><thead><tr><th>Current</th><th>Proposed</th></tr></thead><tbody>{% for change in preview.changes %}<tr><td>{{ change.old or 'New model' }}</td><td>{{ change.new }}</td></tr>{% endfor %}</tbody></table></div>
 {{ asset_impact(preview.asset_changes) }}
+{{ entity_impact(preview.entity_plan|default(none)) }}
 <form id="form" method="post" action="{{ url_for('model_confirm') }}"><input type="hidden" name="_csrf" value="{{ csrf_token() }}"><input type="hidden" name="preview" value="{{ token }}"><button>Confirm model</button></form>
 
 {% elif view == 'detail' %}
@@ -79,6 +81,27 @@
 <form class="inline" method="post" action="{{ url_for('model_delete',model_id=model.id) }}"><input type="hidden" name="_csrf" value="{{ csrf_token() }}"><input type="hidden" name="revision" value="{{ model.revision }}"><button class="danger">Delete model</button></form>
 <h2>Identifier history</h2><ul>{% for item in history %}<li>{{ item.prior_identifier }} — {{ item.replaced_at }}</li>{% else %}<li>No prior identifiers.</li>{% endfor %}</ul>
 
+{% if entity_definitions is defined %}
+<section aria-labelledby="expected-definitions">
+<h2 id="expected-definitions">Expected Entity Definitions</h2>
+<p><a href="{{ url_for('entity_definition',model_id=model.id,action='create') }}">Add definition</a> ·
+<a href="{{ url_for('entity_index',model_id=model.id,status='all') }}">View generated entities</a></p>
+{% if entity_definitions %}
+<div class="table-wrap"><table>
+<thead><tr><th scope="col">Name</th><th scope="col">Domain</th><th scope="col">Suffix</th><th scope="col">Status</th><th scope="col">Actions</th></tr></thead>
+<tbody>{% for definition in entity_definitions %}<tr>
+<td data-label="Name">{{ definition.name }}</td><td data-label="Domain">{{ definition.domain_code }}</td>
+<td data-label="Suffix">{{ definition.suffix or '—' }}</td><td data-label="Status">{{ definition.status|capitalize }}</td>
+<td data-label="Actions">{% if definition.status == 'active' %}
+<a href="{{ url_for('entity_definition',model_id=model.id,definition_id=definition.id,action='edit') }}">Edit</a> ·
+<a href="{{ url_for('entity_definition',model_id=model.id,definition_id=definition.id,action='retire') }}">Retire</a>
+{% else %}
+<a href="{{ url_for('entity_definition',model_id=model.id,definition_id=definition.id,action='restore') }}">Restore</a>
+{% endif %}</td></tr>{% endfor %}</tbody>
+</table></div>
+{% else %}<p>This Model has no Expected Entity Definitions.</p>{% endif %}
+</section>
+{% endif %}
 {% elif view == 'delete' %}
 <p>Delete “{{ model.display_name }}”? Models with identifier history or other dependencies cannot be deleted.</p>
 <form id="form" method="post" action="{{ url_for('model_delete',model_id=model.id) }}"><input type="hidden" name="_csrf" value="{{ csrf_token() }}"><input type="hidden" name="revision" value="{{ revision }}"><button class="danger" name="confirm" value="yes">Confirm deletion</button><a href="{{ url_for('model_detail',model_id=model.id) }}">Cancel</a></form>

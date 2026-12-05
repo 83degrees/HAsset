@@ -82,7 +82,8 @@ def register_asset_routes(app, path, page_context, completed, bind_preview, load
         if format_change:
             back = url_for("asset_suffix", owner=command["device_class_id"])
         elif command["asset_id"]:
-            back = url_for("asset_action", asset_id=command["asset_id"], action=command["event"])
+            action = {"retired": "retire", "deleted": "delete"}.get(command["event"], command["event"])
+            back = url_for("asset_action", asset_id=command["asset_id"], action=action)
         else:
             back = url_for("asset_new")
         return screen("Confirm asset sequence suffix" if format_change else "Confirm asset change",
@@ -112,6 +113,11 @@ def register_asset_routes(app, path, page_context, completed, bind_preview, load
             abort(400)
         asset = get_asset(asset_id)
         try:
+            if action in ("retire", "delete"):
+                event = {"retire": "retired", "delete": "deleted"}[action]
+                preview = assets.preview(dict(request.form, event=event), asset_id)
+                if preview["entity_plan"]["changes"]:
+                    return review(preview)
             assets.apply(asset_id, request.form)
         except ValidationError as error:
             return editor(action, asset, request.form, error, 409)
@@ -158,6 +164,8 @@ def register_asset_routes(app, path, page_context, completed, bind_preview, load
                 return completed("asset_suffix", "Asset sequence suffix saved.",
                                  owner=command["device_class_id"])
             asset_id = assets.commit_preview(preview)
+            if command["event"] == "deleted":
+                return completed("asset_index", "Asset deleted. Its allocation and audit remain.")
             return completed("asset_detail", "Asset saved.", asset_id=asset_id)
         except ValidationError as error:
             if format_change:
@@ -174,5 +182,6 @@ def register_asset_routes(app, path, page_context, completed, bind_preview, load
                 asset = assets.get(asset_id) if asset_id else None
                 if asset_id and not asset:
                     return screen("Asset unavailable", view="invalid", error=error, code=409)
-                return editor(command["event"], asset, command, error, 409)
+                action = {"retired": "retire", "deleted": "delete"}.get(command["event"], command["event"])
+                return editor(action, asset, command, error, 409)
             return review(refreshed, error=error)

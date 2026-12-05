@@ -369,7 +369,7 @@ class ModelCatalogue:
             mapping = self._mask_mapping(db, device_class_id, components)
             command = {"device_class_id": device_class_id, "revision": revision, "components": components, "dependencies": self._mask_dependencies(db, device_class_id, components)}
             assets = plan_assets(db, mapping)
-            return {"command": command, "changes": mapping, "asset_changes": assets["changes"],
+            return {"command": command, "changes": mapping, "asset_changes": assets["changes"], "entity_plan": assets.get("entities"),
                     "digest": _snapshot_digest(command, [mapping, assets])}
 
     def _mask_dependencies(self, db, device_class_id, components):
@@ -400,8 +400,8 @@ class ModelCatalogue:
                 rebuilt = {"device_class_id": command["device_class_id"], "revision": command.get("revision"), "components": components, "dependencies": self._mask_dependencies(db, command["device_class_id"], components)}
                 if _snapshot_digest(rebuilt, [mapping, assets]) != preview.get("digest"):
                     raise ValidationError("The mask preview is stale. Review a refreshed preview.")
-                stage_assets(db, assets)
                 self._stage_model_identifiers(db, mapping)
+                stage_assets(db, assets)
                 self._replace_mask(db, command["device_class_id"], components, command.get("revision"))
                 changed = self._rekey(db, mapping)
                 finish_asset_impact(db, assets)
@@ -477,7 +477,7 @@ class ModelCatalogue:
             db.execute("BEGIN")
             result = self._reference_plan(db, command)
         return {"command": command, "changes": result["changes"],
-                "asset_changes": result["assets"]["changes"], "digest": _snapshot_digest(command, result)}
+                "asset_changes": result["assets"]["changes"], "entity_plan": result["assets"]["entities"], "digest": _snapshot_digest(command, result)}
 
     def commit_reference(self, preview):
         command = preview["command"]
@@ -486,8 +486,8 @@ class ModelCatalogue:
                 result = self._reference_plan(db, command)
                 if _snapshot_digest(command, result) != preview["digest"]:
                     raise ValidationError("This impact preview is stale. Review it again.")
-                stage_assets(db, result["assets"])
                 self._stage_model_identifiers(db, result["changes"])
+                stage_assets(db, result["assets"])
                 catalogue = Catalogue(self.path)
                 if command["kind"] == "choice":
                     catalogue._save_choice(command["owner"], command["values"], command["id"], impact_db=db)
@@ -575,7 +575,7 @@ class ModelCatalogue:
             command["dependencies"] = self._dependencies(db, candidate)
             result = [{"id": model_id, "old": current["generated_identifier"] if current else None, "new": candidate["generated_identifier"]}]
             assets = self._asset_plan(db, model_id, current, candidate)
-            return {"command": command, "changes": result, "asset_changes": assets["changes"],
+            return {"command": command, "changes": result, "asset_changes": assets["changes"], "entity_plan": assets.get("entities"),
                     "digest": _snapshot_digest(command, [result, assets])}
 
     def _asset_plan(self, db, model_id, current, candidate):
@@ -612,8 +612,8 @@ class ModelCatalogue:
                 if db.execute("SELECT 1 FROM models WHERE generated_identifier=? AND id<>coalesce(?, '')", (candidate["generated_identifier"], model_id)).fetchone():
                     raise ValidationError("The generated identifier now conflicts with another model.")
                 if current:
-                    stage_assets(db, assets)
                     self._stage_model_identifiers(db, result)
+                    stage_assets(db, assets)
                     db.execute(
                         "UPDATE models SET manufacturer_id=?,device_class_id=?,model_number=?,display_name=?,description=?,generated_identifier=?,revision=revision+1 WHERE id=?",
                         (candidate["manufacturer_id"], candidate["device_class_id"], candidate["model_number"], candidate["display_name"], candidate["description"], candidate["generated_identifier"], model_id),
