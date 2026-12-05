@@ -11,9 +11,10 @@ from pathlib import Path
 
 from .asset_schema import SCHEMA_4
 from .entity_schema import SCHEMA_5
+from .group_schema import rebuild_group_schema, verify_group_state
 
 DATABASE_PATH = Path("/data/hasset/hasset.sqlite3")
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 METADATA_SCHEMA = (
     "CREATE TABLE app_metadata (key TEXT NOT NULL PRIMARY KEY, value TEXT NOT NULL)"
 )
@@ -155,6 +156,8 @@ def _check_model_schema(db, version):
     with closing(sqlite3.connect(":memory:")) as reference:
         for statement in statements:
             reference.execute(statement)
+        if version >= 6:
+            rebuild_group_schema(reference)
         expected = [row[0] for row in reference.execute(query)]
     if [row[0] for row in db.execute(query)] != expected:
         raise DatabaseError(f"Unexpected schema {version} database layout")
@@ -168,6 +171,8 @@ def _check_model_schema(db, version):
         "SELECT 1 FROM expected_entities WHERE expected_entity_id GLOB '__hasset_rekey__*'"
     ).fetchone():
         raise DatabaseError("Unexpected reserved expected entity identifier")
+    if version >= 6:
+        verify_group_state(db)
 
 
 def _migrate_one_to_two(db):
@@ -239,6 +244,22 @@ def _migrate_four_to_five(db):
             raise DatabaseError("Database initialization marker changed during migration")
 
 
+def _migrate_five_to_six(db):
+    if db.execute("PRAGMA user_version").fetchone()[0] != 5:
+        raise DatabaseError("Unexpected schema 5 database version")
+    _check_model_schema(db, 5)
+    _check_integrity(db)
+    marker = _read_marker(db)
+    with _startup_step("schema 6 rebuild and backfill"):
+        rebuild_group_schema(db)
+    with _startup_step("schema 6 verification"):
+        _check_model_schema(db, 6)
+        _check_integrity(db)
+        if _read_marker(db) != marker:
+            raise DatabaseError("Database initialization marker changed during migration")
+        db.execute("PRAGMA user_version=6")
+
+
 def initialize(path=DATABASE_PATH):
     with _startup_step("database open"):
         connection = sqlite3.connect(path, isolation_level=None, timeout=30)
@@ -250,7 +271,7 @@ def initialize(path=DATABASE_PATH):
         try:
             with _startup_step("existing database inspection"):
                 version = db.execute("PRAGMA user_version").fetchone()[0]
-                if version not in (0, 1, 2, 3, 4, SCHEMA_VERSION):
+                if version not in (0, 1, 2, 3, 4, 5, SCHEMA_VERSION):
                     raise DatabaseError("Unsupported database schema version")
                 _check_integrity(db)
                 if db.execute("PRAGMA journal_mode").fetchone()[0] != "delete":
@@ -287,6 +308,11 @@ def initialize(path=DATABASE_PATH):
                     version = db.execute("PRAGMA user_version").fetchone()[0]
                 if version == 4:
                     _migrate_four_to_five(db)
+                    db.commit()
+                    db.execute("BEGIN IMMEDIATE")
+                    version = db.execute("PRAGMA user_version").fetchone()[0]
+                if version == 5:
+                    _migrate_five_to_six(db)
                 else:
                     _check_model_schema(db, SCHEMA_VERSION)
                     _read_marker(db)
@@ -312,6 +338,9 @@ def connect(path=DATABASE_PATH, *, write=False):
             db.execute("BEGIN IMMEDIATE")
         yield db
         if write:
+            if db.execute("PRAGMA user_version").fetchone()[0] >= 6:
+                verify_group_state(db)
+                _check_integrity(db)
             db.commit()
     except Exception:
         if write:

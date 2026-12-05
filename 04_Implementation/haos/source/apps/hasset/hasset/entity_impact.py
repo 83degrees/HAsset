@@ -140,7 +140,9 @@ def plan_entities(db, targets=(), *, cause="identifier_impact", affected_models=
             children = sorted(row["id"] for row in by_asset[asset_id].values())
             blockers = _restrictive_dependencies(db, "physical_assets", [asset_id],
                                                  exclude=("expected_entities",))
-            blockers.extend(_restrictive_dependencies(db, "expected_entities", children))
+            blockers.extend(_restrictive_dependencies(
+                db, "expected_entities", children, exclude=("expected_entity_identifiers",),
+            ))
             if blockers:
                 raise ValidationError("This asset or a generated entity has dependencies. Remove them or retire the asset.")
     relevant_definitions = [
@@ -172,8 +174,11 @@ def stage_entities(db, plan):
     nonce = uuid4().hex
     for row in plan["changes"]:
         if row["id"] and row["new"] is not None and row["old"] != row["new"]:
+            temporary_id = f"__hasset_rekey__identifier_{nonce}_{row['id']}"
             db.execute("UPDATE expected_entities SET expected_entity_id=? WHERE id=?",
-                       (f"__hasset_rekey__entity_{nonce}_{row['id']}", row["id"]))
+                       (temporary_id, row["id"]))
+            db.execute("UPDATE expected_entity_identifiers SET expected_entity_id=? WHERE asset_entity_id=?",
+                       (temporary_id, row["id"]))
 
 
 def finish_entities(db, plan, *, definition_id=None, now=None):
@@ -182,6 +187,7 @@ def finish_entities(db, plan, *, definition_id=None, now=None):
         entity_id = row["id"]
         if row["event"] == "deleted":
             db.execute("DELETE FROM expected_entities WHERE id=?", (entity_id,))
+            db.execute("DELETE FROM expected_entity_identifiers WHERE asset_entity_id=?", (entity_id,))
         elif row["event"] == "created":
             entity_id = str(uuid4())
             owner = definition_id if row["definition_id"] == "new" else row["definition_id"]
@@ -191,6 +197,10 @@ def finish_entities(db, plan, *, definition_id=None, now=None):
                 """INSERT INTO expected_entities (id,asset_id,expected_entity_id,status)
                    VALUES (?,?,?,'active')""", (entity_id, row["asset_id"], row["new"]),
             )
+            db.execute(
+                "INSERT INTO expected_entity_identifiers (expected_entity_id,asset_entity_id) VALUES (?,?)",
+                (row["new"], entity_id),
+            )
         else:
             db.execute(
                 """UPDATE expected_entities SET expected_entity_id=?,status=?,retired_at=?,revision=?
@@ -198,6 +208,11 @@ def finish_entities(db, plan, *, definition_id=None, now=None):
                                    now if row["status"] == "retired" else None,
                                    row["revision"], entity_id),
             )
+            if row["old"] != row["new"]:
+                db.execute(
+                    "UPDATE expected_entity_identifiers SET expected_entity_id=? WHERE asset_entity_id=?",
+                    (row["new"], entity_id),
+                )
         db.execute("INSERT INTO expected_entity_events VALUES (?,?,?,?,?,?,?)",
                    (entity_id, row["revision"], row["event"], row["cause"], now, row["old"], row["new"]))
 

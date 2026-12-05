@@ -21,18 +21,18 @@ class TestDatabase(unittest.TestCase):
             return connection.execute(sql).fetchall()
 
     def test_bootstrap_and_restart_preserve_marker(self):
-        self.assertEqual(initialize(self.database), 5)
+        self.assertEqual(initialize(self.database), 6)
         original = self.run_sql("SELECT key, value FROM app_metadata")
         self.assertEqual(len(original), 1)
         self.assertEqual(original[0][0], "initialized_at")
-        self.assertEqual(initialize(self.database), 5)
+        self.assertEqual(initialize(self.database), 6)
         self.assertEqual(self.run_sql("SELECT key, value FROM app_metadata"), original)
-        self.assertEqual(self.run_sql("PRAGMA user_version"), [(5,)])
+        self.assertEqual(self.run_sql("PRAGMA user_version"), [(6,)])
         self.assertEqual(self.run_sql("PRAGMA journal_mode"), [("delete",)])
 
     def test_concurrent_startup_initializes_once(self):
         with ThreadPoolExecutor(max_workers=4) as pool:
-            self.assertEqual(list(pool.map(initialize, [self.database] * 4)), [5] * 4)
+            self.assertEqual(list(pool.map(initialize, [self.database] * 4)), [6] * 4)
         self.assertEqual(self.run_sql("SELECT count(*) FROM app_metadata"), [(1,)])
 
     def test_unknown_layout_is_preserved(self):
@@ -79,7 +79,7 @@ class TestDatabase(unittest.TestCase):
 
         self.assertEqual(self.run_sql("SELECT name FROM sqlite_schema"), [])
         self.assertEqual(self.run_sql("PRAGMA user_version"), [(0,)])
-        self.assertEqual(initialize(self.database), 5)
+        self.assertEqual(initialize(self.database), 6)
 
 
 class TestIngress(unittest.TestCase):
@@ -162,7 +162,7 @@ class TestIngress(unittest.TestCase):
         response = self.visit("/diagnostics")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(
-            response.json, {**self.build, "schema_version": 5, "initialized_at": expected}
+            response.json, {**self.build, "schema_version": 6, "initialized_at": expected}
         )
         self.assertEqual(response.headers["Cache-Control"], "no-store")
 
