@@ -159,6 +159,40 @@ def exercise_restored_assets(phase):
         assert assets.get(record_id)["display_name"] == "Writable after restart"
 
 
+def exercise_restored_entities(phase):
+    from hasset.assets import AssetCatalogue
+    from hasset.catalogue import Catalogue
+    from hasset.database import connect
+    from hasset.entities import EntityCatalogue
+
+    assert (os.geteuid(), os.getegid()) == (APP_ID, APP_ID)
+    asset_id = sys.argv[2]
+    asset = AssetCatalogue().get(asset_id)
+    assert asset["generated_identifier"] == "restorerecovern9223372036854775808_9223372036854775807"
+    catalogue, entities = Catalogue(), EntityCatalogue()
+    if phase == "create-entities":
+        with connect() as db:
+            for table in (
+                "domains", "expected_entity_definitions", "expected_entity_definition_events",
+                "expected_entity_identities", "expected_entities", "expected_entity_events",
+            ):
+                assert db.execute(f"SELECT count(*) FROM {table}").fetchone()[0] == 0
+        domain_id = catalogue.save_register("domains", {"code": "binary_sensor", "display_name": "Fixture"})
+        entities.commit(entities.preview({
+            "kind": "definition", "model_id": asset["model_id"], "definition_id": None,
+            "action": "create", "domain_id": domain_id, "name": "Fixture",
+        }))
+    else:
+        rows, _, _ = entities.list_entities({"asset_id": asset_id})
+        assert len(rows) == 1
+        row = rows[0]
+        assert row["expected_entity_id"] == "binary_sensor." + asset["generated_identifier"]
+        definition = entities.definitions(asset["model_id"])[0]
+        assert entities.save_definition(dict(definition, definition_id=definition["id"], action="edit",
+                                             name="Writable after restart")) is None
+        assert entities.get(row["id"])["name"] == "Writable after restart"
+
+
 def main():
     action = sys.argv[1]
     if action == "configure":
@@ -183,6 +217,8 @@ def main():
         exercise_restored_models(action)
     elif action in ("create-asset", "verify-asset"):
         exercise_restored_assets(action)
+    elif action in ("create-entities", "verify-entities"):
+        exercise_restored_entities(action)
     elif action == "make-hot":
         make_hot_journal()
     elif action == "verify-hot":

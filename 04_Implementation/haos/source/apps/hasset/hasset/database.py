@@ -10,13 +10,15 @@ import stat
 from pathlib import Path
 
 from .asset_schema import SCHEMA_4
+from .entity_schema import SCHEMA_5
 
 DATABASE_PATH = Path("/data/hasset/hasset.sqlite3")
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 METADATA_SCHEMA = (
     "CREATE TABLE app_metadata (key TEXT NOT NULL PRIMARY KEY, value TEXT NOT NULL)"
 )
-REGISTER_TABLES = ("manufacturers", "device_classes", "controllers", "group_classes")
+_SCHEMA_2_REGISTERS = ("manufacturers", "device_classes", "controllers", "group_classes")
+REGISTER_TABLES = (*_SCHEMA_2_REGISTERS, "domains")
 COMMON = """id TEXT NOT NULL PRIMARY KEY, code TEXT NOT NULL UNIQUE CHECK(length(code)>0 AND code NOT GLOB '*[^a-z0-9]*'), display_name TEXT NOT NULL CHECK(length(trim(display_name))>0 AND display_name=trim(display_name)), description TEXT CHECK(description IS NULL OR (length(trim(description))>0 AND description=trim(description))), revision INTEGER NOT NULL DEFAULT 1 CHECK(typeof(revision)='integer' AND revision>0)"""
 SCHEMA_2 = [
     f"CREATE TABLE manufacturers ({COMMON}, model_number_min INTEGER NOT NULL CHECK(typeof(model_number_min)='integer'), model_number_max INTEGER NOT NULL CHECK(typeof(model_number_max)='integer'), CHECK(model_number_min<=model_number_max))",
@@ -29,7 +31,7 @@ SCHEMA_2 = [
     """CREATE TRIGGER manufacturers_no_overlap_update BEFORE UPDATE OF model_number_min,model_number_max ON manufacturers WHEN EXISTS(SELECT 1 FROM manufacturers WHERE id<>OLD.id AND NEW.model_number_min<=model_number_max AND NEW.model_number_max>=model_number_min) BEGIN SELECT RAISE(ABORT,'manufacturer range overlaps'); END""",
     *[
         f"CREATE TRIGGER {t}_immutable_id BEFORE UPDATE OF id ON {t} BEGIN SELECT RAISE(ABORT,'immutable id'); END"
-        for t in REGISTER_TABLES
+        for t in _SCHEMA_2_REGISTERS
     ],
     "CREATE TRIGGER definitions_immutable_identity BEFORE UPDATE OF id,device_class_id ON device_class_attribute_definitions BEGIN SELECT RAISE(ABORT,'immutable definition identity'); END",
     "CREATE TRIGGER choices_immutable_identity BEFORE UPDATE OF id,attribute_definition_id ON device_class_attribute_choices BEGIN SELECT RAISE(ABORT,'immutable choice identity'); END",
@@ -146,8 +148,10 @@ def _check_schema_two(db):
 def _check_model_schema(db, version):
     query = "SELECT sql FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*' ORDER BY type,name"
     statements = (METADATA_SCHEMA, *SCHEMA_2, *SCHEMA_3)
-    if version == 4:
+    if version >= 4:
         statements += tuple(SCHEMA_4)
+    if version >= 5:
+        statements += tuple(SCHEMA_5)
     with closing(sqlite3.connect(":memory:")) as reference:
         for statement in statements:
             reference.execute(statement)
@@ -156,10 +160,14 @@ def _check_model_schema(db, version):
         raise DatabaseError(f"Unexpected schema {version} database layout")
     if db.execute("SELECT 1 FROM models WHERE generated_identifier GLOB '__hasset_rekey__*'").fetchone():
         raise DatabaseError("Unexpected reserved model identifier")
-    if version == 4 and db.execute(
+    if version >= 4 and db.execute(
         "SELECT 1 FROM physical_assets WHERE generated_identifier GLOB '__hasset_rekey__*'"
     ).fetchone():
         raise DatabaseError("Unexpected reserved physical asset identifier")
+    if version >= 5 and db.execute(
+        "SELECT 1 FROM expected_entities WHERE expected_entity_id GLOB '__hasset_rekey__*'"
+    ).fetchone():
+        raise DatabaseError("Unexpected reserved expected entity identifier")
 
 
 def _migrate_one_to_two(db):
@@ -215,6 +223,22 @@ def _migrate_three_to_four(db):
             raise DatabaseError("Database initialization marker changed during migration")
 
 
+def _migrate_four_to_five(db):
+    if db.execute("PRAGMA user_version").fetchone()[0] != 4:
+        raise DatabaseError("Unexpected schema 4 database version")
+    _check_model_schema(db, 4)
+    marker = _read_marker(db)
+    with _startup_step("schema 5 creation"):
+        for sql in SCHEMA_5:
+            db.execute(sql)
+    with _startup_step("schema 5 verification"):
+        _check_model_schema(db, 5)
+        _check_integrity(db)
+        db.execute("PRAGMA user_version=5")
+        if _read_marker(db) != marker:
+            raise DatabaseError("Database initialization marker changed during migration")
+
+
 def initialize(path=DATABASE_PATH):
     with _startup_step("database open"):
         connection = sqlite3.connect(path, isolation_level=None, timeout=30)
@@ -226,7 +250,7 @@ def initialize(path=DATABASE_PATH):
         try:
             with _startup_step("existing database inspection"):
                 version = db.execute("PRAGMA user_version").fetchone()[0]
-                if version not in (0, 1, 2, 3, SCHEMA_VERSION):
+                if version not in (0, 1, 2, 3, 4, SCHEMA_VERSION):
                     raise DatabaseError("Unsupported database schema version")
                 _check_integrity(db)
                 if db.execute("PRAGMA journal_mode").fetchone()[0] != "delete":
@@ -258,6 +282,11 @@ def initialize(path=DATABASE_PATH):
                     version = db.execute("PRAGMA user_version").fetchone()[0]
                 if version == 3:
                     _migrate_three_to_four(db)
+                    db.commit()
+                    db.execute("BEGIN IMMEDIATE")
+                    version = db.execute("PRAGMA user_version").fetchone()[0]
+                if version == 4:
+                    _migrate_four_to_five(db)
                 else:
                     _check_model_schema(db, SCHEMA_VERSION)
                     _read_marker(db)

@@ -1,5 +1,6 @@
 {% extends "shell.html" %}
 {% from "asset_changes.html" import asset_impact %}
+{% from "entity_changes.html" import entity_impact %}
 {% block document_policy %}<meta name="referrer" content="same-origin">{% endblock %}
 {% block content %}
 {% if notice %}<p role="status">{{ notice }}</p>{% endif %}
@@ -9,6 +10,7 @@
 <p>{{ preview.changes|length }} affected model{{ '' if preview.changes|length==1 else 's' }}.</p>
 <div class="table-wrap"><table><thead><tr><th>Current</th><th>Proposed</th></tr></thead><tbody>{% for change in preview.changes %}<tr><td>{{ change.old }}</td><td>{{ change.new }}</td></tr>{% endfor %}</tbody></table></div>
 {{ asset_impact(preview.asset_changes) }}
+{{ entity_impact(preview.entity_plan|default(none)) }}
 <form id="components" method="post" action="{{ url_for('confirm_model_mask' if view=='mask_preview' else 'confirm_reference') }}"><input type="hidden" name="_csrf" value="{{ csrf_token() }}"><input type="hidden" name="preview" value="{{ token }}"><button>Confirm change</button>{% if back %} <a href="{{ back }}">Cancel</a>{% endif %}</form>
 {% else %}
 <p><a href="{{ url_for('register',name='device_classes',edit=owner.id) }}">Device class</a></p>

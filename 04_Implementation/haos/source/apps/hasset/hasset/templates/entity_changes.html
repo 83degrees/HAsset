@@ -1,0 +1,29 @@
+{% macro entity_impact(plan) %}
+{% if plan %}
+<section aria-labelledby="entity-impact">
+<h2 id="entity-impact">Expected Entity impact</h2>
+<p>{{ plan.counts.created }} create · {{ plan.counts.retired }} retire · {{ plan.counts.reactivated }} reactivate · {{ plan.counts.identifier_changed }} rekey · {{ plan.counts.deleted }} remove</p>
+{% if plan.assets or plan.definitions %}
+<details>
+  <summary>{{ plan.assets|length }} affected assets and {{ plan.definitions|length }} definitions</summary>
+  {% if plan.assets %}<h3>Assets</h3><ul>
+  {% for previous, asset in plan.assets %}<li>{{ asset.generated_identifier }} · {{ asset.status|capitalize }}</li>{% endfor %}
+  </ul>{% endif %}
+  {% if plan.definitions %}<h3>Definitions</h3><ul>
+  {% for item in plan.definitions %}<li>{{ item.final.name }} · {{ item.final.domain_code }}{% if item.final.suffix %} · {{ item.final.suffix }}{% endif %} · {{ item.final.status|capitalize }}</li>{% endfor %}
+  </ul>{% endif %}
+</details>
+{% endif %}
+{% if plan.changes %}
+<div class="table-wrap"><table>
+  <thead><tr><th scope="col">Asset</th><th scope="col">Definition</th><th scope="col">Current ID and status</th><th scope="col">Proposed ID and status</th></tr></thead>
+  <tbody>{% for row in plan.changes %}<tr>
+    <td data-label="Asset">{{ row.asset }}</td><td data-label="Definition">{{ row.definition }}</td>
+    <td data-label="Current">{% if row.old %}{{ row.old }} · {{ row.old_status|capitalize }}{% else %}—{% endif %}</td>
+    <td data-label="Proposed">{% if row.new %}{{ row.new }} · {{ row.status|capitalize }}{% else %}Remove live record and retain history{% endif %}</td>
+  </tr>{% endfor %}</tbody>
+</table></div>
+{% endif %}
+</section>
+{% endif %}
+{% endmacro %}

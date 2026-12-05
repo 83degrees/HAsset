@@ -8,13 +8,14 @@ from uuid import uuid4
 from .asset_impact import (
     finish_asset_impact, plan_assets, record_identifier, snapshot_digest, stage_assets, verify_impact,
 )
+from .entity_impact import finish_entities
 from .catalogue import ValidationError, integer, text, translated
 from .database import DATABASE_PATH, connect
 
 MAX_SEQUENCE = 2**63 - 1
 PAGE_SIZE = 25
 DETAIL_FIELDS = ("display_name", "serial_number", "location", "notes")
-CONFIRMED_ACTIONS = ("created", "model_reassigned", "sequence_amended", "reactivated")
+CONFIRMED_ACTIONS = ("created", "model_reassigned", "sequence_amended", "reactivated", "retired", "deleted")
 ASSET_COLUMNS = """FROM physical_assets a
     JOIN models m ON m.id=a.model_id
     JOIN manufacturers mf ON mf.id=m.manufacturer_id
@@ -160,9 +161,9 @@ class AssetCatalogue:
         if event not in CONFIRMED_ACTIONS or (asset_id is None) != (event == "created"):
             raise ValidationError("Choose a supported asset action.")
         row = _current(db, asset_id, values.get("revision")) if asset_id else None
-        if row and (row["status"] == "retired") != (event == "reactivated"):
+        if row and event != "deleted" and (row["status"] == "retired") != (event == "reactivated"):
             raise ValidationError("This action is unavailable for the current lifecycle status.")
-        if event == "reactivated":
+        if event in ("reactivated", "retired", "deleted"):
             model_id, sequence = row["model_id"], row["sequence"]
         else:
             model_id = row["model_id"] if event == "sequence_amended" else values.get("model_id")
@@ -174,6 +175,10 @@ class AssetCatalogue:
                 (model_id, sequence),
             ).fetchone():
                 raise ValidationError("This sequence is permanently allocated to this model. Choose an unallocated value.", "sequence")
+        if event == "deleted" and db.execute(
+            "SELECT 1 FROM physical_asset_identifier_history WHERE asset_id=?", (asset_id,)
+        ).fetchone():
+            raise ValidationError("This asset has identifier history and cannot be deleted. Retire it to remove it from the active register.")
         model = db.execute("SELECT * FROM models WHERE id=?", (model_id,)).fetchone()
         if not model:
             raise ValidationError("Select an existing model.", "model_id")
@@ -187,7 +192,8 @@ class AssetCatalogue:
         proposed = {
             "id": asset_id or new_id, "model_id": model_id, "sequence": sequence,
             "device_class_id": model["device_class_id"], "model_revision": model["revision"],
-            "model_identifier": model["generated_identifier"], "status": "active",
+            "model_identifier": model["generated_identifier"],
+            "status": {"retired": "retired", "deleted": "deleted"}.get(event, "active"),
             "generated_identifier": row["generated_identifier"] if row else None,
             "revision": row["revision"] if row else 0,
             "display_name": row["display_name"] if row else command["display_name"],
@@ -203,7 +209,7 @@ class AssetCatalogue:
             command, plan = self._build(db, values, asset_id=asset_id, new_id=new_id)
         previous, intended, _ = plan["dependencies"][0]
         return {
-            "command": command, "asset_changes": plan["changes"],
+            "command": command, "asset_changes": plan["changes"], "entity_plan": plan["entities"],
             "digest": snapshot_digest(command, plan),
             "assignment": {"previous": previous if asset_id else None, "intended": intended},
         }
@@ -230,6 +236,9 @@ class AssetCatalogue:
                 else:
                     current = _current(db, asset_id, command["revision"])
                     prior = (current["model_id"], current["sequence"])
+                if event in ("retired", "deleted"):
+                    self._finish_lifecycle(db, asset_id, event, pair, revision, now, plan["entities"])
+                    return asset_id
                 if event != "reactivated":
                     db.execute(
                         """INSERT INTO physical_asset_sequence_allocations
@@ -253,10 +262,24 @@ class AssetCatalogue:
                     )
                     record_identifier(db, change, revision, now)
                 _event(db, asset_id, revision, event, now, prior, pair)
+                finish_entities(db, plan["entities"], now=now)
                 verify_impact(db)
                 return asset_id
         except sqlite3.IntegrityError as error:
             raise translated(error) from None
+
+    def _finish_lifecycle(self, db, asset_id, event, pair, revision, now, entity_plan):
+        finish_entities(db, entity_plan, now=now)
+        if event == "deleted":
+            _event(db, asset_id, revision, event, now, pair)
+            db.execute("DELETE FROM physical_assets WHERE id=?", (asset_id,))
+        else:
+            db.execute(
+                "UPDATE physical_assets SET status='retired', retired_at=?, revision=? WHERE id=?",
+                (now, revision, asset_id),
+            )
+            _event(db, asset_id, revision, event, now, pair, pair)
+        verify_impact(db)
 
     def apply(self, asset_id, values):
         action = values.get("action")
@@ -265,30 +288,23 @@ class AssetCatalogue:
         try:
             with connect(self.path, write=True) as db:
                 row = _current(db, asset_id, values.get("revision"))
-                pair = (row["model_id"], row["sequence"])
-                revision = row["revision"] + 1
-                now = datetime.now(UTC).isoformat()
                 if action != "delete" and row["status"] != "active":
                     raise ValidationError("Retired assets are read-only until reactivated.")
                 if action == "edit":
                     details = [text(values.get(field), field, True) for field in DETAIL_FIELDS]
                     db.execute(
                         """UPDATE physical_assets SET display_name=?, serial_number=?, location=?,
-                           notes=?, revision=? WHERE id=?""", (*details, revision, asset_id),
+                           notes=?, revision=revision+1 WHERE id=?""", (*details, asset_id),
                     )
-                elif action == "retire":
-                    db.execute(
-                        "UPDATE physical_assets SET status='retired', retired_at=?, revision=? WHERE id=?",
-                        (now, revision, asset_id),
-                    )
-                    _event(db, asset_id, revision, "retired", now, pair, pair)
-                else:
-                    if db.execute(
-                        "SELECT 1 FROM physical_asset_identifier_history WHERE asset_id=?", (asset_id,)
-                    ).fetchone():
-                        raise ValidationError("This asset has identifier history and cannot be deleted. Retire it to remove it from the active register.")
-                    _event(db, asset_id, revision, "deleted", now, pair)
-                    db.execute("DELETE FROM physical_assets WHERE id=?", (asset_id,))
+                    return
+                event = {"retire": "retired", "delete": "deleted"}[action]
+                _, plan = self._build(db, dict(values, event=event), asset_id=asset_id)
+                if plan["entities"]["changes"]:
+                    raise ValidationError("Review the generated Expected Entity changes before confirming.")
+                self._finish_lifecycle(
+                    db, asset_id, event, (row["model_id"], row["sequence"]), row["revision"] + 1,
+                    datetime.now(UTC).isoformat(), plan["entities"],
+                )
         except sqlite3.IntegrityError as error:
             raise translated(error) from None
 
@@ -330,7 +346,7 @@ class AssetCatalogue:
             db.execute("BEGIN")
             command, plan = self._format_plan(db, class_id, values)
         return {
-            "command": command, "asset_changes": plan["changes"],
+            "command": command, "asset_changes": plan["changes"], "entity_plan": plan["entities"],
             "digest": snapshot_digest(command, plan),
         }
 

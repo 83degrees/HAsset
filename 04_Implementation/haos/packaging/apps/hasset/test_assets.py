@@ -307,7 +307,9 @@ class AssetTests(unittest.TestCase):
                 """SELECT name, type FROM sqlite_schema
                    WHERE name NOT LIKE 'sqlite_%'
                    AND (name GLOB '*physical_asset*' OR name GLOB 'asset_format_*'
-                        OR name='device_class_asset_sequence_formats')
+                        OR name='device_class_asset_sequence_formats'
+                        OR name GLOB 'expected_entit*' OR name GLOB 'entity_definitions_*'
+                        OR name GLOB 'domains*')
                    ORDER BY CASE type WHEN 'trigger' THEN 0 WHEN 'index' THEN 1 ELSE 2 END"""
             ).fetchall():
                 db.execute(f"DROP {kind} {name}")
@@ -331,7 +333,7 @@ class AssetTests(unittest.TestCase):
             with self.assertRaisesRegex(DatabaseError, "schema 4 creation"):
                 initialize(restored)
         self.assertEqual(restored.read_bytes(), pristine)
-        self.assertEqual(initialize(restored), 4)
+        self.assertEqual(initialize(restored), 5)
         with closing(sqlite3.connect(restored)) as db:
             self.assertEqual(db.execute("SELECT * FROM models").fetchall(), model)
             self.assertEqual(db.execute("SELECT value FROM app_metadata").fetchone(), (marker,))
@@ -339,7 +341,7 @@ class AssetTests(unittest.TestCase):
         self.assets = AssetCatalogue(restored)
         self.set_format()
         asset = self.create()
-        self.assertEqual(initialize(restored), 4)
+        self.assertEqual(initialize(restored), 5)
         self.assertEqual(self.assets.get(asset)["sequence"], 1)
 
     def test_ingress_forms_preserve_session_origin_and_exact_sequence(self):

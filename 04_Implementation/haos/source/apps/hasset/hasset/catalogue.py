@@ -8,11 +8,13 @@ from uuid import uuid4
 from .database import DATABASE_PATH, REGISTER_TABLES, connect
 
 CODE = re.compile(r"[a-z0-9]+")
+DOMAIN_CODE = re.compile(r"[a-z0-9]+(?:_[a-z0-9]+)*")
 REGISTER_LABELS = {
     "manufacturers": "Manufacturers",
     "device_classes": "Device classes",
     "controllers": "Controllers",
     "group_classes": "Group classes",
+    "domains": "Domains",
 }
 
 
@@ -33,6 +35,12 @@ def code(value):
     value = text(value, "code")
     if not CODE.fullmatch(value):
         raise ValidationError("Use lowercase letters and numbers only.", "code")
+    return value
+
+
+def domain_code(value):
+    if not isinstance(value, str) or len(value) > 64 or not DOMAIN_CODE.fullmatch(value):
+        raise ValidationError("Use up to 64 lowercase letters, digits and single internal underscores.", "code")
     return value
 
 
@@ -149,7 +157,7 @@ class Catalogue:
         if table not in REGISTER_TABLES:
             raise KeyError(table)
         data = [
-            code(values.get("code")),
+            domain_code(values.get("code")) if table == "domains" else code(values.get("code")),
             text(values.get("display_name"), "display_name"),
             text(values.get("description"), "description", True),
         ]
@@ -180,6 +188,14 @@ class Catalogue:
                         (record_id,),
                     ).fetchone():
                         raise ValidationError("This code contributes to model identifiers. Use the identifier-impact preview.", "code")
+                    if (table == "domains" and impact_db is None and current["code"] != data[0]
+                            and db.execute(
+                                "SELECT 1 FROM expected_entity_definitions WHERE domain_id=? LIMIT 1",
+                                (record_id,),
+                            ).fetchone()):
+                        raise ValidationError("This Domain code contributes to entity IDs. Review its identifier impact.", "code")
+                    if table == "domains" and tuple(current[key] for key in ("code", "display_name", "description")) == tuple(data):
+                        return dict(current) if preview else record_id
                     if table == "manufacturers" and db.execute(
                         "SELECT 1 FROM models WHERE manufacturer_id=? AND model_number NOT BETWEEN ? AND ? LIMIT 1",
                         (record_id, data[3], data[4]),

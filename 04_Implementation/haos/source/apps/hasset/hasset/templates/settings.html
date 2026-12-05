@@ -36,7 +36,7 @@
 </td></tr>
 {% else %}<tr><td colspan="7">No records match this view.</td></tr>
 {% endfor %}</tbody></table></div>
-<h2>{{ 'Edit' if record else 'Add' }} record</h2><form id="form" class="editor" method="post" action="{{ url_for('save_register',name=register) }}"><input type="hidden" name="_csrf" value="{{ csrf_token() }}">{% if record %}{{ edit_identity(record.id, values, error, url_for('register', name=register, edit=record.id)) }}{% endif %}<label id="code">Code <span>Lowercase letters and numbers.</span><input name="code" required pattern="[a-z0-9]+" value="{{ values.get('code','') }}"></label>
+<h2>{{ 'Edit' if record else 'Add' }} record</h2><form id="form" class="editor" method="post" action="{{ url_for('save_register',name=register) }}"><input type="hidden" name="_csrf" value="{{ csrf_token() }}">{% if record %}{{ edit_identity(record.id, values, error, url_for('register', name=register, edit=record.id)) }}{% endif %}<label id="code">Code <span>{{ 'Up to 64 lowercase letters, digits and single internal underscores.' if register == 'domains' else 'Lowercase letters and numbers.' }}</span><input name="code" required{% if register == 'domains' %} maxlength="64" pattern="[a-z0-9]+(?:_[a-z0-9]+)*"{% else %} pattern="[a-z0-9]+"{% endif %} value="{{ values.get('code','') }}"></label>
 <label id="display_name">Display name <input name="display_name" required value="{{ values.get('display_name','') }}"></label>
 <label id="description">Description <textarea name="description">{{ values.get('description','') or '' }}</textarea></label>
 {% if register=='manufacturers' %}<label id="model_number_min">Model number minimum <input type="number" name="model_number_min" required value="{{ values.get('model_number_min','') }}"></label>
