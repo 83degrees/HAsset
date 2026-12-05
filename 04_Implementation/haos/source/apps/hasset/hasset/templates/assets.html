@@ -1,0 +1,168 @@
+{% extends "shell.html" %}
+{% from "asset_changes.html" import asset_impact %}
+{% block document_policy %}<meta name="referrer" content="same-origin">{% endblock %}
+
+{% macro model_select(selected, required=false, default_label="Choose a model") %}
+<select id="model_id" name="model_id" aria-labelledby="asset-model-label"{% if required %} required{% endif %}>
+  <option value="">{{ default_label }}</option>
+  {% for model in options.models %}
+  <option value="{{ model.id }}"{% if selected == model.id %} selected{% endif %}>{{ model.generated_identifier }} · {{ model.display_name }}</option>
+  {% endfor %}
+</select>
+{% endmacro %}
+
+{% block content %}
+{% if notice %}<p role="status">{{ notice }}</p>{% endif %}
+{% if error %}
+<div class="errors" role="alert"><h2>There is a problem</h2>
+  {% if view == 'invalid' %}<p>{{ error }}</p>{% else %}
+  <a href="#{{ error.field or 'form' }}">{{ error }}</a>{% endif %}
+</div>
+{% endif %}
+
+{% if view == "index" %}
+<p><a href="{{ url_for('asset_new') }}">Add physical asset</a></p>
+<form id="form" class="tools" method="get" action="{{ url_for('asset_index') }}">
+  <label>Search <input name="q" value="{{ filters.get('q', '') }}"></label>
+  {% for field, label, records in [('manufacturer_id', 'Manufacturer', options.manufacturers), ('device_class_id', 'Device class', options.classes)] %}
+  <label>{{ label }} <select name="{{ field }}"><option value="">All</option>
+    {% for row in records %}<option value="{{ row.id }}"{% if filters.get(field) == row.id %} selected{% endif %}>{{ row.display_name }}</option>{% endfor %}
+  </select></label>
+  {% endfor %}
+  <label for="model_id"><strong id="asset-model-label">Model</strong> {{ model_select(filters.get('model_id'), default_label='All') }}</label>
+  <label for="status">Lifecycle <select id="status" name="status">
+    {% for value, label in [('active','Active'), ('retired','Retired'), ('all','All')] %}
+    <option value="{{ value }}"{% if filters.get('status', 'active') == value %} selected{% endif %}>{{ label }}</option>
+    {% endfor %}
+  </select></label>
+  <label>Sort <select name="sort">
+    {% for value, label in [('identifier','Identifier'), ('model','Model'), ('name','Name'), ('location','Location'), ('status','Lifecycle')] %}
+    <option value="{{ value }}"{% if filters.get('sort') == value %} selected{% endif %}>{{ label }}</option>
+    {% endfor %}
+  </select></label>
+  <label>Direction <select name="direction"><option value="asc">Ascending</option>
+    <option value="desc"{% if filters.get('direction') == 'desc' %} selected{% endif %}>Descending</option>
+  </select></label>
+  <button>Apply filters</button>
+</form>
+<div class="table-wrap"><table>
+  <thead><tr><th scope="col">Asset identifier</th><th scope="col">Model</th><th scope="col">Display name</th><th scope="col">Location</th><th scope="col">Lifecycle</th></tr></thead>
+  <tbody>
+    {% for row in rows %}
+    <tr><td data-label="Asset identifier"><a href="{{ url_for('asset_detail', asset_id=row.id) }}">{{ row.generated_identifier }}</a></td>
+      <td data-label="Model">{{ row.model_identifier }}</td><td data-label="Display name">{{ row.display_name or '—' }}</td>
+      <td data-label="Location">{{ row.location or '—' }}</td><td data-label="Lifecycle">{{ row.status|capitalize }}</td></tr>
+    {% else %}<tr><td colspan="5">No physical assets match these filters.</td></tr>{% endfor %}
+  </tbody>
+</table></div>
+{% if pages > 1 %}
+<p>{% if page > 1 %}<a href="{{ url_for('asset_index', page=page-1, **filters) }}">Previous</a> · {% endif %}
+  Page {{ page }} of {{ pages }}{% if page < pages %} · <a href="{{ url_for('asset_index', page=page+1, **filters) }}">Next</a>{% endif %}</p>
+{% endif %}
+
+{% elif view == "detail" %}
+<p><a href="{{ url_for('asset_index') }}">Physical Assets</a></p>
+<dl>
+  <dt>Model</dt><dd><a href="{{ url_for('model_detail', model_id=asset.model_id) }}">{{ asset.model_identifier }} · {{ asset.model_name }}</a></dd>
+  <dt>Manufacturer</dt><dd>{{ asset.manufacturer }}</dd>
+  <dt>Device class</dt><dd>{{ asset.device_class }}</dd>
+  <dt>Sequence</dt><dd>{{ asset.sequence }}</dd>
+  <dt>Lifecycle</dt><dd>{{ asset.status|capitalize }}{% if asset.retired_at %} · {{ asset.retired_at }}{% endif %}</dd>
+  <dt>Display name</dt><dd>{{ asset.display_name or '—' }}</dd>
+  <dt>Serial number</dt><dd>{{ asset.serial_number or '—' }}</dd>
+  <dt>Location</dt><dd>{{ asset.location or '—' }}</dd>
+  <dt>Notes</dt><dd>{{ asset.notes or '—' }}</dd>
+  <dt>Asset ID</dt><dd>{{ asset.id }}</dd>
+</dl>
+{% if asset.attributes %}
+<h2>Model attributes</h2>
+<dl>{% for value in asset.attributes %}
+  <dt>{{ value.display_name }}</dt>
+  <dd>{% if value.boolean_value is not none %}{{ 'True' if value.boolean_value else 'False' }}{% else %}{{ value.display_label or value.text_value or value.number_value }}{% endif %}{% if value.numeric_unit %} {{ value.numeric_unit }}{% endif %}</dd>
+{% endfor %}</dl>
+{% endif %}
+<h2>Actions</h2>
+<ul>
+  {% for key in (['edit','model_reassigned','sequence_amended','retire'] if asset.status == 'active' else ['reactivated']) %}
+  <li><a href="{{ url_for('asset_action', asset_id=asset.id, action=key) }}">{{ actions[key] }}</a></li>
+  {% endfor %}
+  {% if not asset.history %}<li><a href="{{ url_for('asset_action', asset_id=asset.id, action='delete') }}">Delete asset</a></li>{% endif %}
+</ul>
+<h2>Identifier history</h2>
+<ul>{% for entry in asset.history %}<li>{{ entry.prior_identifier }} · replaced {{ entry.replaced_at }}</li>
+  {% else %}<li>No previous identifiers.</li>{% endfor %}</ul>
+<h2>Lifecycle and allocation history</h2>
+<ul>{% for entry in asset.events %}
+  <li>{{ entry.event_kind|replace('_', ' ')|capitalize }} · {{ entry.occurred_at }}
+    {% if entry.prior_model %} · Previous allocation {{ entry.prior_model }} / {{ entry.prior_sequence }}{% endif %}
+    {% if entry.resulting_model %} · Resulting allocation {{ entry.resulting_model }} / {{ entry.resulting_sequence }}{% endif %}
+  </li>
+{% endfor %}</ul>
+
+{% elif view == "editor" %}
+<p><a href="{{ url_for('asset_detail', asset_id=asset.id) if asset else url_for('asset_index') }}">Cancel</a></p>
+{% if asset %}<p>Asset <strong>{{ asset.generated_identifier }}</strong> · {{ asset.status|capitalize }}</p>{% endif %}
+{% set needs_preview = action in ['created', 'model_reassigned', 'sequence_amended', 'reactivated'] %}
+{% if action == 'retire' %}<p>Retirement preserves the identifier and allocation. A retired asset stays read-only until reactivation.</p>{% endif %}
+{% if action == 'delete' %}<p>Deletion removes the live catalogue details and keeps the identity, allocation and lifecycle history. Assets with identifier history or dependent records cannot be deleted.</p>{% endif %}
+{% if action == 'reactivated' %}<p>Reactivation uses the retained allocation and evaluates the identifier under the current rules.</p>{% endif %}
+{% if action in ['model_reassigned', 'sequence_amended'] %}<p>The current allocation {{ asset.model_identifier }} / {{ asset.sequence }} will remain permanently reserved.</p>{% endif %}
+<form id="form" class="editor" method="post" action="{{ url_for('asset_preview') if needs_preview else url_for('asset_save', asset_id=asset.id) }}">
+  <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+  {% if asset %}<input type="hidden" name="asset_id" value="{{ asset.id }}"><input type="hidden" name="revision" value="{{ values.get('revision', '') }}">{% endif %}
+  <input type="hidden" name="{{ 'event' if needs_preview else 'action' }}" value="{{ action }}">
+  {% if action in ['created','model_reassigned'] %}
+  <label for="model_id"><strong id="asset-model-label">Model</strong> {{ model_select(values.get('model_id'), required=true) }}</label>
+  {% endif %}
+  {% if action in ['created','model_reassigned','sequence_amended'] %}
+  <label for="sequence">Sequence
+    <input id="sequence" name="sequence" inputmode="numeric" pattern="[0-9]+" required
+      value="{{ values.get('sequence') or (suggestion if suggestion is not none else '') }}">
+  </label>
+  <button type="submit" name="intent" value="suggest" formnovalidate>Suggest a sequence</button>
+  {% if show_suggestion %}<p role="status">{% if not values.get('model_id') %}Choose a model to get a suggestion.{% elif suggestion is none %}Automatic suggestion unavailable. Enter an unallocated sequence.{% else %}Suggested sequence {{ suggestion }}.{% endif %}</p>{% endif %}
+  {% endif %}
+  {% if action in ['created','edit'] %}
+    {% for field in fields %}
+    <label for="{{ field }}">{{ field|replace('_', ' ')|capitalize }}
+      {% if field == 'notes' %}<textarea id="{{ field }}" name="{{ field }}">{{ values.get(field) or '' }}</textarea>
+      {% else %}<input id="{{ field }}" name="{{ field }}" value="{{ values.get(field) or '' }}">{% endif %}
+    </label>
+    {% endfor %}
+  {% endif %}
+  <button{% if action == 'delete' %} class="danger"{% endif %}>{{ 'Review change' if needs_preview else {'edit':'Save details','retire':'Confirm retirement','delete':'Confirm deletion'}[action] }}</button>
+</form>
+
+{% elif view == "suffix" %}
+<p><a href="{{ url_for('register', name='device_classes', edit=owner.id) }}">Device class</a> · {{ owner.display_name }}</p>
+<p>Configure the suffix shared by all models in this class. Minimum width adds leading zeroes when needed.</p>
+<form id="form" class="editor" method="post" action="{{ url_for('asset_suffix_preview', owner=owner.id) }}">
+  <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+  <input type="hidden" name="revision" value="{{ values.get('revision') }}">
+  <label for="separator">Separator <select id="separator" name="separator">
+    <option value="">None</option><option value="_"{% if values.get('separator') == '_' %} selected{% endif %}>Underscore</option>
+  </select></label>
+  <label for="minimum_width">Minimum digit width <input type="number" id="minimum_width" name="minimum_width" min="1" max="19" required value="{{ values.get('minimum_width') }}"></label>
+  <button>Review suffix</button>
+  {% if existing %}<button class="danger" name="remove" value="yes" formnovalidate>Review removal</button>{% endif %}
+</form>
+
+{% elif view == "preview" %}
+{% if format_change %}
+  <p>{% if command.remove %}Remove this suffix configuration.{% else %}Use {{ 'one underscore' if command.separator else 'no separator' }} and a minimum width of {{ command.minimum_width }}.{% endif %}</p>
+{% elif command.event in ['created','model_reassigned','sequence_amended'] %}
+  <p>Claim sequence {{ command.sequence }} for model {{ preview.assignment.intended.model_identifier }}.</p>
+  {% if preview.assignment.previous %}
+  <p>The prior allocation {{ preview.assignment.previous.model_identifier }} / {{ preview.assignment.previous.sequence }} remains permanently reserved.</p>
+  {% endif %}
+{% else %}<p>Reactivate this asset using its retained sequence {{ command.sequence }}.</p>{% endif %}
+{{ asset_impact(preview.asset_changes) }}
+<form id="form" method="post" action="{{ url_for('asset_confirm') }}">
+  <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+  <input type="hidden" name="preview" value="{{ token }}">
+  <button>Confirm change</button> <a href="{{ back }}">Cancel</a>
+</form>
+{% else %}
+<p><a href="{{ url_for('asset_index') }}">Physical Assets</a></p>
+{% endif %}
+{% endblock %}

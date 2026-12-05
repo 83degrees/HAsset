@@ -28,6 +28,18 @@ async function exercise(browser, mode, scheme, host) {
       action(),
     ]).then(([response]) => response);
     const form = frame.locator("#form");
+    const earlyPolicy = async heading => {
+      await frame.getByRole("heading", { name: heading, exact: true }).waitFor();
+      await frame.locator('head > link[rel="stylesheet"]').waitFor({ state: "attached" });
+      const order = await frame.locator("head > *").evaluateAll(elements =>
+        elements.map(element => [element.localName, element.getAttribute("name"),
+          element.getAttribute("content"), element.getAttribute("rel")]));
+      const policy = order.findIndex(([tag, name, content]) =>
+        tag === "meta" && name === "referrer" && content === "same-origin");
+      const script = order.findIndex(([tag]) => tag === "script");
+      const style = order.findIndex(([tag, , , rel]) => tag === "link" && rel === "stylesheet");
+      assert(policy >= 0 && policy < script && policy < style, JSON.stringify(order));
+    };
     await form.getByRole("textbox", { name: /^Code/ }).fill("fixture");
     await form.getByRole("textbox", { name: "Display name" }).fill("Original fixture");
     const settingsUrl = new URL("/api/hassio_ingress/fixture/settings/controllers", origin).href;
@@ -52,6 +64,15 @@ async function exercise(browser, mode, scheme, host) {
       assert.match(await response.text(), /The form expired/);
       await page.reload();
       await frame.getByText("No records match this view.").waitFor();
+      if (!baseline && mode === "core-policy") {
+        await frame.getByRole("link", { name: "Assets", exact: true }).click();
+        await frame.getByRole("link", { name: "Add physical asset" }).click();
+        await earlyPolicy("Add physical asset");
+        const asset = await post("/assets/preview", () =>
+          form.getByRole("button", { name: "Suggest a sequence" }).click());
+        assert.equal(asset.status(), 403);
+        assert.match(await asset.text(), /The form expired/);
+      }
       return `Origin ${originClass}; Secure cookie available to URL: ${hasStoredSessionCookie}; no cookie sent; CSRF rejected the write and register stayed empty`;
     }
     assert.equal(hasSessionCookie, true);
@@ -120,7 +141,68 @@ async function exercise(browser, mode, scheme, host) {
       await frame.getByRole("cell", { name: "classtestn2", exact: true }).waitFor();
       assert.equal((await post("/models/confirm", commit)).status(), 303);
       await frame.locator("main li").filter({ hasText: "classtest2" }).waitFor();
-      return `Origin ${originClass}; Settings CRUD and Models validation, preview, confirmation and deletion passed`;
+      await frame.getByRole("link", { name: "Settings", exact: true }).click();
+      await frame.getByRole("link", { name: "Device classes", exact: true }).click();
+      await frame.getByRole("link", { name: "Asset sequence suffix" }).click();
+      await earlyPolicy("Asset sequence suffix");
+      await form.getByLabel("Separator").selectOption("_");
+      await form.getByLabel("Minimum digit width").fill("3");
+      const suffixPost = await post("/asset-suffix", () =>
+        form.getByRole("button", { name: "Review suffix" }).click());
+      assert.equal(suffixPost.status(), 200);
+      assert.equal((await suffixPost.request().allHeaders()).origin, origin);
+      await earlyPolicy("Confirm asset sequence suffix");
+      const confirmAsset = () => form.getByRole("button", { name: "Confirm change" }).click();
+      assert.equal((await post("/assets/confirm", confirmAsset)).status(), 303);
+      await frame.getByRole("link", { name: "Assets", exact: true }).click();
+      await frame.getByRole("link", { name: "Add physical asset" }).click();
+      await earlyPolicy("Add physical asset");
+      await form.getByLabel("Model", { exact: true }).selectOption({ label: "classtestn2 · Rename fixture" });
+      await form.getByRole("textbox", { name: "Sequence", exact: true }).fill("0");
+      const reviewAsset = () => form.getByRole("button", { name: "Review change" }).click();
+      assert.equal((await post("/assets/preview", reviewAsset)).status(), 400);
+      await frame.getByRole("alert").getByText(/Enter a sequence/).waitFor();
+      await earlyPolicy("Add physical asset");
+      const sequence = "9007199254740993";
+      const identifier = "classtestn2_" + sequence;
+      await form.getByRole("textbox", { name: "Sequence", exact: true }).fill(sequence);
+      const assetPreview = await post("/assets/preview", reviewAsset);
+      assert.equal(assetPreview.status(), 200);
+      assert.equal((await assetPreview.request().allHeaders()).origin, origin);
+      await earlyPolicy("Confirm asset change");
+      await frame.getByRole("cell", { name: identifier, exact: true }).waitFor();
+      assert.equal((await post("/assets/confirm", confirmAsset)).status(), 303);
+      await frame.getByRole("heading", { name: identifier, exact: true }).waitFor();
+      await frame.getByRole("link", { name: "Settings", exact: true }).click();
+      await frame.getByRole("link", { name: "Device classes", exact: true }).click();
+      await frame.getByRole("link", { name: "Asset sequence suffix" }).click();
+      await form.getByLabel("Minimum digit width").fill("1");
+      assert.equal((await post("/asset-suffix", () =>
+        form.getByRole("button", { name: "Review suffix" }).click())).status(), 200);
+      await earlyPolicy("Confirm asset sequence suffix");
+      await frame.getByText("1 affected physical asset.", { exact: true }).waitFor();
+      assert.equal((await post("/assets/confirm", confirmAsset)).status(), 303);
+      await frame.getByRole("link", { name: "Assets", exact: true }).click();
+      await frame.getByRole("link", { name: identifier, exact: true }).click();
+      await page.setViewportSize({ width: 390, height: 850 });
+      await frame.getByRole("link", { name: "Edit descriptive details" }).click();
+      await earlyPolicy("Edit descriptive details");
+      await form.getByLabel("Location").fill("Synthetic shelf");
+      assert.equal((await post("/save", () => form.getByRole("button", { name: "Save details" }).click())).status(), 303);
+      await frame.getByText("Synthetic shelf", { exact: true }).waitFor();
+      await frame.getByRole("link", { name: "Retire asset", exact: true }).click();
+      await earlyPolicy("Retire asset");
+      assert.equal((await post("/save", () => form.getByRole("button", { name: "Confirm retirement" }).click())).status(), 303);
+      await frame.getByRole("link", { name: "Reactivate asset" }).click();
+      await earlyPolicy("Reactivate asset");
+      assert.equal((await post("/assets/preview", reviewAsset)).status(), 200);
+      await earlyPolicy("Confirm asset change");
+      assert.equal((await post("/assets/confirm", confirmAsset)).status(), 303);
+      await frame.getByRole("link", { name: "Delete asset" }).click();
+      await earlyPolicy("Delete asset");
+      assert.equal((await post("/save", () => form.getByRole("button", { name: "Confirm deletion" }).click())).status(), 303);
+      await frame.getByText("No physical assets match these filters.").waitFor();
+      return `Origin ${originClass}; Settings, Models and Physical Assets writes and confirmations passed`;
     }
     return `Origin ${originClass}; Secure cookie sent; CRUD and cleanup passed`;
   } finally {

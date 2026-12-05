@@ -8,6 +8,7 @@ import time
 import unittest
 from unittest.mock import patch
 
+from hasset.assets import AssetCatalogue
 from hasset.catalogue import Catalogue, ValidationError
 from hasset.database import DatabaseError, METADATA_SCHEMA, SCHEMA_2, initialize
 from hasset.models import ModelCatalogue, canonical_decimal, render_number
@@ -19,7 +20,7 @@ class ModelTests(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.path = Path(temporary.name) / "hasset.sqlite3"
-        self.assertEqual(initialize(self.path), 3)
+        self.assertEqual(initialize(self.path), 4)
         self.catalogue = Catalogue(self.path)
         self.models = ModelCatalogue(self.path)
         self.manufacturer = self.catalogue.save_register(
@@ -74,6 +75,19 @@ class ModelTests(unittest.TestCase):
             "attributes": attributes or {},
         }
 
+    def assets_for_rekey(self, model_ids):
+        assets = AssetCatalogue(self.path)
+        assets.commit_format(assets.preview_format(self.device_class, {
+            "separator": "_", "minimum_width": 1, "revision": 0,
+        }))
+        ids = [
+            assets.commit_preview(assets.preview({
+                "event": "created", "model_id": model_id, "sequence": "1",
+            }))
+            for model_id in model_ids
+        ]
+        return assets, ids
+
     def test_decimal_and_signed_rendering_are_exact(self):
         self.assertEqual(canonical_decimal("+00012.5000"), "12.5")
         self.assertEqual(canonical_decimal("-0.000"), "0")
@@ -118,6 +132,7 @@ class ModelTests(unittest.TestCase):
         )
         one = self.models.commit_preview(self.models.preview(self.command(1, {first: "2"})))
         two = self.models.commit_preview(self.models.preview(self.command(2, {first: "1"})))
+        assets, asset_ids = self.assets_for_rekey([one, two])
         header, _ = self.models.mask(self.device_class)
         proposed = [
             {"component_kind": "device_class_code"},
@@ -129,6 +144,8 @@ class ModelTests(unittest.TestCase):
         self.models.commit_mask_preview(preview)
         self.assertEqual(self.models.get(one)[0]["generated_identifier"], "lightacme21")
         self.assertEqual(self.models.get(two)[0]["generated_identifier"], "lightacme12")
+        self.assertEqual([assets.get(asset)["generated_identifier"] for asset in asset_ids],
+                         ["lightacme21_1", "lightacme12_1"])
         with closing(sqlite3.connect(self.path)) as db:
             self.assertEqual(db.execute("SELECT count(*) FROM models WHERE generated_identifier GLOB '__hasset_rekey__*'").fetchone(), (0,))
             self.assertEqual(db.execute("SELECT count(*) FROM model_identifier_history").fetchone(), (2,))
@@ -136,6 +153,7 @@ class ModelTests(unittest.TestCase):
     def test_reference_preview_does_not_write_and_rekeys_on_confirmation(self):
         self.mask()
         model = self.models.commit_preview(self.models.preview(self.command()))
+        assets, records = self.assets_for_rekey([model])
         command = {
             "kind": "manufacturers", "owner": "manufacturers", "id": self.manufacturer,
             "values": {"code": "other", "display_name": "Acme", "revision": "1",
@@ -144,9 +162,12 @@ class ModelTests(unittest.TestCase):
         preview = self.models.preview_reference(command)
         self.assertEqual(self.catalogue.get("manufacturers", self.manufacturer)["code"], "acme")
         self.assertEqual(preview["changes"][0]["new"], "lightother0012")
+        self.assertEqual(assets.get(records[0])["generated_identifier"], "lightacme0012_1")
+        self.assertEqual(preview["asset_changes"][0]["new"], "lightother0012_1")
         self.assertEqual(self.models.commit_reference(preview), 1)
         self.assertEqual(self.models.get(model)[0]["generated_identifier"], "lightother0012")
         self.assertEqual(self.models.get(model)[2][0]["prior_identifier"], "lightacme0012")
+        self.assertEqual(assets.get(records[0])["generated_identifier"], "lightother0012_1")
 
     def test_mask_preview_can_apply_three_way_identifier_cycle(self):
         original = self.definition("original", "text", 0, is_required="1")
@@ -163,6 +184,7 @@ class ModelTests(unittest.TestCase):
             for model_number, old_suffix, new_prefix in ((1, "2", "3"), (2, "3", "1"), (3, "1", "2"))
         ]
         before = [self.models.get(model_id)[0]["generated_identifier"] for model_id in ids]
+        assets, asset_ids = self.assets_for_rekey(ids)
         preview = self.models.preview_mask(self.device_class, [
             *prefix, {"component_kind": "attribute", "attribute_definition_id": replacement}, number,
         ], 1)
@@ -171,6 +193,12 @@ class ModelTests(unittest.TestCase):
         self.assertEqual([record[0]["generated_identifier"] for record in records], [before[2], *before[:2]])
         self.assertEqual([record[2][0]["prior_identifier"] for record in records], before)
         self.assertEqual([record[0]["revision"] for record in records], [2, 2, 2])
+        asset_records = [assets.get(asset_id) for asset_id in asset_ids]
+        self.assertEqual([row["generated_identifier"] for row in asset_records],
+                         [identifier + "_1" for identifier in (before[2], *before[:2])])
+        self.assertEqual([row["history"][0]["prior_identifier"] for row in asset_records],
+                         [identifier + "_1" for identifier in before])
+        self.assertEqual([row["revision"] for row in asset_records], [2, 2, 2])
 
     def test_mask_preview_names_collisions_with_unchanged_models(self):
         original = self.definition("original", "text", 0, is_required="1")
@@ -395,8 +423,8 @@ class ModelTests(unittest.TestCase):
                    VALUES ('reference','test','Synthetic range',?,?)""", (-(2**63), 2**63 - 1),
             )
             db.execute("PRAGMA user_version=2")
-        self.assertEqual(initialize(source), 3)
-        self.assertEqual(initialize(source), 3)
+        self.assertEqual(initialize(source), 4)
+        self.assertEqual(initialize(source), 4)
         with closing(sqlite3.connect(source)) as db:
             self.assertEqual(db.execute("SELECT value FROM app_metadata").fetchone(), (marker,))
             self.assertEqual(db.execute("SELECT model_number_min,model_number_max FROM manufacturers").fetchone(), (-(2**63), 2**63 - 1))
@@ -426,11 +454,12 @@ class ModelTests(unittest.TestCase):
             self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (2,))
             self.assertEqual(db.execute("SELECT value FROM app_metadata").fetchone(), (marker,))
             self.assertNotIn("numeric_min", {row[1] for row in db.execute("PRAGMA table_info(device_class_attribute_definitions)")})
-        self.assertEqual(initialize(source), 3)
+        self.assertEqual(initialize(source), 4)
 
     def test_rekey_failure_rolls_back_the_mask_and_identifier(self):
         self.mask()
         model = self.models.commit_preview(self.models.preview(self.command()))
+        assets, records = self.assets_for_rekey([model])
         header, _ = self.models.mask(self.device_class)
         changed = [
             {"component_kind": "manufacturer_code"},
@@ -450,6 +479,9 @@ class ModelTests(unittest.TestCase):
         self.assertEqual(current["revision"], 1)
         self.assertEqual(self.models.mask(self.device_class)[0]["revision"], header["revision"])
         self.assertFalse(history)
+        asset = assets.get(records[0])
+        self.assertEqual((asset["generated_identifier"], asset["revision"], asset["history"]),
+                         ("lightacme0012_1", 1, []))
 
     def test_concurrent_model_creation_enforces_manufacturer_local_number_uniqueness(self):
         self.mask()

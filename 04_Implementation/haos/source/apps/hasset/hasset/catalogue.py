@@ -145,7 +145,7 @@ class Catalogue:
     def save_register(self, table, values, record_id=None):
         return self._save_register(table, values, record_id)
 
-    def _save_register(self, table, values, record_id, *, impact_db=None):
+    def _save_register(self, table, values, record_id, *, impact_db=None, preview=False):
         if table not in REGISTER_TABLES:
             raise KeyError(table)
         data = [
@@ -185,6 +185,19 @@ class Catalogue:
                         (record_id, data[3], data[4]),
                     ).fetchone():
                         raise ValidationError("The proposed range excludes an existing model number.", "model_number_min")
+                    if preview:
+                        columns = ["code", "display_name", "description"]
+                        if table == "manufacturers":
+                            if db.execute(
+                                """SELECT 1 FROM manufacturers WHERE id<>? AND
+                                   model_number_min<=? AND model_number_max>=?""",
+                                (record_id, data[4], data[3]),
+                            ).fetchone():
+                                raise ValidationError("This model-number range overlaps another manufacturer.", "model_number_min")
+                            columns += ["model_number_min", "model_number_max"]
+                        if db.execute(f"SELECT 1 FROM {table} WHERE id<>? AND code=?", (record_id, data[0])).fetchone():
+                            raise ValidationError("That code is already in use. Choose a different code.", "code")
+                        return dict(current, **dict(zip(columns, data)))
                     assignments = "code=?,display_name=?,description=?" + (
                         ",model_number_min=?,model_number_max=?"
                         if table == "manufacturers"
@@ -242,6 +255,9 @@ class Catalogue:
             ).fetchone()
 
     def save_definition(self, owner, values, record_id=None):
+        return self._save_definition(owner, values, record_id)
+
+    def _save_definition(self, owner, values, record_id, *, impact_db=None, preview=False):
         vt, classification = values.get("value_type"), values.get("classification")
         if vt not in {"text", "number", "boolean", "choice"}:
             raise ValidationError("Select a valid value type.", "value_type")
@@ -274,7 +290,7 @@ class Catalogue:
             numeric_max,
         ]
         try:
-            with connect(self.path, write=True) as db:
+            with (nullcontext(impact_db) if impact_db is not None else connect(self.path, write=True)) as db:
                 if not db.execute(
                     "SELECT 1 FROM device_classes WHERE id=?", (owner,)
                 ).fetchone():
@@ -306,6 +322,19 @@ class Catalogue:
                             number = Decimal(row[0])
                             if (numeric_min is not None and number < Decimal(numeric_min)) or (numeric_max is not None and number > Decimal(numeric_max)):
                                 raise ValidationError("The proposed bounds exclude an existing model value.", "numeric_min")
+                    if preview:
+                        for field, value in (("code", data[0]), ("display_order", data[6])):
+                            if db.execute(
+                                f"""SELECT 1 FROM device_class_attribute_definitions
+                                    WHERE device_class_id=? AND id<>? AND {field}=?""",
+                                (owner, record_id, value),
+                            ).fetchone():
+                                raise ValidationError(f"That {field.replace('_', ' ')} is already in use.", field)
+                        fields = (
+                            "code", "display_name", "description", "value_type", "is_required",
+                            "classification", "display_order", "numeric_unit", "numeric_min", "numeric_max",
+                        )
+                        return dict(current, **dict(zip(fields, data)))
                     result = db.execute(
                         "UPDATE device_class_attribute_definitions SET code=?,display_name=?,description=?,value_type=?,is_required=?,classification=?,display_order=?,numeric_unit=?,numeric_min=?,numeric_max=?,revision=revision+1 WHERE id=? AND device_class_id=? AND revision=?",
                         [*data, record_id, owner, rev],
@@ -354,7 +383,7 @@ class Catalogue:
     def save_choice(self, owner, values, record_id=None):
         return self._save_choice(owner, values, record_id)
 
-    def _save_choice(self, owner, values, record_id, *, impact_db=None):
+    def _save_choice(self, owner, values, record_id, *, impact_db=None, preview=False):
         data = [
             code(values.get("code")),
             text(values.get("display_label"), "display_label"),
@@ -364,6 +393,22 @@ class Catalogue:
             with (nullcontext(impact_db) if impact_db is not None else connect(self.path, write=True)) as db:
                 if record_id:
                     rev = integer(values.get("revision"), "revision", 1)
+                    if preview:
+                        current = db.execute(
+                            """SELECT * FROM device_class_attribute_choices
+                               WHERE id=? AND attribute_definition_id=? AND revision=?""",
+                            (record_id, owner, rev),
+                        ).fetchone()
+                        if current is None:
+                            raise ValidationError("This choice changed or no longer exists. Reload before saving.")
+                        for field, value in (("code", data[0]), ("display_order", data[2])):
+                            if db.execute(
+                                f"""SELECT 1 FROM device_class_attribute_choices
+                                    WHERE attribute_definition_id=? AND id<>? AND {field}=?""",
+                                (owner, record_id, value),
+                            ).fetchone():
+                                raise ValidationError(f"That {field.replace('_', ' ')} is already in use.", field)
+                        return dict(current, code=data[0], display_label=data[1], display_order=data[2])
                     if impact_db is None and db.execute(
                         """SELECT 1 FROM device_class_attribute_choices c
                            JOIN model_attribute_values v ON v.choice_id=c.id
