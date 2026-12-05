@@ -82,7 +82,7 @@ async function exercise(browser, mode, scheme, host) {
         assert.equal(asset.status(), 403);
         assert.match(await asset.text(), /The form expired/);
         await page.reload();
-        await frame.getByRole("link", { name: "Settings", exact: true }).click();
+        await frame.getByRole("navigation", { name: "Sections" }).getByRole("link", { name: "Settings", exact: true }).click();
         await frame.getByRole("link", { name: "Domains", exact: true }).click();
         await earlyPolicy("Domains");
         await form.getByRole("textbox", { name: /^Code/ }).fill("binary_sensor");
@@ -159,7 +159,7 @@ async function exercise(browser, mode, scheme, host) {
       await frame.getByRole("cell", { name: "classtestn2", exact: true }).waitFor();
       assert.equal((await post("/models/confirm", commit)).status(), 303);
       await frame.locator("main li").filter({ hasText: "classtest2" }).waitFor();
-      await frame.getByRole("link", { name: "Settings", exact: true }).click();
+      await frame.getByRole("navigation", { name: "Sections" }).getByRole("link", { name: "Settings", exact: true }).click();
       await frame.getByRole("link", { name: "Device classes", exact: true }).click();
       await frame.getByRole("link", { name: "Asset sequence suffix" }).click();
       await earlyPolicy("Asset sequence suffix");
@@ -191,7 +191,7 @@ async function exercise(browser, mode, scheme, host) {
       assert.equal(await frame.locator('td[data-label="Proposed identifier"]').innerText(), identifier);
       assert.equal((await post("/assets/confirm", confirmAsset)).status(), 303);
       await frame.getByRole("heading", { name: identifier, exact: true }).waitFor();
-      await frame.getByRole("link", { name: "Settings", exact: true }).click();
+      await frame.getByRole("navigation", { name: "Sections" }).getByRole("link", { name: "Settings", exact: true }).click();
       await frame.getByRole("link", { name: "Device classes", exact: true }).click();
       await frame.getByRole("link", { name: "Asset sequence suffix" }).click();
       await form.getByLabel("Minimum digit width").fill("1");
@@ -216,7 +216,7 @@ async function exercise(browser, mode, scheme, host) {
       assert.equal((await post("/assets/preview", reviewAsset)).status(), 200);
       await earlyPolicy("Confirm asset change");
       assert.equal((await post("/assets/confirm", confirmAsset)).status(), 303);
-      await frame.getByRole("link", { name: "Settings", exact: true }).click();
+      await frame.getByRole("navigation", { name: "Sections" }).getByRole("link", { name: "Settings", exact: true }).click();
       await frame.getByRole("link", { name: "Domains", exact: true }).click();
       await earlyPolicy("Domains");
       await form.getByRole("textbox", { name: /^Code/ }).fill("binary_sensor");
