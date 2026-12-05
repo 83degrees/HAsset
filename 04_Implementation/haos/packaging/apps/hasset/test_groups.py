@@ -2,6 +2,7 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
+from html.parser import HTMLParser
 import re
 import sqlite3
 import unittest
@@ -14,6 +15,23 @@ from hasset.group_impact import GROUP_ROWS, render_group, stage_groups
 from hasset.groups import GroupCatalogue
 from hasset.web import create_app
 import test_entities
+
+
+class MembershipForm(HTMLParser):
+    def __init__(self, markup):
+        super().__init__()
+        self.fields = {}
+        self.members = {}
+        self.feed(markup)
+
+    def handle_starttag(self, tag, attributes):
+        values = dict(attributes)
+        if tag != "input" or not values.get("name"):
+            return
+        if values["name"] == "members":
+            self.members[values["value"]] = "checked" in values
+        else:
+            self.fields[values["name"]] = values.get("value", "")
 
 
 class GroupTests(unittest.TestCase):
@@ -232,6 +250,68 @@ class GroupTests(unittest.TestCase):
             with self.assertRaises(sqlite3.IntegrityError):
                 db.execute("UPDATE reservation SET identifier='light.staged'")
             db.rollback()
+
+    def test_membership_draft_survives_successive_filters_and_requires_confirmation(self):
+        owner = self.create("owner")
+        saved = f"group:{self.create('saved')}"
+        first = f"group:{self.create('first')}"
+        second = f"group:{self.create('second')}"
+        self.groups.commit(self.membership(owner, saved))
+        revision = self.groups.get(owner)["revision"]
+        app = create_app({}, database_path=self.fixture.path)
+        base = "https://fixture.test"
+        headers = {"X-Remote-User-Id": "fixture-user", "X-Ingress-Path": "/api/hassio_ingress/groupsfixture"}
+        environ = {"REMOTE_ADDR": "172.30.32.2"}
+        path = f"/groups/{owner}/membership"
+
+        with app.test_client() as client:
+            def call(method, url=path, **kwargs):
+                return client.open(url, method=method, base_url=base, headers=headers,
+                                   environ_overrides=environ, **kwargs)
+
+            def post(form, operation, search, changes=None):
+                selected = dict(form.members, **(changes or {}))
+                response = call("POST", data={
+                    "_csrf": form.fields["_csrf"], "revision": form.fields["revision"],
+                    "operation": operation, "q": search,
+                    "members": [key for key, checked in selected.items() if checked],
+                })
+                self.assertEqual(response.status_code, 200)
+                return response.text
+
+            initial = MembershipForm(call("GET").text)
+            self.assertTrue(initial.members[saved])
+            self.assertEqual(call("POST", data={"operation": "filter"}).status_code, 403)
+            filtered = MembershipForm(post(initial, "filter", "second", {saved: False, first: True}))
+            self.assertNotIn(saved, filtered.members)
+            self.assertEqual(filtered.members, {second: False, first: True})
+            empty_markup = post(filtered, "filter", "nothing-matches", {second: True})
+            self.assertIn("No available members match these filters.", empty_markup)
+            self.assertIn("2 selected outside these filters", empty_markup)
+            empty = MembershipForm(empty_markup)
+            self.assertEqual(empty.members, {first: True, second: True})
+            visible = MembershipForm(post(empty, "filter", "saved"))
+            self.assertEqual(visible.members, {saved: False, first: True, second: True})
+            self.assertEqual(visible.fields["revision"], str(revision))
+            self.assertEqual(self.groups.get(owner)["revision"], revision)
+            self.assertEqual(len(self.groups.get(owner)["members"]), 1)
+
+            preview = post(visible, "", "saved")
+            self.assertIn("2 add · 1 remove", preview)
+            self.assertEqual(len(self.groups.get(owner)["members"]), 1)
+            confirmation = MembershipForm(preview)
+            result = call("POST", "/group-impact/confirm", data=confirmation.fields)
+            self.assertEqual(result.status_code, 303)
+            group = self.groups.get(owner)
+            self.assertEqual(group["revision"], revision + 1)
+            self.assertEqual({f"group:{row['member_group_id']}" for row in group["members"]}, {first, second})
+            self.assertEqual([event["event_kind"] for event in group["membership_history"]].count("removed"), 1)
+            stale = call("POST", data={
+                "_csrf": visible.fields["_csrf"], "revision": visible.fields["revision"],
+                "members": [first, second],
+            })
+            self.assertEqual(stale.status_code, 409)
+            self.assertIn("changed in another session", stale.text)
 
     def test_union_filters_order_pagination_and_ingress_forms(self):
         self.fixture.definition(self.domain)

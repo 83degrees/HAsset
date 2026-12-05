@@ -85,20 +85,25 @@ def register_group_routes(app, path, page_context, completed, bind_preview, load
                 for row in group["members"]
             }
         choices = groups.choices(group_id)
-        filters = {key: request.args[key] for key in ("q", "status", "asset_id") if key in request.args}
+        source = request.form if request.endpoint == "group_membership" and request.method == "POST" else request.args
+        filters = {key: source[key] for key in ("q", "status", "asset_id") if key in source}
         q = filters.get("q", "").strip().casefold()
         status = filters.get("status", "all")
         asset_id = filters.get("asset_id", "")
         assets = {row["asset_id"]: row["asset_identifier"] for row in choices if row["asset_id"]}
         visible = [
-            row for row in choices if row["key"] in selected or (
-                (status == "all" or row["status"] == status)
-                and (not asset_id or row["member_type"] == "group" or row["asset_id"] == asset_id)
-                and q in " ".join((row["identifier"], row["name"], row["asset_identifier"] or "")).casefold()
-            )
+            row for row in choices if (status == "all" or row["status"] == status)
+            and (not asset_id or row["member_type"] == "group" or row["asset_id"] == asset_id)
+            and q in " ".join((row["identifier"], row["name"], row["asset_identifier"] or "")).casefold()
         ]
+        selected = set(selected)
+        visible_keys = {row["key"] for row in visible}
+        outside_keys = selected - visible_keys
+        outside = [row for row in choices if row["key"] in outside_keys]
+        unavailable = sorted(selected - {row["key"] for row in choices})
         return screen("Edit direct members", "membership", group=group, choices=visible, selected=selected,
-                      revision=revision or group["revision"], assets=assets, filters=filters,
+                      outside=outside, unavailable=unavailable,
+                      revision=group["revision"] if revision is None else revision, assets=assets, filters=filters,
                       error=error, code=409 if error else 200)
 
     @app.route("/groups/<group_id>/membership", methods=["GET", "POST"])
@@ -106,7 +111,9 @@ def register_group_routes(app, path, page_context, completed, bind_preview, load
         if request.method == "GET":
             return membership_editor(group_id)
         selected = request.form.getlist("members")
-        revision = request.form.get("revision")
+        revision = request.form.get("revision", "")
+        if request.form.get("operation") == "filter":
+            return membership_editor(group_id, selected=selected, revision=revision)
         try:
             preview = groups.preview(dict(kind="membership", group_id=group_id, revision=revision,
                                           members=selected))

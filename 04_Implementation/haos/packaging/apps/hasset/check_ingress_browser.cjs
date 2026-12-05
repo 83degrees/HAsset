@@ -298,6 +298,16 @@ async function exercise(browser, mode, scheme, host) {
       await earlyPolicy("Edit direct members");
       const member = form.getByRole("checkbox", { name: new RegExp(identifier) });
       await member.check();
+      const memberSearch = form.getByRole("textbox", { name: "Search choices" });
+      const filterMembers = () => post("/membership", () =>
+        form.getByRole("button", { name: "Filter choices", exact: true }).click());
+      await memberSearch.fill("no fixture matches");
+      assert.equal((await filterMembers()).status(), 200);
+      await earlyPolicy("Edit direct members");
+      await form.getByText("1 selected outside these filters", { exact: true }).waitFor();
+      await memberSearch.fill(identifier);
+      assert.equal((await filterMembers()).status(), 200);
+      assert.equal(await member.isChecked(), true);
       const reviewMembers = () => form.getByRole("button", { name: "Review memberships" }).click();
       assert.equal((await post("/membership", reviewMembers)).status(), 200);
       await earlyPolicy("Confirm direct memberships");
@@ -311,6 +321,11 @@ async function exercise(browser, mode, scheme, host) {
       }
       await frame.getByRole("link", { name: "Edit direct members", exact: true }).click();
       await member.uncheck();
+      await memberSearch.fill("no fixture matches");
+      assert.equal((await filterMembers()).status(), 200);
+      await memberSearch.fill(identifier);
+      assert.equal((await filterMembers()).status(), 200);
+      assert.equal(await member.isChecked(), false);
       assert.equal((await post("/membership", reviewMembers)).status(), 200);
       assert.equal((await confirmGroup()).status(), 303);
       await frame.getByRole("link", { name: "Edit Group", exact: true }).click();

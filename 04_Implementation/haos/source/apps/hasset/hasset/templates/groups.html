@@ -1,5 +1,9 @@
 {% extends "shell.html" %}
 {% from "group_changes.html" import collision_links, group_impact, containing_groups, membership_status %}
+{% macro member_choice(row, selected) %}
+  <label><input type="checkbox" name="members" value="{{ row.key }}"{% if row.key in selected %} checked{% endif %}>
+  {{ row.identifier }} · {{ row.name }} · {{ 'Group' if row.member_type == 'group' else 'Asset ' ~ row.asset_identifier }} · {{ row.status|capitalize }}</label>
+{% endmacro %}
 {% block document_policy %}<meta name="referrer" content="same-origin">{% endblock %}
 {% block content %}
 {% set refs = [('group_class_id','Group class'),('controller_id','Controller'),('domain_id','Domain')] %}
@@ -105,24 +109,32 @@
 
 {% elif view == 'membership' %}
 <p><a href="{{ url_for('group_detail',group_id=group.id) }}">Back to {{ group.group_identifier }}</a></p>
-<form class="tools" method="get" action="{{ url_for('group_membership',group_id=group.id) }}">
+<form class="editor" id="form" method="post" action="{{ url_for('group_membership',group_id=group.id) }}">
+  <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+  <input type="hidden" name="revision" value="{{ revision }}">
+  <fieldset class="tools">
+  <legend>Filter member choices</legend>
   <label>Search choices <input name="q" value="{{ filters.get('q','') }}"></label>
   <label>Lifecycle <select name="status">{% for value in ('all','active','retired') %}
     <option value="{{ value }}"{% if filters.get('status') == value %} selected{% endif %}>{{ value|capitalize }}</option>{% endfor %}</select></label>
   <label>Asset <select name="asset_id"><option value="">All assets</option>
     {% for id, label in assets|dictsort(by='value') %}<option value="{{ id }}"{% if filters.get('asset_id') == id %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
-  <button>Filter choices</button>
-</form>
-<form class="editor" id="form" method="post" action="{{ url_for('group_membership',group_id=group.id,**filters) }}">
-  <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
-  <input type="hidden" name="revision" value="{{ revision }}">
+  <button name="operation" value="filter">Filter choices</button>
+  </fieldset>
   <fieldset id="members"{% if error and error.field == 'members' %} aria-invalid="true"{% endif %}>
     <legend>Direct members</legend>
-    <p>Current selections remain visible when filtered. Select the complete final set. Retired selections will be inactive.</p>
+    <p>Filtering keeps your selections. Retired selections will be inactive.</p>
     {% for row in choices %}
-      <label><input type="checkbox" name="members" value="{{ row.key }}"{% if row.key in selected %} checked{% endif %}>
-      {{ row.identifier }} · {{ row.name }} · {{ 'Group' if row.member_type == 'group' else 'Asset ' ~ row.asset_identifier }} · {{ row.status|capitalize }}</label>
+      {{ member_choice(row, selected) }}
     {% else %}<p>No available members match these filters.</p>{% endfor %}
+    {% if outside %}<details>
+      <summary>{{ outside|length }} selected outside these filters</summary>
+      {% for row in outside %}{{ member_choice(row, selected) }}{% endfor %}
+    </details>{% endif %}
+    {% if unavailable %}
+      <p>Clear any selections that are no longer available.</p>
+      {% for key in unavailable %}<label><input type="checkbox" name="members" value="{{ key }}" checked>Unavailable selection {{ loop.index }}</label>{% endfor %}
+    {% endif %}
   </fieldset>
   <button>Review memberships</button>
 </form>
