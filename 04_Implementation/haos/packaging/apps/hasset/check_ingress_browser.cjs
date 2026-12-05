@@ -90,6 +90,13 @@ async function exercise(browser, mode, scheme, host) {
         const domain = await post("/domains/save", save);
         assert.equal(domain.status(), 403);
         assert.match(await domain.text(), /The form expired/);
+        await page.reload();
+        await frame.getByRole("link", { name: "Groups", exact: true }).click();
+        await frame.getByRole("link", { name: "Add Group", exact: true }).click();
+        await earlyPolicy("Add Group");
+        const rejected = await post("/groups/new", () => form.evaluate(element => element.submit()));
+        assert.equal(rejected.status(), 403);
+        assert.match(await rejected.text(), /The form expired/);
       }
       return `Origin ${originClass}; Secure cookie available to URL: ${hasStoredSessionCookie}; no cookie sent; CSRF rejected the write and register stayed empty`;
     }
@@ -255,6 +262,68 @@ async function exercise(browser, mode, scheme, host) {
       await frame.getByRole("link", { name: expected, exact: true }).click();
       await frame.getByRole("heading", { name: "Identifier and lifecycle history" }).waitFor();
       assert.equal(await frame.locator('form[method="post"]').count(), 0);
+      const settings = () => frame.getByRole("navigation", { name: "Sections" }).getByRole("link", { name: "Settings", exact: true }).click();
+      const setReference = async (label, key, code, display) => {
+        await settings();
+        await frame.getByRole("link", { name: label, exact: true }).click();
+        await earlyPolicy(label);
+        await form.getByRole("textbox", { name: /^Code/ }).fill(code);
+        await form.getByRole("textbox", { name: "Display name" }).fill(display);
+        const result = await post(`/${key}/save`, save);
+        assert.equal(result.status(), 303);
+        assert.equal((await result.request().allHeaders()).origin, origin);
+      };
+      await setReference("Group classes", "group_classes", "gr", "Browser Group class");
+      await setReference("Controllers", "controllers", "ct", "Browser controller");
+      await frame.getByRole("link", { name: "Groups", exact: true }).click();
+      await frame.getByRole("link", { name: "Add Group", exact: true }).click();
+      await earlyPolicy("Add Group");
+      await form.getByLabel("Group class", { exact: true }).selectOption({ label: "Browser Group class · gr" });
+      await form.getByLabel("Controller", { exact: true }).selectOption({ label: "Browser controller · ct" });
+      await form.getByLabel("Domain", { exact: true }).selectOption({ label: "Browser Domain · binary_sensor" });
+      await form.getByLabel("Display name", { exact: true }).fill("Browser Group");
+      await form.getByLabel("Technical ID", { exact: true }).fill("bad_");
+      const reviewGroup = () => form.getByRole("button", { name: "Review change", exact: true }).click();
+      assert.equal((await post("/groups/new", reviewGroup)).status(), 409);
+      await earlyPolicy("Add Group");
+      await frame.getByRole("alert").getByRole("link").press("Enter");
+      await form.getByLabel("Technical ID", { exact: true }).fill("fixture");
+      const groupPreview = await post("/groups/new", reviewGroup);
+      assert.equal(groupPreview.status(), 200);
+      assert.equal((await groupPreview.request().allHeaders()).origin, origin);
+      await earlyPolicy("Confirm add Group");
+      const confirmGroup = () => post("/group-impact/confirm", confirmAsset);
+      assert.equal((await confirmGroup()).status(), 303);
+      await frame.getByRole("link", { name: "Edit direct members", exact: true }).click();
+      await earlyPolicy("Edit direct members");
+      const member = form.getByRole("checkbox", { name: new RegExp(identifier) });
+      await member.check();
+      const reviewMembers = () => form.getByRole("button", { name: "Review memberships" }).click();
+      assert.equal((await post("/membership", reviewMembers)).status(), 200);
+      await earlyPolicy("Confirm direct memberships");
+      assert.equal((await confirmGroup()).status(), 303);
+      for (const [action, label] of [["retire", "Retire"], ["reactivate", "Reactivate"]]) {
+        await frame.getByRole("link", { name: `${label} Group`, exact: true }).click();
+        await earlyPolicy(`${label} Group`);
+        assert.equal((await post(`/${action}`, reviewGroup)).status(), 200);
+        await earlyPolicy(`Confirm ${label.toLowerCase()} Group`);
+        assert.equal((await confirmGroup()).status(), 303);
+      }
+      await frame.getByRole("link", { name: "Edit direct members", exact: true }).click();
+      await member.uncheck();
+      assert.equal((await post("/membership", reviewMembers)).status(), 200);
+      assert.equal((await confirmGroup()).status(), 303);
+      await frame.getByRole("link", { name: "Edit Group", exact: true }).click();
+      await earlyPolicy("Edit Group");
+      await form.getByLabel("Display name", { exact: true }).fill("Changed Browser Group");
+      assert.equal((await post("/edit", () => form.getByRole("button", { name: "Save or review changes" }).click())).status(), 303);
+      await frame.getByRole("link", { name: "Delete Group", exact: true }).click();
+      await earlyPolicy("Delete Group");
+      assert.equal((await post("/delete", reviewGroup)).status(), 200);
+      await earlyPolicy("Confirm delete Group");
+      assert.equal((await confirmGroup()).status(), 303);
+      await frame.getByRole("link", { name: "Entities", exact: true }).click();
+      await frame.getByRole("link", { name: expected, exact: true }).click();
       await frame.getByRole("link", { name: identifier, exact: true }).click();
       await frame.getByRole("link", { name: "Retire asset", exact: true }).click();
       assert.equal((await post("/save", () => form.getByRole("button", { name: "Confirm retirement" }).click())).status(), 200);
@@ -270,7 +339,7 @@ async function exercise(browser, mode, scheme, host) {
       await earlyPolicy("Confirm asset change");
       assert.equal((await post("/assets/confirm", confirmAsset)).status(), 303);
       await frame.getByText("No physical assets match these filters.").waitFor();
-      return `Origin ${originClass}; Settings, Domains, Models, Definitions, Physical Assets and read-only Entities passed`;
+      return `Origin ${originClass}; Settings, Domains, Models, Definitions, Physical Assets, Groups, membership and read-only Entities passed`;
     }
     return `Origin ${originClass}; Secure cookie sent; CRUD and cleanup passed`;
   } finally {

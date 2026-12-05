@@ -2,12 +2,11 @@
 
 from collections import defaultdict
 from datetime import UTC, datetime
-import re
 from uuid import uuid4
 
 from .catalogue import DOMAIN_CODE, ValidationError
+from .group_impact import OBJECT_ID, finish_groups, plan_group_impact, stage_groups
 
-OBJECT_ID = re.compile(r"[a-z0-9](?:[a-z0-9_]*[a-z0-9])?")
 _DEFINITION_ROWS = """SELECT d.*, r.code AS domain_code, r.revision AS domain_revision
     FROM expected_entity_definitions d JOIN domains r ON r.id=d.domain_id"""
 _LIVE_ROWS = """SELECT e.*, i.definition_id, d.model_id
@@ -49,7 +48,7 @@ def _restrictive_dependencies(db, table, ids, *, exclude=()):
 
 
 def plan_entities(db, targets=(), *, cause="identifier_impact", affected_models=(),
-                  definition=None, domain=None):
+                  definition=None, domain=None, group_change=None):
     """Plan changes with final asset data and stable pair keys for proposed rows."""
     definitions = {
         row["id"]: dict(row) for row in db.execute(_DEFINITION_ROWS + " ORDER BY d.id")
@@ -162,6 +161,10 @@ def plan_entities(db, targets=(), *, cause="identifier_impact", affected_models=
     ]
     return {
         "changes": changes, "counts": counts, "models": model_inputs,
+        "groups": plan_group_impact(
+            db, reference=("domains", domain) if domain else None,
+            change=group_change, entity_changes=changes,
+        ),
         "assets": [[current_assets.get(key), value] for key, value in sorted(intended.items())],
         "definitions": [dict(current=definitions.get(row["id"]), final=row)
                         for row in sorted(relevant_definitions, key=lambda item: item["id"])],
@@ -179,6 +182,7 @@ def stage_entities(db, plan):
                        (temporary_id, row["id"]))
             db.execute("UPDATE expected_entity_identifiers SET expected_entity_id=? WHERE asset_entity_id=?",
                        (temporary_id, row["id"]))
+    stage_groups(db, plan["groups"])
 
 
 def finish_entities(db, plan, *, definition_id=None, now=None):
@@ -215,6 +219,7 @@ def finish_entities(db, plan, *, definition_id=None, now=None):
                 )
         db.execute("INSERT INTO expected_entity_events VALUES (?,?,?,?,?,?,?)",
                    (entity_id, row["revision"], row["event"], row["cause"], now, row["old"], row["new"]))
+    finish_groups(db, plan["groups"], now)
 
 
 def verify_entities(db):

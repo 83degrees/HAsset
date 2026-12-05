@@ -1,0 +1,172 @@
+"""Authenticated register, Group and membership Ingress routes."""
+
+from flask import abort, render_template, request, url_for
+from itsdangerous import BadSignature, URLSafeTimedSerializer
+
+from .catalogue import REGISTER_LABELS, ValidationError
+from .groups import GroupCatalogue
+
+_ACTIONS = {"create": "Add", "edit": "Edit", "retire": "Retire",
+            "reactivate": "Reactivate", "delete": "Delete"}
+
+
+def register_group_routes(app, path, page_context, completed, bind_preview, load_confirmation, render_register):
+    groups = GroupCatalogue(path)
+    signer = URLSafeTimedSerializer(app.secret_key, salt="hasset-groups-v1")
+
+    def screen(title, view, *, code=200, active="groups", **context):
+        return render_template("groups.html", **page_context(title, active=active, view=view, **context)), code
+
+    @app.get("/groups")
+    def group_index():
+        filters = {key: request.args[key] for key in (
+            "status", "q", "sort", "direction", "page", "group_class_id", "controller_id", "domain_id",
+        ) if key in request.args}
+        filters.setdefault("status", "active")
+        try:
+            rows, page, pages = groups.list_groups(filters)
+            error = None
+        except ValidationError as problem:
+            rows, page, pages, error = [], 1, 1, problem
+        filters.pop("page", None)
+        return screen("Groups", "index", rows=rows, page=page, pages=pages, filters=filters,
+                      options=groups.options(), error=error, code=400 if error else 200)
+
+    @app.get("/groups/<group_id>")
+    def group_detail(group_id):
+        group = groups.get(group_id)
+        if group is None:
+            abort(404)
+        return screen(group["group_identifier"], "detail", group=group)
+
+    def editor(group_id, action, *, values=None, error=None):
+        group = groups.get(group_id) if group_id else None
+        if group_id and group is None:
+            if error:
+                return screen("Group no longer available", "invalid", error=error, code=409)
+            abort(404)
+        if not error and group and (
+            (action == "reactivate" and group["status"] != "retired") or
+            (action in ("edit", "retire") and group["status"] != "active")
+        ):
+            abort(409, description="Choose an action available for the Group’s current status.")
+        return screen(f"{_ACTIONS[action]} Group", "editor", group=group, action=action,
+                      options=groups.options(), values=values if values is not None else group or {},
+                      error=error, code=409 if error else 200)
+
+    @app.route("/groups/new", defaults={"group_id": None, "action": "create"}, methods=["GET", "POST"])
+    @app.route("/groups/<group_id>/<action>", methods=["GET", "POST"])
+    def group_editor(group_id, action):
+        if action not in _ACTIONS or (action == "create") != (group_id is None):
+            abort(404)
+        if request.method == "GET":
+            return editor(group_id, action)
+        values = request.form.to_dict()
+        try:
+            preview = groups.save_group(dict(values, group_id=group_id, action=action))
+        except ValidationError as error:
+            return editor(group_id, action, values=values, error=error)
+        if preview is None:
+            return completed("group_detail", "Group saved.", group_id=group_id)
+        return review(preview)
+
+    def membership_editor(group_id, *, selected=None, revision=None, error=None):
+        group = groups.get(group_id)
+        if group is None:
+            if error:
+                return screen("Group no longer available", "invalid", error=error, code=409)
+            abort(404)
+        if group["status"] != "active":
+            return screen(group["group_identifier"], "detail", group=group, code=409,
+                          error=error or "Reactivate this Group before editing its memberships.")
+        if selected is None:
+            selected = {
+                f"{row['member_type']}:{row['asset_entity_id'] or row['member_group_id']}"
+                for row in group["members"]
+            }
+        choices = groups.choices(group_id)
+        filters = {key: request.args[key] for key in ("q", "status", "asset_id") if key in request.args}
+        q = filters.get("q", "").strip().casefold()
+        status = filters.get("status", "all")
+        asset_id = filters.get("asset_id", "")
+        assets = {row["asset_id"]: row["asset_identifier"] for row in choices if row["asset_id"]}
+        visible = [
+            row for row in choices if row["key"] in selected or (
+                (status == "all" or row["status"] == status)
+                and (not asset_id or row["member_type"] == "group" or row["asset_id"] == asset_id)
+                and q in " ".join((row["identifier"], row["name"], row["asset_identifier"] or "")).casefold()
+            )
+        ]
+        return screen("Edit direct members", "membership", group=group, choices=visible, selected=selected,
+                      revision=revision or group["revision"], assets=assets, filters=filters,
+                      error=error, code=409 if error else 200)
+
+    @app.route("/groups/<group_id>/membership", methods=["GET", "POST"])
+    def group_membership(group_id):
+        if request.method == "GET":
+            return membership_editor(group_id)
+        selected = request.form.getlist("members")
+        revision = request.form.get("revision")
+        try:
+            preview = groups.preview(dict(kind="membership", group_id=group_id, revision=revision,
+                                          members=selected))
+        except ValidationError as error:
+            return membership_editor(group_id, selected=selected, revision=revision, error=error)
+        return review(preview)
+
+    def review(preview, *, error=None):
+        command = preview["command"]
+        active = "groups"
+        if command["kind"] == "membership":
+            back = url_for("group_membership", group_id=command["group_id"])
+            title = "Confirm direct memberships"
+        elif command["kind"] == "reference":
+            active = "settings"
+            back = url_for("register", name=command["table"], edit=command["reference_id"])
+            title = f"Confirm {REGISTER_LABELS[command['table']].lower()} code change"
+        else:
+            back = url_for("group_editor", group_id=command["group_id"], action=command["action"])
+            title = f"Confirm {_ACTIONS[command['action']].lower()} Group"
+        return screen(title, "preview", preview=preview, command=command, back=back,
+                      active=active, error=error, code=409 if error else 200,
+                      token=signer.dumps(bind_preview(preview)))
+
+    @app.post("/group-impact/confirm")
+    def group_confirm():
+        try:
+            preview, expired = load_confirmation(signer)
+        except BadSignature:
+            return screen("Review the Group change again", "invalid", code=409,
+                          error=ValidationError("The preview expired or belongs to another session."))
+        command = preview["command"]
+        kind = command["kind"]
+        try:
+            if expired:
+                raise ValidationError("The preview expired. Review the recalculated change.")
+            group_id = groups.commit(preview)
+        except ValidationError as error:
+            try:
+                refreshed = groups.preview(command)
+            except ValidationError:
+                if kind == "membership":
+                    return membership_editor(command["group_id"], selected=command["members"],
+                                             revision=command["revision"], error=error)
+                if kind == "reference":
+                    return render_register(command["table"], error=error, values=command["values"],
+                                           status=409, edit_id=command["reference_id"])
+                return editor(command["group_id"], command["action"], values=command, error=error)
+            return review(refreshed, error=error)
+        if kind == "reference":
+            return completed("register", "Reference saved.", name=command["table"], edit=command["reference_id"])
+        if kind == "group" and command["action"] == "delete":
+            return completed("group_index", "Group deleted.")
+        message = "Direct memberships saved." if kind == "membership" else "Group saved."
+        return completed("group_detail", message, group_id=group_id)
+
+    def preview_reference(table, reference_id, values):
+        preview = groups.preview(dict(kind="reference", table=table, reference_id=reference_id, values=values))
+        if preview["impact"]["changes"]:
+            return review(preview)
+        return None
+
+    return preview_reference

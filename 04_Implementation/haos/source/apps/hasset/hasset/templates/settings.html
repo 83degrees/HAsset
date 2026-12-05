@@ -1,4 +1,5 @@
 {% extends "shell.html" %}
+{% from "group_changes.html" import collision_links %}
 {% block document_policy %}
   {# Core sets no-referrer on the response, which suppresses the POST origin. #}
   <meta name="referrer" content="same-origin">
@@ -10,7 +11,7 @@
 {% endmacro %}
 {% block content %}
 {% if notice %}<p role="status">{{ notice }}</p>{% endif %}
-{% if error %}<div class="errors" role="alert"><h2>There is a problem</h2><a href="#{{ error.field or 'form' }}">{{ error }}</a></div>{% endif %}
+{% if error %}<div class="errors" role="alert"><h2>There is a problem</h2><a href="#{{ error.field or 'form' }}">{{ error }}</a>{{ collision_links(error) }}</div>{% endif %}
 {% if view=='confirm' %}
 <p>Delete “{{ label }}”? Records with dependencies must be removed from those dependencies first.</p>
 <form id="form" method="post" action="{{ request.script_root }}{{ request.path }}">

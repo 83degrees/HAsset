@@ -15,19 +15,22 @@ rollback=hasset-schema3-rollback
 schema4=hasset-schema4-backup
 upgrade4=hasset-schema4-upgrade
 rollback4=hasset-schema4-rollback
+schema5=hasset-schema5-backup
+upgrade5=hasset-schema5-upgrade
+rollback5=hasset-schema5-rollback
 hot=hasset-restore-hot-journal
 fresh=hasset-first-install
 
 cleanup() {
     docker logs "$container" || true
     docker rm -f "$container" || true
-    docker volume rm "$volume" "$readable" "$private" "$populated" "$schema2" "$schema3" "$upgrade" "$rollback" "$schema4" "$upgrade4" "$rollback4" "$hot" "$fresh" || true
+    docker volume rm "$volume" "$readable" "$private" "$populated" "$schema2" "$schema3" "$upgrade" "$rollback" "$schema4" "$upgrade4" "$rollback4" "$schema5" "$upgrade5" "$rollback5" "$hot" "$fresh" || true
     docker network rm "$network" || true
 }
 trap cleanup EXIT
 
 docker network create --subnet 172.30.32.0/24 "$network"
-for name in "$volume" "$readable" "$private" "$populated" "$schema2" "$schema3" "$upgrade" "$rollback" "$schema4" "$upgrade4" "$rollback4" "$hot" "$fresh"; do
+for name in "$volume" "$readable" "$private" "$populated" "$schema2" "$schema3" "$upgrade" "$rollback" "$schema4" "$upgrade4" "$rollback4" "$schema5" "$upgrade5" "$rollback5" "$hot" "$fresh"; do
     docker volume create "$name"
 done
 
@@ -197,6 +200,35 @@ test "$(check_ingress 172.30.32.2 hasset-schema4-check allowed 4)" = "$marker"
 store_operation verify-asset "$schema4_asset"
 stop_app
 echo "Cold schema 4 backup and matching App proved recovery. Schema 6 migration and writable restart preserved the original asset and marker."
+
+restore_copy "$schema4" "$schema5"
+start_app hasset-schema5-check "$schema5"
+test "$(check_ingress 172.30.32.2 hasset-schema5-check allowed 5)" = "$marker"
+store_operation create-entities "$schema4_asset"
+store_operation seed-retired-entity "$schema4_asset"
+schema5_entities="$(store_operation fingerprint-entities)"
+stop_app
+schema5_fingerprint="$(fixture "$schema5" fingerprint)"
+
+restore_copy "$schema5" "$upgrade5"
+start_app hasset-check "$upgrade5"
+test "$(check_ingress 172.30.32.2 hasset-check allowed 6)" = "$marker"
+test "$(store_operation fingerprint-entities)" = "$schema5_entities"
+group="$(store_operation create-group)"
+stop_app
+start_app hasset-check "$upgrade5"
+test "$(check_ingress 172.30.32.2 hasset-check allowed 6)" = "$marker"
+store_operation verify-group "$group"
+stop_app
+
+test "$(fixture "$schema5" fingerprint)" = "$schema5_fingerprint"
+restore_copy "$schema5" "$rollback5"
+start_app hasset-schema5-check "$rollback5"
+test "$(check_ingress 172.30.32.2 hasset-schema5-check allowed 5)" = "$marker"
+test "$(store_operation fingerprint-entities)" = "$schema5_entities"
+store_operation verify-entities "$schema4_asset"
+stop_app
+echo "Cold populated schema 5 backup and matching App proved recovery, including frozen reservations and a writable schema 6 restart."
 
 docker run --rm --user 10001:10001 \
     --mount "type=volume,source=$readable,target=/data" \

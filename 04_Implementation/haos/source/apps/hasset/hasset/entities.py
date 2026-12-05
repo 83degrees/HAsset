@@ -9,6 +9,7 @@ from .asset_impact import snapshot_digest, verify_impact
 from .catalogue import Catalogue, ValidationError, integer, text, translated
 from .database import DATABASE_PATH, connect
 from .entity_impact import finish_entities, plan_entities, stage_entities
+from .group_impact import DIRECT_EDGES
 
 _DEFINITIONS = """SELECT d.*, r.code AS domain_code, r.revision AS domain_revision
     FROM expected_entity_definitions d JOIN domains r ON r.id=d.domain_id"""
@@ -19,6 +20,12 @@ _ENTITIES = """FROM expected_entities e JOIN expected_entity_identities i ON i.i
 _COLUMNS = """e.*, d.name,d.description,d.model_id,d.id AS definition_id,
     m.generated_identifier AS model_identifier,
     a.generated_identifier AS asset_identifier,a.display_name AS asset_name"""
+_ENTITY_REGISTER = f"""SELECT {_COLUMNS}, m.manufacturer_id, m.device_class_id,
+    'asset' AS source_type,a.generated_identifier AS source_identifier {_ENTITIES}
+    UNION ALL
+    SELECT g.id,NULL,g.expected_entity_id,g.revision,g.status,g.retired_at,
+           g.display_name,g.description,NULL,NULL,NULL,NULL,g.display_name,
+           NULL,NULL,'group',g.group_identifier FROM groups g"""
 _PAGE_SIZE = 25
 
 
@@ -187,7 +194,7 @@ class EntityCatalogue:
                 "domain": """SELECT code AS id,code AS label FROM domains
                     UNION SELECT substr(expected_entity_id,1,instr(expected_entity_id,'.')-1),
                                  substr(expected_entity_id,1,instr(expected_entity_id,'.')-1)
-                    FROM expected_entities""",
+                    FROM expected_entity_identifiers""",
             }
             return {key: db.execute(sql + " ORDER BY label,id").fetchall() for key, sql in sources.items()}
 
@@ -199,9 +206,15 @@ class EntityCatalogue:
         if status != "all":
             clauses.append("e.status=?")
             params.append(status)
+        source_type = filters.get("source_type", "all")
+        if source_type not in ("all", "asset", "group"):
+            raise ValidationError("Choose All sources, Asset or Group.", "source_type")
+        if source_type != "all":
+            clauses.append("e.source_type=?")
+            params.append(source_type)
         for field, column in {
-            "manufacturer_id": "m.manufacturer_id", "device_class_id": "m.device_class_id",
-            "model_id": "d.model_id", "asset_id": "e.asset_id",
+            "manufacturer_id": "e.manufacturer_id", "device_class_id": "e.device_class_id",
+            "model_id": "e.model_id", "asset_id": "e.asset_id",
             "domain": "substr(e.expected_entity_id,1,instr(e.expected_entity_id,'.')-1)",
         }.items():
             if filters.get(field):
@@ -209,22 +222,23 @@ class EntityCatalogue:
                 params.append(filters[field])
         query = filters.get("q", "").strip().casefold()
         if query:
-            columns = ("e.expected_entity_id", "a.generated_identifier", "a.display_name", "d.name")
+            columns = ("e.expected_entity_id", "e.source_identifier", "e.asset_name", "e.name")
             clauses.append("(" + " OR ".join(f"instr(casefold(coalesce({col},'')),?)>0" for col in columns) + ")")
             params.extend([query] * len(columns))
-        sort = {"id": "e.expected_entity_id", "asset": "a.generated_identifier",
-                "name": "casefold(d.name)", "status": "e.status"}.get(filters.get("sort"), "e.expected_entity_id")
+        sort = {"id": "e.expected_entity_id", "asset": "e.source_identifier",
+                "source": "e.source_identifier", "source_type": "e.source_type",
+                "name": "casefold(e.name)", "status": "e.status"}.get(filters.get("sort"), "e.expected_entity_id")
         direction = "DESC" if filters.get("direction") == "desc" else "ASC"
         page = integer(filters.get("page", "1"), "page", 1)
         where = " WHERE " + " AND ".join(clauses) if clauses else ""
         with connect(self.path) as db:
             db.execute("BEGIN")
-            count = db.execute(f"SELECT count(*) {_ENTITIES}{where}", params).fetchone()[0]
+            count = db.execute(f"SELECT count(*) FROM ({_ENTITY_REGISTER}) e{where}", params).fetchone()[0]
             pages = max(1, (count + _PAGE_SIZE - 1) // _PAGE_SIZE)
             page = min(page, pages)
             rows = db.execute(
-                f"""SELECT {_COLUMNS} {_ENTITIES}{where}
-                    ORDER BY {sort} {direction},e.id LIMIT ? OFFSET ?""",
+                f"""SELECT e.* FROM ({_ENTITY_REGISTER}) e{where}
+                    ORDER BY {sort} {direction},e.source_type,e.id LIMIT ? OFFSET ?""",
                 (*params, _PAGE_SIZE, (page - 1) * _PAGE_SIZE),
             ).fetchall()
         return rows, page, pages
@@ -237,4 +251,8 @@ class EntityCatalogue:
                 "SELECT * FROM expected_entity_events WHERE entity_id=? ORDER BY event_revision DESC",
                 (entity_id,),
             ).fetchall()
-            return dict(row, history=history) if row else None
+            if not row:
+                return None
+            containing = db.execute(DIRECT_EDGES + " WHERE m.asset_entity_id=? ORDER BY owner_identifier,m.id",
+                                    (entity_id,)).fetchall()
+            return dict(row, history=history, containing=containing)

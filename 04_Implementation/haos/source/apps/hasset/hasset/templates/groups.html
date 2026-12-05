@@ -1,0 +1,148 @@
+{% extends "shell.html" %}
+{% from "group_changes.html" import collision_links, group_impact, containing_groups, membership_status %}
+{% block document_policy %}<meta name="referrer" content="same-origin">{% endblock %}
+{% block content %}
+{% set refs = [('group_class_id','Group class'),('controller_id','Controller'),('domain_id','Domain')] %}
+{% if notice %}<p role="status">{{ notice }}</p>{% endif %}
+{% if error %}<div class="error" role="alert">
+  {% if error.field and view in ('editor','membership') %}<a href="#{{ error.field }}">{{ error }}</a>
+  {% else %}<p>{{ error }}</p>{% endif %}
+  {{ collision_links(error) }}
+</div>{% endif %}
+
+{% if view == 'index' %}
+<p><a class="button" href="{{ url_for('group_editor',action='create') }}">Add Group</a></p>
+<form class="tools" method="get" action="{{ url_for('group_index') }}">
+  <label>Search <input name="q" value="{{ filters.get('q','') }}"></label>
+  {% for field,label in refs %}
+  <label>{{ label }} <select name="{{ field }}"><option value="">All</option>
+    {% for row in options[field] %}<option value="{{ row.id }}"{% if filters.get(field) == row.id %} selected{% endif %}>{{ row.display_name }}</option>{% endfor %}
+  </select></label>
+  {% endfor %}
+  <label>Status <select name="status">{% for value in ('active','retired','all') %}
+    <option value="{{ value }}"{% if filters.status == value %} selected{% endif %}>{{ value|capitalize }}</option>{% endfor %}
+  </select></label>
+  <label>Sort by <select name="sort">{% for value,label in [('identifier','Group identifier'),('domain','Domain'),('name','Display name'),('members','Member count'),('status','Status')] %}
+    <option value="{{ value }}"{% if filters.get('sort') == value %} selected{% endif %}>{{ label }}</option>{% endfor %}
+  </select></label>
+  <label>Direction <select name="direction"><option value="asc">Ascending</option>
+    <option value="desc"{% if filters.get('direction') == 'desc' %} selected{% endif %}>Descending</option></select></label>
+  <button>Apply filters</button>
+</form>
+<div class="table-wrap"><table>
+  <thead><tr><th scope="col">Group identifier</th><th scope="col">Domain</th><th scope="col">Display name</th><th scope="col">Member count</th><th scope="col">Status</th></tr></thead>
+  <tbody>{% for row in rows %}<tr>
+    <td><a href="{{ url_for('group_detail',group_id=row.id) }}">{{ row.group_identifier }}</a></td>
+    <td>{{ row.domain_code }}</td><td>{{ row.display_name }}</td>
+    <td>{% if row.active_members != row.total_members %}{{ row.active_members }} / {% endif %}{{ row.total_members }}</td>
+    <td>{{ row.status|capitalize }}</td>
+  </tr>{% else %}<tr><td colspan="5">No Groups match this view.</td></tr>{% endfor %}</tbody>
+</table></div>
+{% if pages > 1 %}<nav aria-label="Group pages">
+  {% if page > 1 %}<a href="{{ url_for('group_index',page=page-1,**filters) }}">Previous page</a>{% endif %}
+  <span>Page {{ page }} of {{ pages }}</span>
+  {% if page < pages %}<a href="{{ url_for('group_index',page=page+1,**filters) }}">Next page</a>{% endif %}
+</nav>{% endif %}
+
+{% elif view == 'detail' %}
+<p><a href="{{ url_for('group_index') }}">Groups</a></p>
+<dl>
+  <dt>Expected entity ID</dt><dd>{{ group.expected_entity_id }}</dd>
+  <dt>Display name</dt><dd>{{ group.display_name }}</dd><dt>Description</dt><dd>{{ group.description or '—' }}</dd>
+  <dt>Technical ID</dt><dd>{{ group.technical_id }}</dd>
+  <dt>Group class</dt><dd><a href="{{ url_for('register',name='group_classes',edit=group.group_class_id) }}">{{ group.group_class_name }} · {{ group.group_class_code }}</a></dd>
+  <dt>Controller</dt><dd><a href="{{ url_for('register',name='controllers',edit=group.controller_id) }}">{{ group.controller_name }} · {{ group.controller_code }}</a></dd>
+  <dt>Domain</dt><dd><a href="{{ url_for('register',name='domains',edit=group.domain_id) }}">{{ group.domain_code }}</a></dd>
+  <dt>Status</dt><dd>{{ group.status|capitalize }}{% if group.retired_at %} · <time>{{ group.retired_at }}</time>{% endif %}</dd>
+</dl>
+<p class="actions">
+  {% for action,label in ([('edit','Edit'),('retire','Retire')] if group.status == 'active' else [('reactivate','Reactivate')]) + [('delete','Delete')] %}
+  <a href="{{ url_for('group_editor',group_id=group.id,action=action) }}">{{ label }} Group</a>
+  {% endfor %}
+</p>
+<h2>Direct members</h2>
+{% if group.status == 'active' %}<p><a href="{{ url_for('group_membership',group_id=group.id) }}">Edit direct members</a></p>
+{% else %}<p>Reactivate this Group before changing its outgoing memberships.</p>{% endif %}
+<ul>{% for row in group.members %}
+  <li>{% if row.member_type == 'group' %}<a href="{{ url_for('group_detail',group_id=row.member_group_id) }}">{{ row.identifier }}</a> · Group
+      {% else %}<a href="{{ url_for('entity_detail',entity_id=row.asset_entity_id) }}">{{ row.identifier }}</a> · Asset-derived Entity{% endif %}
+      · {{ row.name }} · {{ membership_status(row) }}</li>
+{% else %}<li>None</li>{% endfor %}</ul>
+{{ containing_groups(group.containing) }}
+<h2>Identifier change history</h2>
+<ul>{% for row in group.history %}<li><time>{{ row.occurred_at }}</time> · {{ row.prior_group_identifier }} → {{ row.resulting_group_identifier }} · {{ row.prior_expected_entity_id }} → {{ row.resulting_expected_entity_id }}</li>
+{% else %}<li>No identifier changes</li>{% endfor %}</ul>
+<h2>Group activity</h2>
+<ul>{% for event in group.events %}<li>{{ event.event_kind|replace('_',' ')|capitalize }} · <time>{{ event.occurred_at }}</time></li>{% endfor %}</ul>
+{% if group.membership_history %}<details><summary>Membership audit</summary>
+<ul>{% for row in group.membership_history %}<li>{{ row.event_kind|capitalize }} · <time>{{ row.occurred_at }}</time> ·
+  {% if row.member_group_id %}Group {{ row.member_group_id }}{% else %}Asset-derived Entity {{ row.asset_entity_id }}{% endif %}</li>
+{% endfor %}</ul></details>{% endif %}
+
+{% elif view == 'editor' %}
+<p><a href="{{ url_for('group_detail',group_id=group.id) if group else url_for('group_index') }}">Cancel</a></p>
+{% if action == 'retire' %}<p>Retiring {{ group.display_name }} freezes its identifiers and makes its memberships inactive. The links and audit remain.</p>
+{% elif action == 'reactivate' %}<p>Reactivating {{ group.display_name }} uses the current reference codes. Active members become active again.</p>
+{% elif action == 'delete' %}<p>Delete {{ group.display_name }} and release its live identifier reservation. Identifier history or incoming and outgoing memberships prevent deletion.</p>{% endif %}
+<form class="editor" id="form" method="post" action="{{ url_for('group_editor',group_id=group.id if group else none,action=action) }}">
+  <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+  {% if group %}<input type="hidden" name="revision" value="{{ values.get('revision') }}">{% endif %}
+  {% if action in ('create','edit') %}
+  {% for field,label in refs %}
+  <label for="{{ field }}">{{ label }}</label>
+  <select id="{{ field }}" name="{{ field }}" required{% if error and error.field == field %} aria-invalid="true"{% endif %}>
+    <option value="">Choose {{ label|lower }}</option>
+    {% for row in options[field] %}<option value="{{ row.id }}"{% if values.get(field) == row.id %} selected{% endif %}>{{ row.display_name }} · {{ row.code }}</option>{% endfor %}
+  </select>
+  {% endfor %}
+  <label for="technical_id">Technical ID <input id="technical_id" name="technical_id" required maxlength="255" aria-describedby="technical-id-help" value="{{ values.get('technical_id') or '' }}"{% if error and error.field == 'technical_id' %} aria-invalid="true"{% endif %}></label>
+  <p id="technical-id-help">Use lowercase letters, digits and internal underscores. The Group class and Controller codes supply the prefix.</p>
+  <label for="display_name">Display name <input id="display_name" name="display_name" required value="{{ values.get('display_name') or '' }}"{% if error and error.field == 'display_name' %} aria-invalid="true"{% endif %}></label>
+  <label for="description">Description <textarea id="description" name="description">{{ values.get('description') or '' }}</textarea></label>
+  {% endif %}
+  <button>{{ 'Save or review changes' if action == 'edit' else 'Review change' }}</button>
+</form>
+
+{% elif view == 'membership' %}
+<p><a href="{{ url_for('group_detail',group_id=group.id) }}">Back to {{ group.group_identifier }}</a></p>
+<form class="tools" method="get" action="{{ url_for('group_membership',group_id=group.id) }}">
+  <label>Search choices <input name="q" value="{{ filters.get('q','') }}"></label>
+  <label>Lifecycle <select name="status">{% for value in ('all','active','retired') %}
+    <option value="{{ value }}"{% if filters.get('status') == value %} selected{% endif %}>{{ value|capitalize }}</option>{% endfor %}</select></label>
+  <label>Asset <select name="asset_id"><option value="">All assets</option>
+    {% for id, label in assets|dictsort(by='value') %}<option value="{{ id }}"{% if filters.get('asset_id') == id %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
+  <button>Filter choices</button>
+</form>
+<form class="editor" id="form" method="post" action="{{ url_for('group_membership',group_id=group.id,**filters) }}">
+  <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+  <input type="hidden" name="revision" value="{{ revision }}">
+  <fieldset id="members"{% if error and error.field == 'members' %} aria-invalid="true"{% endif %}>
+    <legend>Direct members</legend>
+    <p>Current selections remain visible when filtered. Select the complete final set. Retired selections will be inactive.</p>
+    {% for row in choices %}
+      <label><input type="checkbox" name="members" value="{{ row.key }}"{% if row.key in selected %} checked{% endif %}>
+      {{ row.identifier }} · {{ row.name }} · {{ 'Group' if row.member_type == 'group' else 'Asset ' ~ row.asset_identifier }} · {{ row.status|capitalize }}</label>
+    {% else %}<p>No available members match these filters.</p>{% endfor %}
+  </fieldset>
+  <button>Review memberships</button>
+</form>
+
+{% elif view == 'preview' %}
+{% if command.kind == 'membership' %}
+  <p>{{ preview.impact.group.group_identifier }} · {{ preview.impact.added|length }} add · {{ preview.impact.removed|length }} remove</p>
+  <h2>Final direct members</h2>
+  <ul>{% for row in preview.impact.final %}<li>{{ row.identifier }} · {{ row.name }} · {{ 'Inactive · member retired' if row.status == 'retired' else 'Active' }}</li>
+  {% else %}<li>None</li>{% endfor %}</ul>
+  {% if preview.impact.removed %}<h2>Remove</h2>
+  <ul>{% for row in preview.impact.removed %}<li>{{ row.identifier }} · {{ row.name }}</li>{% endfor %}</ul>{% endif %}
+{% else %}
+  {% if command.kind == 'reference' %}<p>Reference code {{ preview.impact.current_reference.code }} → {{ preview.impact.final_reference.code }}</p>{% endif %}
+  {{ group_impact(preview.impact) }}
+{% endif %}
+<form method="post" id="form" action="{{ url_for('group_confirm') }}">
+  <input type="hidden" name="_csrf" value="{{ csrf_token() }}"><input type="hidden" name="preview" value="{{ token }}">
+  <button>Confirm change</button> <a href="{{ back }}">Cancel</a>
+</form>
+{% else %}<p><a href="{{ url_for('group_index') }}">Groups</a></p>
+{% endif %}
+{% endblock %}

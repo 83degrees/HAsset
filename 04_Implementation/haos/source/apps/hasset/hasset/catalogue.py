@@ -16,6 +16,9 @@ REGISTER_LABELS = {
     "group_classes": "Group classes",
     "domains": "Domains",
 }
+GROUP_REFERENCE_COLUMNS = {
+    "domains": "domain_id", "controllers": "controller_id", "group_classes": "group_class_id",
+}
 
 
 class ValidationError(RuntimeError):
@@ -194,6 +197,12 @@ class Catalogue:
                                 (record_id,),
                             ).fetchone()):
                         raise ValidationError("This Domain code contributes to entity IDs. Review its identifier impact.", "code")
+                    if (table in GROUP_REFERENCE_COLUMNS and impact_db is None and current["code"] != data[0]
+                            and db.execute(
+                                f"SELECT 1 FROM groups WHERE {GROUP_REFERENCE_COLUMNS[table]}=? "
+                                "AND status='active' LIMIT 1", (record_id,),
+                            ).fetchone()):
+                        raise ValidationError("This code contributes to Group IDs. Review its identifier impact.", "code")
                     if table == "domains" and tuple(current[key] for key in ("code", "display_name", "description")) == tuple(data):
                         return dict(current) if preview else record_id
                     if table == "manufacturers" and db.execute(
