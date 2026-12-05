@@ -2,7 +2,7 @@
 
 ## Status
 
-`Proposed`
+`Accepted`
 
 ## Decision
 
@@ -12,7 +12,7 @@ Extend the model identifier-impact planner to validate and apply current active 
 
 ## Context
 
-[DDR-08-001](DDR-08-001-stable-asset-identity-and-configurable-naming.md) establishes immutable internal identity, location-independent naming, retirement and sequence non-reuse. [DDR-08-006](DDR-08-006-reference-register-schema-and-extensible-model-attributes.md) and [DDR-08-009](DDR-08-009-device-class-model-masks-and-atomic-identifier-changes.md) establish relational reference and model ownership and the atomic preview boundary. The owner agreed the Physical Assets product decisions on 5 December 2026. The [proposed architecture](../01_Architecture/HASSET_ARCHITECTURE.md#43-physical-assets) defines the technical choices for review, including explicit class suffix setup, bounded rendering and the schema 4 migration.
+[DDR-08-001](DDR-08-001-stable-asset-identity-and-configurable-naming.md) establishes immutable internal identity, location-independent naming, retirement and sequence non-reuse. [DDR-08-006](DDR-08-006-reference-register-schema-and-extensible-model-attributes.md) and [DDR-08-009](DDR-08-009-device-class-model-masks-and-atomic-identifier-changes.md) establish relational reference and model ownership and the atomic preview boundary. The owner agreed the Physical Assets product decisions on 5 December 2026. The [accepted architecture](../01_Architecture/HASSET_ARCHITECTURE.md#43-physical-assets) defines the technical choices, including explicit class suffix setup, bounded rendering and the schema 4 migration.
 
 ## Alternatives considered
 
