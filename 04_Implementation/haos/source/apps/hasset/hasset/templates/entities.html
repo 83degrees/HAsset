@@ -1,16 +1,23 @@
 {% extends "shell.html" %}
 {% from "entity_changes.html" import entity_impact %}
+{% from "group_changes.html" import collision_links, containing_groups %}
 {% block document_policy %}{% if active in ['models','settings'] %}<meta name="referrer" content="same-origin">{% endif %}{% endblock %}
 {% block content %}
 {% if notice %}<p role="status">{{ notice }}</p>{% endif %}
 {% if error %}<div class="error" role="alert">
   {% if error.field and view == 'editor' %}<a href="#{{ error.field }}">{{ error }}</a>
   {% else %}<p>{{ error }}</p>{% endif %}
+  {{ collision_links(error) }}
 </div>{% endif %}
 
 {% if view == 'index' %}
 <form class="tools" method="get" action="{{ url_for('entity_index') }}">
   <label>Search <input name="q" value="{{ filters.get('q','') }}"></label>
+  <label>Source type <select name="source_type">
+    {% for value, label in [('all','All'),('asset','Asset'),('group','Group')] %}
+    <option value="{{ value }}"{% if filters.get('source_type','all') == value %} selected{% endif %}>{{ label }}</option>
+    {% endfor %}
+  </select></label>
   {% for field,label in [('manufacturer_id','Manufacturer'),('device_class_id','Device class'),('model_id','Owning Model'),('asset_id','Asset'),('domain','Domain')] %}
   <label>{{ label }} <select name="{{ field }}">
     <option value="">All</option>
@@ -21,7 +28,7 @@
     {% for value in ('active','retired','all') %}<option value="{{ value }}"{% if filters.status == value %} selected{% endif %}>{{ value|capitalize }}</option>{% endfor %}
   </select></label>
   <label>Sort by <select name="sort">
-    {% for value,label in [('id','Expected entity ID'),('asset','Asset'),('name','Name'),('status','Status')] %}
+    {% for value,label in [('id','Expected entity ID'),('source_type','Source type'),('source','Source'),('name','Name'),('status','Status')] %}
     <option value="{{ value }}"{% if filters.get('sort') == value %} selected{% endif %}>{{ label }}</option>
     {% endfor %}
   </select></label>
@@ -31,12 +38,14 @@
   <button>Apply filters</button>
 </form>
 <div class="table-wrap"><table>
-  <thead><tr><th scope="col">Expected entity ID</th><th scope="col">Asset</th><th scope="col">Name</th><th scope="col">Status</th></tr></thead>
+  <thead><tr><th scope="col">Expected entity ID</th><th scope="col">Source type</th><th scope="col">Source</th><th scope="col">Name</th><th scope="col">Status</th></tr></thead>
   <tbody>{% for row in rows %}<tr>
-    <td data-label="Expected entity ID"><a href="{{ url_for('entity_detail',entity_id=row.id) }}">{{ row.expected_entity_id }}</a></td>
-    <td data-label="Asset"><a href="{{ url_for('asset_detail',asset_id=row.asset_id) }}">{{ row.asset_identifier }}</a></td>
+    {% set detail = url_for('group_detail',group_id=row.id) if row.source_type == 'group' else url_for('entity_detail',entity_id=row.id) %}
+    <td data-label="Expected entity ID"><a href="{{ detail }}">{{ row.expected_entity_id }}</a></td>
+    <td data-label="Source type">{{ row.source_type|capitalize }}</td>
+    <td data-label="Source"><a href="{{ detail if row.source_type == 'group' else url_for('asset_detail',asset_id=row.asset_id) }}">{{ row.source_identifier }}</a></td>
     <td data-label="Name">{{ row.name }}</td><td data-label="Status">{{ row.status|capitalize }}</td>
-  </tr>{% else %}<tr><td colspan="4">No Expected Entities match this view.</td></tr>{% endfor %}</tbody>
+  </tr>{% else %}<tr><td colspan="5">No Expected Entities match this view.</td></tr>{% endfor %}</tbody>
 </table></div>
 {% if pages > 1 %}<nav aria-label="Entity pages">
   {% if page > 1 %}<a href="{{ url_for('entity_index',page=page-1,**filters) }}">Previous page</a>{% endif %}
@@ -59,6 +68,7 @@
   {% if event.prior_identifier %} · Previous {{ event.prior_identifier }}{% endif %}
   {% if event.resulting_identifier %} · Result {{ event.resulting_identifier }}{% endif %}
 </li>{% endfor %}</ul>
+{{ containing_groups(entity.containing) }}
 
 {% elif view == 'editor' %}
 <p><a href="{{ url_for('model_detail',model_id=model.id,_anchor='expected-definitions') }}">Back to {{ model.generated_identifier }}</a></p>
@@ -82,7 +92,7 @@
 </form>
 
 {% elif view == 'preview' %}
-{% if command.kind == 'domain' %}<p>Proposed Domain code <strong>{{ command.values.code }}</strong>.</p>
+{% if command.kind == 'domain' %}<p>Proposed Domain code <strong>{{ command['values'].code }}</strong>.</p>
 {% else %}<p>Definition <strong>{{ command.name }}</strong>.</p>{% endif %}
 {{ entity_impact(preview.entity_plan) }}
 <form method="post" id="form" action="{{ url_for('entity_confirm') }}">

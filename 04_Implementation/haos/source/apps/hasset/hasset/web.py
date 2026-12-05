@@ -11,6 +11,7 @@ from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 from werkzeug.wrappers import Response
 from .asset_routes import register_asset_routes
 from .entity_routes import register_entity_routes
+from .group_routes import register_group_routes
 from .catalogue import Catalogue, REGISTER_LABELS, ValidationError
 from .database import DATABASE_PATH, SCHEMA_VERSION, DatabaseError, read_initialized_at
 from .models import ModelCatalogue, PAGE_SIZE
@@ -118,6 +119,7 @@ def create_app(build=None, *, database_path: Path = DATABASE_PATH):
                 ):
                     abort(403, description="The request origin is not allowed.")
 
+    @app.errorhandler(DatabaseError)
     @app.errorhandler(sqlite3.Error)
     def database_failure(error):
         reference = secrets.token_hex(8)
@@ -216,6 +218,9 @@ def create_app(build=None, *, database_path: Path = DATABASE_PATH):
     entities, preview_domain = register_entity_routes(
         app, database_path, page_context, completed, bind_preview, load_confirmation, render_register,
     )
+    preview_group_reference = register_group_routes(
+        app, database_path, page_context, completed, bind_preview, load_confirmation, render_register,
+    )
 
     @app.get("/")
     @app.get("/<section>")
@@ -224,6 +229,8 @@ def create_app(build=None, *, database_path: Path = DATABASE_PATH):
             abort(404)
         if section == "entities":
             return redirect(url_for("entity_index"))
+        if section == "groups":
+            return redirect(url_for("group_index"))
         if section == "settings":
             return render_template(
                 "settings.html",
@@ -252,6 +259,12 @@ def create_app(build=None, *, database_path: Path = DATABASE_PATH):
                 current = store.get(name, request.form["id"])
                 if current and current["code"] != request.form.get("code"):
                     response = preview_domain(current["id"], request.form)
+                    if response:
+                        return response
+            if name in ("controllers", "group_classes") and request.form.get("id"):
+                current = store.get(name, request.form["id"])
+                if current and current["code"] != request.form.get("code", "").strip():
+                    response = preview_group_reference(name, current["id"], request.form)
                     if response:
                         return response
             store.save_register(name, request.form, request.form.get("id") or None)

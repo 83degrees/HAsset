@@ -1,6 +1,7 @@
 """Native smoke fixtures. Run only against disposable Docker volumes."""
 
 import hashlib
+import json
 import os
 from pathlib import Path
 import shutil
@@ -182,6 +183,16 @@ def exercise_restored_entities(phase):
             "kind": "definition", "model_id": asset["model_id"], "definition_id": None,
             "action": "create", "domain_id": domain_id, "name": "Fixture",
         }))
+    elif phase == "seed-retired-entity":
+        definition = entities.definitions(asset["model_id"])[0]
+        entities.commit(entities.preview({
+            "kind": "definition", "model_id": asset["model_id"], "definition_id": None,
+            "action": "create", "domain_id": definition["domain_id"], "suffix": "frozen",
+            "name": "Retired fixture",
+        }))
+        retired = next(row for row in entities.definitions(asset["model_id"]) if row["suffix"] == "frozen")
+        entities.commit(entities.preview(dict(retired, definition_id=retired["id"],
+                                              action="retire", kind="definition")))
     else:
         rows, _, _ = entities.list_entities({"asset_id": asset_id})
         assert len(rows) == 1
@@ -191,6 +202,56 @@ def exercise_restored_entities(phase):
         assert entities.save_definition(dict(definition, definition_id=definition["id"], action="edit",
                                              name="Writable after restart")) is None
         assert entities.get(row["id"])["name"] == "Writable after restart"
+
+
+def fingerprint_entities():
+    from hasset.database import connect
+
+    with connect() as db:
+        tables = (
+            "domains", "expected_entity_definitions", "expected_entity_definition_events",
+            "expected_entity_identities", "expected_entities", "expected_entity_events", "app_metadata",
+        )
+        data = [sorted(tuple(row) for row in db.execute(f"SELECT * FROM {table}")) for table in tables]
+        owners = db.execute("SELECT id,expected_entity_id,status FROM expected_entities ORDER BY id").fetchall()
+        assert {row["status"] for row in owners} == {"active", "retired"}
+        if db.execute("PRAGMA user_version").fetchone()[0] == 6:
+            assert [tuple(row) for row in db.execute(
+                "SELECT asset_entity_id,expected_entity_id,group_id FROM expected_entity_identifiers ORDER BY asset_entity_id"
+            )] == [(row["id"], row["expected_entity_id"], None) for row in owners]
+            for table in ("groups", "group_identities", "group_memberships", "group_membership_identities"):
+                assert db.execute(f"SELECT count(*) FROM {table}").fetchone()[0] == 0
+        print(hashlib.sha256(json.dumps(data).encode()).hexdigest())
+
+
+def exercise_restored_groups(phase):
+    from hasset.catalogue import Catalogue
+    from hasset.entities import EntityCatalogue
+    from hasset.groups import GroupCatalogue
+
+    catalogue, groups = Catalogue(), GroupCatalogue()
+    if phase == "create-group":
+        group_class = catalogue.save_register("group_classes", {"code": "gr", "display_name": "Group class"})
+        controller = catalogue.save_register("controllers", {"code": "ct", "display_name": "Controller"})
+        domain = catalogue.list_register("domains")[0]["id"]
+        group_id = groups.commit(groups.preview({
+            "action": "create", "group_class_id": group_class, "controller_id": controller, "domain_id": domain,
+            "technical_id": "fixture", "display_name": "Recovery Group",
+        }))
+        entities = EntityCatalogue().list_entities({"source_type": "asset", "status": "all"})[0]
+        groups.commit(groups.preview({
+            "kind": "membership", "group_id": group_id, "revision": 1,
+            "members": [f"asset_entity:{row['id']}" for row in entities],
+        }))
+        print(group_id)
+    else:
+        row = groups.get(sys.argv[2])
+        assert row["expected_entity_id"] == "binary_sensor.grct_fixture"
+        assert {member["member_status"] for member in row["members"]} == {"active", "retired"}
+        assert len(row["members"]) == 2
+        assert groups.save_group(dict(dict(row), group_id=row["id"], action="edit",
+                                      display_name="Writable after restart")) is None
+        assert groups.get(row["id"])["display_name"] == "Writable after restart"
 
 
 def main():
@@ -217,8 +278,12 @@ def main():
         exercise_restored_models(action)
     elif action in ("create-asset", "verify-asset"):
         exercise_restored_assets(action)
-    elif action in ("create-entities", "verify-entities"):
+    elif action in ("create-entities", "verify-entities", "seed-retired-entity"):
         exercise_restored_entities(action)
+    elif action == "fingerprint-entities":
+        fingerprint_entities()
+    elif action in ("create-group", "verify-group"):
+        exercise_restored_groups(action)
     elif action == "make-hot":
         make_hot_journal()
     elif action == "verify-hot":

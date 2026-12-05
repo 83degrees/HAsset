@@ -1,0 +1,63 @@
+{% macro group_impact(plan) %}
+{% if plan and (plan.changes or plan.members) %}
+<section aria-labelledby="group-impact">
+<h2 id="group-impact">Group impact</h2>
+{% if plan.changes %}
+{% set counts = namespace(create=0, rekey=0, retire=0, reactivate=0, delete=0) %}
+{% for change in plan.changes %}
+  {% if change.event == 'created' %}{% set counts.create = counts.create + 1 %}
+  {% elif change.event == 'retired' %}{% set counts.retire = counts.retire + 1 %}
+  {% elif change.event == 'reactivated' %}{% set counts.reactivate = counts.reactivate + 1 %}
+  {% elif change.event == 'deleted' %}{% set counts.delete = counts.delete + 1 %}{% endif %}
+  {% if change.old and change.new and change.old.expected_entity_id != change.new.expected_entity_id %}
+    {% set counts.rekey = counts.rekey + 1 %}
+  {% endif %}
+{% endfor %}
+<p>{{ counts.create }} create · {{ counts.rekey }} rekey · {{ counts.retire }} retire · {{ counts.reactivate }} reactivate · {{ counts.delete }} delete</p>
+<div class="table-wrap"><table>
+  <thead><tr><th scope="col">Group</th><th scope="col">Current identifiers and status</th><th scope="col">Proposed identifiers and status</th></tr></thead>
+  <tbody>{% for change in plan.changes %}
+  <tr>
+    <td>{% if change.old %}<a href="{{ url_for('group_detail',group_id=change.old.id) }}">{{ change.old.display_name }}</a>
+        {% else %}{{ change.new.display_name }}{% endif %}</td>
+    <td>{% if change.old %}{{ change.old.group_identifier }} · {{ change.old.expected_entity_id }} · {{ change.old.status|capitalize }}{% else %}New Group{% endif %}</td>
+    <td>{% if change.new %}{{ change.new.group_identifier }} · {{ change.new.expected_entity_id }} · {{ change.new.status|capitalize }}
+        <br>Group class {{ change.new.group_class_code }} · Controller {{ change.new.controller_code }} · Domain {{ change.new.domain_code }}
+        {% else %}Remove live Group and retain its audit{% endif %}</td>
+  </tr>
+  {% endfor %}</tbody>
+</table></div>
+{% endif %}
+{% if plan.members %}
+<h3>Membership activity</h3>
+<ul>{% for row in plan.members %}
+  <li><a href="{{ url_for('group_detail',group_id=row.owner_group_id) }}">{{ row.owner_identifier }}</a> contains {{ row.identifier }} ·
+    {{ 'Active' if row.owner_status == 'active' and row.member_status == 'active' else 'Inactive' }} →
+    {{ 'Active' if row.final_owner_status == 'active' and row.final_member_status == 'active' else 'Inactive' }}
+  </li>
+{% endfor %}</ul>
+{% endif %}
+</section>
+{% endif %}
+{% endmacro %}
+
+{% macro collision_links(error) %}
+{% if error.claimants %}
+<ul>{% for id, source, label in error.claimants if id and id != 'new' %}
+  <li><a href="{{ url_for('group_detail',group_id=id) if source == 'group' else url_for('asset_detail',asset_id=id) }}">{{ label }}</a></li>
+{% endfor %}</ul>
+{% endif %}
+{% endmacro %}
+
+{% macro membership_status(row) %}
+{% if row.owner_status == 'retired' or row.member_status == 'retired' %}
+  Inactive{% if row.owner_status == 'retired' %} · owning Group retired{% endif %}{% if row.member_status == 'retired' %} · member retired{% endif %}
+{% else %}Active{% endif %}
+{% endmacro %}
+
+{% macro containing_groups(rows) %}
+<h2>Containing Groups</h2>
+<ul>{% for row in rows %}
+  <li><a href="{{ url_for('group_detail',group_id=row.owner_group_id) }}">{{ row.owner_identifier }}</a> · {{ row.owner_name }} · {{ membership_status(row) }}</li>
+{% else %}<li>None</li>{% endfor %}</ul>
+{% endmacro %}

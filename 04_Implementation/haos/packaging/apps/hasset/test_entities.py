@@ -8,12 +8,14 @@ import sqlite3
 import time
 import unittest
 from unittest.mock import patch
+from uuid import uuid4
 
 from hasset.assets import AssetCatalogue
 from hasset.catalogue import ValidationError
 from hasset.database import DatabaseError, connect, initialize
 from hasset.entities import EntityCatalogue
 from hasset.entity_impact import finish_entities, stage_entities
+from hasset.entity_schema import SCHEMA_5
 from hasset.web import create_app
 import test_assets
 
@@ -21,6 +23,11 @@ import test_assets
 _TABLES = (
     "domains", "expected_entity_definitions", "expected_entity_definition_events",
     "expected_entity_identities", "expected_entities", "expected_entity_events",
+)
+_GROUP_TABLES = (
+    "group_membership_events", "group_memberships", "group_membership_identities",
+    "expected_entity_identifiers", "group_events", "group_identifier_history",
+    "groups", "group_identities",
 )
 
 
@@ -236,7 +243,7 @@ class EntityTests(unittest.TestCase):
         prior = self.path.with_name("prior.sqlite3")
         shutil.copyfile(self.path, prior)
         with closing(sqlite3.connect(prior)) as db:
-            for table in reversed(_TABLES):
+            for table in (*_GROUP_TABLES, *reversed(_TABLES)):
                 db.execute(f"DROP TABLE {table}")
             db.execute("PRAGMA user_version=4")
             previous_tables = [row[0] for row in db.execute(
@@ -257,13 +264,123 @@ class EntityTests(unittest.TestCase):
             with self.assertRaisesRegex(DatabaseError, "schema 5 creation"):
                 initialize(prior)
         self.assertEqual(prior.read_bytes(), pristine)
-        self.assertEqual(initialize(prior), 5)
-        self.assertEqual(initialize(prior), 5)
+        self.assertEqual(initialize(prior), 6)
+        self.assertEqual(initialize(prior), 6)
         with connect(prior) as db:
             self.assertEqual([db.execute(f"SELECT * FROM {table} ORDER BY rowid").fetchall()
                               for table in _TABLES], [[]] * 6)
             self.assertEqual([list(map(tuple, db.execute(f"SELECT * FROM {table} ORDER BY rowid")))
                               for table in previous_tables], expected)
+
+    def test_schema_five_upgrade_preserves_active_and_retired_reservations(self):
+        domain = self.domain()
+        self.definition(domain)
+        active = self.fixture.create(1)
+        retired = self.fixture.create(2)
+        self.action(retired, "retired")
+        entities = self.rows()
+        self.assertEqual(
+            {(item["asset_id"], item["status"]) for item in entities},
+            {(active, "active"), (retired, "retired")},
+        )
+        prior = self.path.with_name("schema-five.sqlite3")
+        shutil.copyfile(self.path, prior)
+        with closing(sqlite3.connect(prior)) as db, db:
+            for table in _GROUP_TABLES:
+                db.execute(f"DROP TABLE {table}")
+            db.execute("CREATE TEMP TABLE retained_entities AS SELECT * FROM expected_entities")
+            db.execute("DROP TABLE expected_entities")
+            for sql in SCHEMA_5:
+                if sql.startswith("CREATE TABLE expected_entities ("):
+                    db.execute(sql)
+                    db.execute("INSERT INTO expected_entities SELECT * FROM retained_entities")
+                elif re.search(r" ON expected_entities(?:\(|\s|$)", sql):
+                    db.execute(sql)
+            db.execute("PRAGMA user_version=5")
+            tables = [row[0] for row in db.execute(
+                "SELECT name FROM sqlite_schema WHERE type='table' ORDER BY name"
+            )]
+            before = {
+                name: db.execute(f"SELECT * FROM {name} ORDER BY rowid").fetchall()
+                for name in tables
+            }
+
+        pristine = prior.read_bytes()
+        real_connect = sqlite3.connect
+
+        failures = (
+            ("schema 6 rebuild and backfill", sqlite3.SQLITE_ALTER_TABLE, "main", "expected_entities"),
+            ("schema 6 rebuild and backfill", sqlite3.SQLITE_INSERT, "expected_entity_identifiers", None),
+            ("schema 6 verification", sqlite3.SQLITE_PRAGMA, "user_version", "6"),
+        )
+        for message, operation, target, value in failures:
+            def block_stage(*args, **kwargs):
+                db = real_connect(*args, **kwargs)
+                db.set_authorizer(lambda action, first, second, *_: (
+                    sqlite3.SQLITE_DENY if (action, first, second) == (operation, target, value)
+                    else sqlite3.SQLITE_OK
+                ))
+                return db
+
+            with self.subTest(operation=operation), patch("hasset.database.sqlite3.connect", side_effect=block_stage):
+                with self.assertRaisesRegex(DatabaseError, message):
+                    initialize(prior)
+                self.assertEqual(prior.read_bytes(), pristine)
+        with patch("hasset.database.verify_group_state",
+                   side_effect=sqlite3.IntegrityError("injected verification failure")):
+            with self.assertRaisesRegex(DatabaseError, "schema 6 verification"):
+                initialize(prior)
+        self.assertEqual(prior.read_bytes(), pristine)
+        self.assertEqual(initialize(prior), 6)
+        self.assertEqual(initialize(prior), 6)
+        with closing(sqlite3.connect(prior)) as db:
+            for name, rows in before.items():
+                self.assertEqual(db.execute(f"SELECT * FROM {name} ORDER BY rowid").fetchall(), rows)
+            self.assertCountEqual(
+                db.execute("SELECT * FROM expected_entity_identifiers").fetchall(),
+                [(item["expected_entity_id"], item["id"], None) for item in entities],
+            )
+            for name in set(_GROUP_TABLES) - {"expected_entity_identifiers"}:
+                self.assertEqual(db.execute(f"SELECT * FROM {name}").fetchall(), [])
+            self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
+
+    def test_reciprocal_registry_defers_mismatches_but_rejects_them_at_commit(self):
+        domain = self.domain()
+        self.definition(domain)
+        self.fixture.create(1)
+        entity = self.rows()[0]
+        identifier = entity["expected_entity_id"]
+        with closing(sqlite3.connect(self.path, isolation_level=None)) as db:
+            db.execute("PRAGMA foreign_keys=ON")
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("UPDATE expected_entities SET expected_entity_id='sensor.new' WHERE id=?",
+                       (entity["id"],))
+            with self.assertRaises(sqlite3.IntegrityError):
+                db.commit()
+            db.execute("UPDATE expected_entity_identifiers SET expected_entity_id='sensor.new' "
+                       "WHERE asset_entity_id=?", (entity["id"],))
+            self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
+            db.rollback()
+
+            db.execute("BEGIN IMMEDIATE")
+            for owner in (None, entity["id"]):
+                with self.assertRaises(sqlite3.IntegrityError):
+                    db.execute(
+                        "INSERT INTO expected_entity_identifiers (expected_entity_id,asset_entity_id) VALUES (?,?)",
+                        ("sensor.duplicate", owner),
+                    )
+            db.execute("DELETE FROM expected_entity_identifiers WHERE asset_entity_id=?", (entity["id"],))
+            with self.assertRaises(sqlite3.IntegrityError):
+                db.commit()
+            db.rollback()
+        temporary = f"__hasset_rekey__identifier_{uuid4().hex}_{entity['id']}"
+        with self.assertRaisesRegex(sqlite3.IntegrityError, "Reserved rekey"):
+            with connect(self.path, write=True) as db:
+                db.execute("UPDATE expected_entities SET expected_entity_id=? WHERE id=?",
+                           (temporary, entity["id"]))
+                db.execute("UPDATE expected_entity_identifiers SET expected_entity_id=? WHERE asset_entity_id=?",
+                           (temporary, entity["id"]))
+        self.assertEqual(self.rows()[0]["expected_entity_id"], identifier)
 
     def test_concurrent_definition_or_registration_claim(self):
         domain = self.domain()
