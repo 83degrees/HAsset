@@ -549,7 +549,6 @@ The table traces the `ASTV-377` baseline and subsequent increments to architectu
 | 27 | SemVer from v0.1.0 independent of monthly projects | 12 | — | — |
 | 28 | Python and SQLite | 3, 10 | Dependencies; Deployable units | DDR-08-003 |
 | 29 | Desktop-first browser UI, mobile usable | 3, 9 | Scope | — |
-| 30 | Expected Entity identity, deletion, atomic impact and schema 5 recovery | 4.4.2, 4.4.3, 5.2, 10 | Scope; Boundaries | DDR-08-011; DDR-08-012 (proposed) |
 | 30 | Navigation | 9 | Scope | — |
 | 31 | Register CRUD/filter/search/sort; dependency-safe deletion | 4.1, 9, 10 | Scope | DDR-08-006 |
 | 32 | Retirement; no identity/sequence reuse | 4.3, 9 | Scope | DDR-08-001 |
@@ -569,3 +568,4 @@ The table traces the `ASTV-377` baseline and subsequent increments to architectu
 | 46 | Physical asset UUIDs, per-model permanent sequence allocation and configurable suffixes | 4.3, 5 | Scope | DDR-08-011 |
 | 47 | Active propagation, frozen retired identifiers, controlled reactivation and retained audit | 4.3, 5, 9 | Scope | DDR-08-011 |
 | 48 | Schema 4 migration, recovery and Assets validation | 4.3, 9, 10, 11.2 | Scope; Deployable units | DDR-08-011 |
+| 49 | Expected Entity identity, deletion, atomic impact and schema 5 recovery | 4.4.2, 4.4.3, 5.2, 10 | Scope; Boundaries | DDR-08-011; DDR-08-012 (proposed) |
