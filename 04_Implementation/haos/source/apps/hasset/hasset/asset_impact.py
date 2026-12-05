@@ -8,6 +8,7 @@ from uuid import uuid4
 
 from .catalogue import ValidationError
 from .database import _check_integrity
+from .entity_impact import finish_entities, plan_entities, stage_entities, verify_entities
 
 
 def snapshot_digest(command, result):
@@ -75,7 +76,20 @@ def plan_assets(db, models=(), *, suffix=None, action=None):
                 for asset_id, name, state in claimants
             )
             raise ValidationError(f"Asset identifier {identifier} is claimed by {labels}. Resolve the collision before saving.")
-    return {"changes": changes, "dependencies": dependencies}
+    causes = {
+        "created": "asset_registration", "retired": "asset_retirement",
+        "reactivated": "asset_reactivation", "model_reassigned": "asset_reassignment",
+        "deleted": "asset_deletion",
+    }
+    final_assets = [
+        dict(target, generated_identifier=change["new"])
+        for change, (_, target, _) in zip(changes, dependencies, strict=True)
+    ]
+    entities = plan_entities(
+        db, final_assets, affected_models=candidates,
+        cause=causes.get(action["event"], "identifier_impact") if action else "identifier_impact",
+    )
+    return {"changes": changes, "dependencies": dependencies, "entities": entities}
 
 
 def stage_assets(db, plan):
@@ -85,6 +99,8 @@ def stage_assets(db, plan):
                 "UPDATE physical_assets SET generated_identifier=? WHERE id=?",
                 (f"__hasset_rekey__asset_{uuid4().hex}_{row['id']}", row["id"]),
             )
+
+    stage_entities(db, plan["entities"])
 
 
 def record_identifier(db, row, revision, now):
@@ -105,6 +121,8 @@ def finish_asset_impact(db, plan):
                    WHERE id=?""", (row["new"], row["id"]),
             )
             record_identifier(db, row, row["revision"] + 1, now)
+    if "entities" in plan:
+        finish_entities(db, plan["entities"], now=now)
     verify_impact(db)
 
 
@@ -114,4 +132,5 @@ def verify_impact(db):
             f"SELECT 1 FROM {table} WHERE generated_identifier GLOB '__hasset_rekey__*'"
         ).fetchone():
             raise ValidationError("The identifier update did not complete safely.")
+    verify_entities(db)
     _check_integrity(db)

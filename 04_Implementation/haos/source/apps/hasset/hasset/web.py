@@ -10,6 +10,7 @@ from flask import Flask, abort, redirect, render_template, request, session, url
 from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 from werkzeug.wrappers import Response
 from .asset_routes import register_asset_routes
+from .entity_routes import register_entity_routes
 from .catalogue import Catalogue, REGISTER_LABELS, ValidationError
 from .database import DATABASE_PATH, SCHEMA_VERSION, DatabaseError, read_initialized_at
 from .models import ModelCatalogue, PAGE_SIZE
@@ -175,9 +176,9 @@ def create_app(build=None, *, database_path: Path = DATABASE_PATH):
             abort(404)
         return name
 
-    def render_register(name, error=None, values=None, status=200):
+    def render_register(name, error=None, values=None, status=200, *, edit_id=None):
         name = register_or_404(name)
-        edit_id = (
+        edit_id = edit_id or (
             request.args.get("edit")
             if request.method == "GET"
             else request.form.get("id")
@@ -212,11 +213,17 @@ def create_app(build=None, *, database_path: Path = DATABASE_PATH):
             status,
         )
 
+    entities, preview_domain = register_entity_routes(
+        app, database_path, page_context, completed, bind_preview, load_confirmation, render_register,
+    )
+
     @app.get("/")
     @app.get("/<section>")
     def page(section="overview"):
         if section not in SECTIONS:
             abort(404)
+        if section == "entities":
+            return redirect(url_for("entity_index"))
         if section == "settings":
             return render_template(
                 "settings.html",
@@ -239,6 +246,12 @@ def create_app(build=None, *, database_path: Path = DATABASE_PATH):
                 technical = ("code", "model_number_min", "model_number_max") if name == "manufacturers" else ("code",)
                 if current and any(str(current[key]) != request.form.get(key, "").strip() for key in technical):
                     response = reference_preview(name, name)
+                    if response:
+                        return response
+            if name == "domains" and request.form.get("id"):
+                current = store.get(name, request.form["id"])
+                if current and current["code"] != request.form.get("code"):
+                    response = preview_domain(current["id"], request.form)
                     if response:
                         return response
             store.save_register(name, request.form, request.form.get("id") or None)
@@ -428,7 +441,7 @@ def create_app(build=None, *, database_path: Path = DATABASE_PATH):
         definitions, choices, mask_ids = models.form_schema(model["device_class_id"])
         return render_template(
             "models.html",
-            **page_context("Model detail", active="models", view="detail", model=model, stored=stored, history=history, definitions=definitions, choices=choices, mask_ids=mask_ids),
+            **page_context("Model detail", active="models", view="detail", model=model, stored=stored, history=history, definitions=definitions, choices=choices, mask_ids=mask_ids, entity_definitions=entities.definitions(model_id)),
         )
 
     @app.get("/models/<model_id>/edit")

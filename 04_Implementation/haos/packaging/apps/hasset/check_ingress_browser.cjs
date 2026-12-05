@@ -27,10 +27,15 @@ async function exercise(browser, mode, scheme, host) {
       element.style.height = "80vh";
     });
     const frame = page.frameLocator('iframe[title="HAsset"]');
-    const post = (suffix, action) => Promise.all([
-      page.waitForResponse(res => res.request().method() === "POST" && res.url().endsWith(suffix)),
-      action(),
-    ]).then(([response]) => response);
+    const post = async (suffix, action) => {
+      const [response, destination] = await Promise.all([
+        page.waitForResponse(res => res.request().method() === "POST" && res.url().endsWith(suffix)),
+        page.waitForEvent("framenavigated", { predicate: item => item.parentFrame() === page.mainFrame() }),
+        action(),
+      ]);
+      await destination.waitForLoadState("domcontentloaded");
+      return response;
+    };
     const form = frame.locator("#form");
     const earlyPolicy = async heading => {
       await frame.getByRole("heading", { name: heading, exact: true }).waitFor();
@@ -76,6 +81,15 @@ async function exercise(browser, mode, scheme, host) {
           form.getByRole("button", { name: "Suggest a sequence" }).click());
         assert.equal(asset.status(), 403);
         assert.match(await asset.text(), /The form expired/);
+        await page.reload();
+        await frame.getByRole("navigation", { name: "Sections" }).getByRole("link", { name: "Settings", exact: true }).click();
+        await frame.getByRole("link", { name: "Domains", exact: true }).click();
+        await earlyPolicy("Domains");
+        await form.getByRole("textbox", { name: /^Code/ }).fill("binary_sensor");
+        await form.getByRole("textbox", { name: "Display name" }).fill("HTTP fixture");
+        const domain = await post("/domains/save", save);
+        assert.equal(domain.status(), 403);
+        assert.match(await domain.text(), /The form expired/);
       }
       return `Origin ${originClass}; Secure cookie available to URL: ${hasStoredSessionCookie}; no cookie sent; CSRF rejected the write and register stayed empty`;
     }
@@ -145,7 +159,7 @@ async function exercise(browser, mode, scheme, host) {
       await frame.getByRole("cell", { name: "classtestn2", exact: true }).waitFor();
       assert.equal((await post("/models/confirm", commit)).status(), 303);
       await frame.locator("main li").filter({ hasText: "classtest2" }).waitFor();
-      await frame.getByRole("link", { name: "Settings", exact: true }).click();
+      await frame.getByRole("navigation", { name: "Sections" }).getByRole("link", { name: "Settings", exact: true }).click();
       await frame.getByRole("link", { name: "Device classes", exact: true }).click();
       await frame.getByRole("link", { name: "Asset sequence suffix" }).click();
       await earlyPolicy("Asset sequence suffix");
@@ -177,7 +191,7 @@ async function exercise(browser, mode, scheme, host) {
       assert.equal(await frame.locator('td[data-label="Proposed identifier"]').innerText(), identifier);
       assert.equal((await post("/assets/confirm", confirmAsset)).status(), 303);
       await frame.getByRole("heading", { name: identifier, exact: true }).waitFor();
-      await frame.getByRole("link", { name: "Settings", exact: true }).click();
+      await frame.getByRole("navigation", { name: "Sections" }).getByRole("link", { name: "Settings", exact: true }).click();
       await frame.getByRole("link", { name: "Device classes", exact: true }).click();
       await frame.getByRole("link", { name: "Asset sequence suffix" }).click();
       await form.getByLabel("Minimum digit width").fill("1");
@@ -202,11 +216,61 @@ async function exercise(browser, mode, scheme, host) {
       assert.equal((await post("/assets/preview", reviewAsset)).status(), 200);
       await earlyPolicy("Confirm asset change");
       assert.equal((await post("/assets/confirm", confirmAsset)).status(), 303);
+      await frame.getByRole("navigation", { name: "Sections" }).getByRole("link", { name: "Settings", exact: true }).click();
+      await frame.getByRole("link", { name: "Domains", exact: true }).click();
+      await earlyPolicy("Domains");
+      await form.getByRole("textbox", { name: /^Code/ }).fill("binary_sensor");
+      await form.getByRole("textbox", { name: "Display name" }).fill("Browser Domain");
+      const domainSaved = await post("/domains/save", save);
+      assert.equal(domainSaved.status(), 303);
+      assert.equal((await domainSaved.request().allHeaders()).origin, origin);
+      await frame.getByRole("link", { name: "Models", exact: true }).click();
+      const ownerLink = frame.locator('tbody a[href*="/models/"]:not([href$="/edit"])').filter({ hasText: "classtestn2" });
+      const ownerPath = await ownerLink.getAttribute("href");
+      await ownerLink.click();
+      await frame.getByRole("link", { name: "Add definition", exact: true }).click();
+      await earlyPolicy("Add Expected Entity Definition");
+      await form.getByLabel("Name", { exact: true }).fill("Browser expected entity");
+      await form.getByLabel("Domain", { exact: true }).selectOption({ label: "Browser Domain · binary_sensor" });
+      const changeDefinition = () => form.getByRole("button", { name: "Review change" }).press("Enter");
+      await form.getByRole("textbox", { name: "Suffix", exact: true }).fill("bad_");
+      assert.equal((await post("/entity-definitions/new", changeDefinition)).status(), 409);
+      await earlyPolicy("Add Expected Entity Definition");
+      await frame.getByRole("alert").getByRole("link").press("Enter");
+      await form.getByRole("textbox", { name: "Suffix", exact: true }).fill("_fixture");
+      assert.equal((await post("/entity-definitions/new", changeDefinition)).status(), 200);
+      await earlyPolicy("Confirm add for Expected Entity Definition");
+      assert.equal((await post("/entity-impact/confirm", confirmAsset)).status(), 303);
+      await frame.getByRole("link", { name: "Retire", exact: true }).click();
+      await earlyPolicy("Retire Expected Entity Definition");
+      assert.equal((await post("/retire", changeDefinition)).status(), 200);
+      await earlyPolicy("Confirm retire for Expected Entity Definition");
+      assert.equal((await post("/entity-impact/confirm", confirmAsset)).status(), 303);
+      await frame.getByRole("link", { name: "Restore", exact: true }).click();
+      await earlyPolicy("Restore Expected Entity Definition");
+      assert.equal((await post("/restore", changeDefinition)).status(), 200);
+      assert.equal((await post("/entity-impact/confirm", confirmAsset)).status(), 303);
+      await frame.getByRole("link", { name: "View generated entities", exact: true }).click();
+      const expected = "binary_sensor." + identifier + "__fixture";
+      await frame.getByRole("link", { name: expected, exact: true }).click();
+      await frame.getByRole("heading", { name: "Identifier and lifecycle history" }).waitFor();
+      assert.equal(await frame.locator('form[method="post"]').count(), 0);
+      await frame.getByRole("link", { name: identifier, exact: true }).click();
+      await frame.getByRole("link", { name: "Retire asset", exact: true }).click();
+      assert.equal((await post("/save", () => form.getByRole("button", { name: "Confirm retirement" }).click())).status(), 200);
+      await earlyPolicy("Confirm asset change");
+      await frame.getByRole("heading", { name: "Expected Entity impact" }).waitFor();
+      assert.equal((await post("/assets/confirm", confirmAsset)).status(), 303);
+      await frame.getByRole("link", { name: "Reactivate asset" }).click();
+      assert.equal((await post("/assets/preview", reviewAsset)).status(), 200);
+      assert.equal((await post("/assets/confirm", confirmAsset)).status(), 303);
       await frame.getByRole("link", { name: "Delete asset" }).click();
       await earlyPolicy("Delete asset");
-      assert.equal((await post("/save", () => form.getByRole("button", { name: "Confirm deletion" }).click())).status(), 303);
+      assert.equal((await post("/save", () => form.getByRole("button", { name: "Confirm deletion" }).click())).status(), 200);
+      await earlyPolicy("Confirm asset change");
+      assert.equal((await post("/assets/confirm", confirmAsset)).status(), 303);
       await frame.getByText("No physical assets match these filters.").waitFor();
-      return `Origin ${originClass}; Settings, Models and Physical Assets writes and confirmations passed`;
+      return `Origin ${originClass}; Settings, Domains, Models, Definitions, Physical Assets and read-only Entities passed`;
     }
     return `Origin ${originClass}; Secure cookie sent; CRUD and cleanup passed`;
   } finally {

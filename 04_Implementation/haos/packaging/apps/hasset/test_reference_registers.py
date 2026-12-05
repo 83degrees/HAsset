@@ -31,10 +31,10 @@ class DatabaseTests(unittest.TestCase):
         self.sql(METADATA_SCHEMA)
         self.sql("INSERT INTO app_metadata VALUES ('initialized_at',?)", (marker,))
         self.sql("PRAGMA user_version=1")
-        self.assertEqual(initialize(self.path), 4)
+        self.assertEqual(initialize(self.path), 5)
         self.assertEqual(self.sql("SELECT value FROM app_metadata"), [(marker,)])
         self.assertEqual(self.sql("SELECT count(*) FROM manufacturers"), [(0,)])
-        self.assertEqual(initialize(self.path), 4)
+        self.assertEqual(initialize(self.path), 5)
 
     def test_migration_failure_rolls_back_to_exact_schema_one(self):
         marker = "2026-01-02T03:04:05+00:00"

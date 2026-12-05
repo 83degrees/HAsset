@@ -1,0 +1,96 @@
+{% extends "shell.html" %}
+{% from "entity_changes.html" import entity_impact %}
+{% block document_policy %}{% if active in ['models','settings'] %}<meta name="referrer" content="same-origin">{% endif %}{% endblock %}
+{% block content %}
+{% if notice %}<p role="status">{{ notice }}</p>{% endif %}
+{% if error %}<div class="error" role="alert">
+  {% if error.field and view == 'editor' %}<a href="#{{ error.field }}">{{ error }}</a>
+  {% else %}<p>{{ error }}</p>{% endif %}
+</div>{% endif %}
+
+{% if view == 'index' %}
+<form class="tools" method="get" action="{{ url_for('entity_index') }}">
+  <label>Search <input name="q" value="{{ filters.get('q','') }}"></label>
+  {% for field,label in [('manufacturer_id','Manufacturer'),('device_class_id','Device class'),('model_id','Owning Model'),('asset_id','Asset'),('domain','Domain')] %}
+  <label>{{ label }} <select name="{{ field }}">
+    <option value="">All</option>
+    {% for option in options[field] %}<option value="{{ option.id }}"{% if filters.get(field) == option.id %} selected{% endif %}>{{ option.label }}</option>{% endfor %}
+  </select></label>
+  {% endfor %}
+  <label>Status <select name="status">
+    {% for value in ('active','retired','all') %}<option value="{{ value }}"{% if filters.status == value %} selected{% endif %}>{{ value|capitalize }}</option>{% endfor %}
+  </select></label>
+  <label>Sort by <select name="sort">
+    {% for value,label in [('id','Expected entity ID'),('asset','Asset'),('name','Name'),('status','Status')] %}
+    <option value="{{ value }}"{% if filters.get('sort') == value %} selected{% endif %}>{{ label }}</option>
+    {% endfor %}
+  </select></label>
+  <label>Direction <select name="direction">
+    <option value="asc">Ascending</option><option value="desc"{% if filters.get('direction') == 'desc' %} selected{% endif %}>Descending</option>
+  </select></label>
+  <button>Apply filters</button>
+</form>
+<div class="table-wrap"><table>
+  <thead><tr><th scope="col">Expected entity ID</th><th scope="col">Asset</th><th scope="col">Name</th><th scope="col">Status</th></tr></thead>
+  <tbody>{% for row in rows %}<tr>
+    <td data-label="Expected entity ID"><a href="{{ url_for('entity_detail',entity_id=row.id) }}">{{ row.expected_entity_id }}</a></td>
+    <td data-label="Asset"><a href="{{ url_for('asset_detail',asset_id=row.asset_id) }}">{{ row.asset_identifier }}</a></td>
+    <td data-label="Name">{{ row.name }}</td><td data-label="Status">{{ row.status|capitalize }}</td>
+  </tr>{% else %}<tr><td colspan="4">No Expected Entities match this view.</td></tr>{% endfor %}</tbody>
+</table></div>
+{% if pages > 1 %}<nav aria-label="Entity pages">
+  {% if page > 1 %}<a href="{{ url_for('entity_index',page=page-1,**filters) }}">Previous page</a>{% endif %}
+  <span>Page {{ page }} of {{ pages }}</span>
+  {% if page < pages %}<a href="{{ url_for('entity_index',page=page+1,**filters) }}">Next page</a>{% endif %}
+</nav>{% endif %}
+
+{% elif view == 'detail' %}
+<p><a href="{{ url_for('entity_index') }}">Expected Entities</a></p>
+<dl>
+  <dt>Name</dt><dd>{{ entity.name }}</dd>
+  <dt>Description</dt><dd>{{ entity.description or '—' }}</dd>
+  <dt>Status</dt><dd>{{ entity.status|capitalize }}{% if entity.retired_at %} · {{ entity.retired_at }}{% endif %}</dd>
+  <dt>Asset</dt><dd><a href="{{ url_for('asset_detail',asset_id=entity.asset_id) }}">{{ entity.asset_identifier }}</a></dd>
+  <dt>Definition-owning Model</dt><dd><a href="{{ url_for('model_detail',model_id=entity.model_id,_anchor='expected-definitions') }}">{{ entity.model_identifier }}</a></dd>
+</dl>
+<h2>Identifier and lifecycle history</h2>
+<ul>{% for event in entity.history %}<li>
+  {{ event.event_kind|replace('_',' ')|capitalize }} · {{ event.cause|replace('_',' ') }} · <time>{{ event.occurred_at }}</time>
+  {% if event.prior_identifier %} · Previous {{ event.prior_identifier }}{% endif %}
+  {% if event.resulting_identifier %} · Result {{ event.resulting_identifier }}{% endif %}
+</li>{% endfor %}</ul>
+
+{% elif view == 'editor' %}
+<p><a href="{{ url_for('model_detail',model_id=model.id,_anchor='expected-definitions') }}">Back to {{ model.generated_identifier }}</a></p>
+{% if action == 'retire' %}<p>Retiring {{ definition.name }} freezes its current entity IDs and reserves its Domain and suffix.</p>
+{% elif action == 'restore' %}<p>Restoring {{ definition.name }} reapplies it to active assets and reuses existing entity identities.</p>{% endif %}
+<form class="editor" id="form" method="post" action="{{ url_for('entity_definition',model_id=model.id,definition_id=definition.id if definition else none,action=action) }}">
+  <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+  {% if definition %}<input type="hidden" name="revision" value="{{ values.get('revision') }}">{% endif %}
+  {% if action in ['create','edit'] %}
+  <label for="name">Name <input id="name" name="name" required value="{{ values.get('name') or '' }}"{% if error and error.field == 'name' %} aria-invalid="true"{% endif %}></label>
+  <label for="domain_id">Domain</label><select id="domain_id" name="domain_id" required{% if error and error.field == 'domain_id' %} aria-invalid="true"{% endif %}>
+    <option value="">Choose a Domain</option>
+    {% for domain in domains %}<option value="{{ domain.id }}"{% if values.get('domain_id') == domain.id %} selected{% endif %}>{{ domain.display_name }} · {{ domain.code }}</option>{% endfor %}
+  </select>
+  {% if not domains %}<p><a href="{{ url_for('register',name='domains') }}">Add a Domain in Settings</a></p>{% endif %}
+  <label for="suffix">Suffix <input id="suffix" name="suffix" aria-describedby="suffix-help" value="{{ values.get('suffix') or '' }}"{% if error and error.field == 'suffix' %} aria-invalid="true"{% endif %}></label>
+  <p id="suffix-help">Optional. Use lowercase letters, digits and underscores. End with a letter or digit.</p>
+  <label for="description">Description <textarea id="description" name="description">{{ values.get('description') or '' }}</textarea></label>
+  {% endif %}
+  <button>{{ 'Save or review changes' if action == 'edit' else 'Review change' }}</button>
+</form>
+
+{% elif view == 'preview' %}
+{% if command.kind == 'domain' %}<p>Proposed Domain code <strong>{{ command.values.code }}</strong>.</p>
+{% else %}<p>Definition <strong>{{ command.name }}</strong>.</p>{% endif %}
+{{ entity_impact(preview.entity_plan) }}
+<form method="post" id="form" action="{{ url_for('entity_confirm') }}">
+  <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+  <input type="hidden" name="preview" value="{{ token }}">
+  <button>Confirm change</button> <a href="{{ back }}">Cancel</a>
+</form>
+{% elif back %}
+<p><a href="{{ back }}">Return to the Domain form</a></p>
+{% endif %}
+{% endblock %}

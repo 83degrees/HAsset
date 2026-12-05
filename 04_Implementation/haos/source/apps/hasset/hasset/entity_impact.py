@@ -1,0 +1,225 @@
+"""Final namespace and lifecycle pass for Expected Entities."""
+
+from collections import defaultdict
+from datetime import UTC, datetime
+import re
+from uuid import uuid4
+
+from .catalogue import DOMAIN_CODE, ValidationError
+
+OBJECT_ID = re.compile(r"[a-z0-9](?:[a-z0-9_]*[a-z0-9])?")
+_DEFINITION_ROWS = """SELECT d.*, r.code AS domain_code, r.revision AS domain_revision
+    FROM expected_entity_definitions d JOIN domains r ON r.id=d.domain_id"""
+_LIVE_ROWS = """SELECT e.*, i.definition_id, d.model_id
+    FROM expected_entities e JOIN expected_entity_identities i ON i.id=e.id
+    JOIN expected_entity_definitions d ON d.id=i.definition_id"""
+_ASSET_ROWS = """SELECT id,model_id,sequence,generated_identifier,display_name,status,revision
+    FROM physical_assets"""
+
+
+def render_entity_id(definition, asset):
+    suffix = definition["suffix"]
+    code = definition["domain_code"]
+    obj = asset["generated_identifier"] + ("_" + suffix if suffix else "")
+    result = f"{code}.{obj}"
+    if len(result) > 255 or len(code) > 64 or not DOMAIN_CODE.fullmatch(code) or not OBJECT_ID.fullmatch(obj):
+        raise ValidationError(
+            f"Definition {definition['name']} and asset {asset['generated_identifier']} "
+            "must produce a valid entity ID of at most 255 characters."
+        )
+    return result
+
+
+def _restrictive_dependencies(db, table, ids, *, exclude=()):
+    if not ids:
+        return []
+    blockers = []
+    for (child,) in db.execute("SELECT name FROM sqlite_schema WHERE type='table' ORDER BY name"):
+        if child in exclude:
+            continue
+        for fk in db.execute("SELECT * FROM pragma_foreign_key_list(?)", (child,)):
+            if fk["table"] != table or fk["to"] not in (None, "id"):
+                continue
+            child_sql = '"' + child.replace('"', '""') + '"'
+            column = '"' + fk["from"].replace('"', '""') + '"'
+            for row_id in ids:
+                if db.execute(f"SELECT 1 FROM {child_sql} WHERE {column}=? LIMIT 1", (row_id,)).fetchone():
+                    blockers.append((child, row_id))
+    return blockers
+
+
+def plan_entities(db, targets=(), *, cause="identifier_impact", affected_models=(),
+                  definition=None, domain=None):
+    """Plan changes with final asset data and stable pair keys for proposed rows."""
+    definitions = {
+        row["id"]: dict(row) for row in db.execute(_DEFINITION_ROWS + " ORDER BY d.id")
+    }
+    if definition:
+        affected_models = (*affected_models, definition["model_id"])
+    if domain:
+        affected_models = (*affected_models, *(
+            row["model_id"] for row in definitions.values() if row["domain_id"] == domain["id"]
+        ))
+    live = {(row["asset_id"], row["definition_id"]): dict(row)
+            for row in db.execute(_LIVE_ROWS + " ORDER BY e.asset_id,i.definition_id")}
+    current_assets = {
+        row["id"]: dict(row) for row in db.execute(_ASSET_ROWS + " ORDER BY id")
+    }
+    intended = {
+        key: row for key, row in current_assets.items() if row["model_id"] in affected_models
+    }
+    intended.update((row["id"], row) for row in targets)
+    final_definitions = dict(definitions)
+    if definition:
+        final_definitions[definition["id"]] = definition
+    if domain:
+        final_definitions = {
+            key: dict(row, domain_code=domain["code"]) if row["domain_id"] == domain["id"] else row
+            for key, row in definitions.items()
+        }
+    by_asset = defaultdict(dict)
+    for (asset_id, definition_id), row in live.items():
+        by_asset[asset_id][definition_id] = row
+    active_by_model = defaultdict(set)
+    for key, row in final_definitions.items():
+        if row["status"] == "active":
+            active_by_model[row["model_id"]].add(key)
+    models = set(affected_models)
+    states = {pair: row["status"] for pair, row in live.items()}
+    changes = []
+    final = {pair: row["expected_entity_id"] for pair, row in live.items()}
+    for asset_id, asset in sorted(intended.items()):
+        models.add(asset["model_id"])
+        if asset_id in current_assets:
+            models.add(current_assets[asset_id]["model_id"])
+        existing = by_asset[asset_id]
+        inherited = active_by_model[asset["model_id"]] if asset["status"] == "active" else set()
+        for definition_id in sorted(existing.keys() | inherited):
+            pair = (asset_id, definition_id)
+            previous = existing.get(definition_id)
+            old = previous["expected_entity_id"] if previous else None
+            old_status = previous["status"] if previous else None
+            item = final_definitions[definition_id]
+            if asset["status"] == "deleted":
+                status, new, event = None, None, "deleted"
+                del final[pair]
+            elif definition_id in inherited:
+                status, new = "active", render_entity_id(item, asset)
+                event = (
+                    "created" if previous is None else
+                    "reactivated" if old_status == "retired" else
+                    "identifier_changed" if new != old else None
+                )
+                final[pair] = new
+            else:
+                status, new = "retired", old
+                event = "retired" if old_status == "active" else None
+            states[pair] = status
+            if event:
+                changes.append({
+                    "id": previous["id"] if previous else None,
+                    "asset_id": asset_id, "definition_id": definition_id,
+                    "asset": asset["generated_identifier"], "definition": item["name"],
+                    "old": old, "new": new, "old_status": old_status, "status": status,
+                    "event": event, "cause": "identifier_impact" if event == "identifier_changed" else cause,
+                    "revision": previous["revision"] + 1 if previous else 1,
+                })
+    holders = {}
+    for pair, identifier in sorted(final.items()):
+        other = holders.setdefault(identifier, pair)
+        if other != pair:
+            labels = []
+            for asset_id, definition_id in (other, pair):
+                asset = intended.get(asset_id, current_assets.get(asset_id))
+                item = final_definitions[definition_id]
+                labels.append(f"{item['name']} on {asset['generated_identifier']} ({states[(asset_id, definition_id)]}, asset {asset_id})")
+            raise ValidationError(f"Expected entity ID {identifier} is claimed by {' and '.join(labels)}. Resolve the collision before saving.")
+    candidates = {identifier for row in changes for identifier in (row["new"], row["old"]) if identifier}
+    for asset_id, asset in sorted(intended.items()):
+        if asset["status"] == "deleted":
+            children = sorted(row["id"] for row in by_asset[asset_id].values())
+            blockers = _restrictive_dependencies(db, "physical_assets", [asset_id],
+                                                 exclude=("expected_entities",))
+            blockers.extend(_restrictive_dependencies(db, "expected_entities", children))
+            if blockers:
+                raise ValidationError("This asset or a generated entity has dependencies. Remove them or retire the asset.")
+    relevant_definitions = [
+        row for row in final_definitions.values() if row["model_id"] in models
+    ]
+    counts = {event: sum(row["event"] == event for row in changes)
+              for event in ("created", "retired", "reactivated", "deleted")}
+    counts["identifier_changed"] = sum(
+        row["old"] is not None and row["new"] is not None and row["old"] != row["new"]
+        for row in changes
+    )
+    model_inputs = [
+        dict(row) for row in db.execute(
+            """SELECT id,revision,manufacturer_id,device_class_id,generated_identifier
+               FROM models ORDER BY id"""
+        ) if row["id"] in models
+    ]
+    return {
+        "changes": changes, "counts": counts, "models": model_inputs,
+        "assets": [[current_assets.get(key), value] for key, value in sorted(intended.items())],
+        "definitions": [dict(current=definitions.get(row["id"]), final=row)
+                        for row in sorted(relevant_definitions, key=lambda item: item["id"])],
+        "holders": [row for pair, row in sorted(live.items())
+                    if pair[0] in intended or row["expected_entity_id"] in candidates],
+    }
+
+
+def stage_entities(db, plan):
+    nonce = uuid4().hex
+    for row in plan["changes"]:
+        if row["id"] and row["new"] is not None and row["old"] != row["new"]:
+            db.execute("UPDATE expected_entities SET expected_entity_id=? WHERE id=?",
+                       (f"__hasset_rekey__entity_{nonce}_{row['id']}", row["id"]))
+
+
+def finish_entities(db, plan, *, definition_id=None, now=None):
+    now = now or datetime.now(UTC).isoformat()
+    for row in plan["changes"]:
+        entity_id = row["id"]
+        if row["event"] == "deleted":
+            db.execute("DELETE FROM expected_entities WHERE id=?", (entity_id,))
+        elif row["event"] == "created":
+            entity_id = str(uuid4())
+            owner = definition_id if row["definition_id"] == "new" else row["definition_id"]
+            db.execute("INSERT INTO expected_entity_identities VALUES (?,?,?,?)",
+                       (entity_id, row["asset_id"], owner, now))
+            db.execute(
+                """INSERT INTO expected_entities (id,asset_id,expected_entity_id,status)
+                   VALUES (?,?,?,'active')""", (entity_id, row["asset_id"], row["new"]),
+            )
+        else:
+            db.execute(
+                """UPDATE expected_entities SET expected_entity_id=?,status=?,retired_at=?,revision=?
+                   WHERE id=?""", (row["new"], row["status"],
+                                   now if row["status"] == "retired" else None,
+                                   row["revision"], entity_id),
+            )
+        db.execute("INSERT INTO expected_entity_events VALUES (?,?,?,?,?,?,?)",
+                   (entity_id, row["revision"], row["event"], row["cause"], now, row["old"], row["new"]))
+
+
+def verify_entities(db):
+    """Check committed candidates against current ownership and rendering inputs."""
+    assets = {row["id"]: row for row in db.execute(_ASSET_ROWS)}
+    definitions = {row["id"]: row for row in db.execute(_DEFINITION_ROWS)}
+    for row in db.execute(_LIVE_ROWS):
+        if row["expected_entity_id"].startswith("__hasset_rekey__"):
+            raise ValidationError("The expected entity identifier update did not complete safely.")
+        if row["status"] == "active":
+            asset = assets[row["asset_id"]]
+            item = definitions[row["definition_id"]]
+            if (asset["status"] != "active" or item["status"] != "active"
+                    or item["model_id"] != asset["model_id"]
+                    or row["expected_entity_id"] != render_entity_id(item, asset)):
+                raise ValidationError("Expected entities do not match current asset inheritance.")
+    if db.execute(
+        """SELECT 1 FROM physical_assets a JOIN expected_entity_definitions d ON d.model_id=a.model_id
+           LEFT JOIN expected_entity_identities i ON i.asset_id=a.id AND i.definition_id=d.id
+           LEFT JOIN expected_entities e ON e.id=i.id AND e.status='active'
+           WHERE a.status='active' AND d.status='active' AND e.id IS NULL LIMIT 1"""
+    ).fetchone():
+        raise ValidationError("Expected entities are missing for a current asset definition.")

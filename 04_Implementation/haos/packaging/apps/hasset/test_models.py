@@ -10,9 +10,10 @@ from unittest.mock import patch
 
 from hasset.assets import AssetCatalogue
 from hasset.catalogue import Catalogue, ValidationError
-from hasset.database import DatabaseError, METADATA_SCHEMA, SCHEMA_2, initialize
+from hasset.database import DatabaseError, METADATA_SCHEMA, SCHEMA_2, connect, initialize
 from hasset.models import ModelCatalogue, canonical_decimal, render_number
 from hasset.web import create_app
+from hasset.entities import EntityCatalogue
 
 
 class ModelTests(unittest.TestCase):
@@ -20,7 +21,7 @@ class ModelTests(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.path = Path(temporary.name) / "hasset.sqlite3"
-        self.assertEqual(initialize(self.path), 4)
+        self.assertEqual(initialize(self.path), 5)
         self.catalogue = Catalogue(self.path)
         self.models = ModelCatalogue(self.path)
         self.manufacturer = self.catalogue.save_register(
@@ -119,6 +120,28 @@ class ModelTests(unittest.TestCase):
         self.assertEqual(model["revision"], 2)
         self.assertEqual([row["prior_identifier"] for row in history], ["lightacme0012no"])
 
+    def add_entity_definitions(self, model_ids):
+        entities = EntityCatalogue(self.path)
+        domain = self.catalogue.save_register("domains", {
+            "code": "binary_sensor", "display_name": "Permutation fixture",
+        })
+        for model_id in model_ids:
+            entities.commit(entities.preview({
+                "kind": "definition", "model_id": model_id, "definition_id": None,
+                "action": "create", "domain_id": domain, "name": "Fixture",
+            }))
+        return entities
+
+    def assert_entity_permutation(self, entities, asset_ids, old, new):
+        with connect(self.path) as db:
+            for asset_id, prior, final in zip(asset_ids, old, new, strict=True):
+                entity_id, = db.execute("SELECT id FROM expected_entities WHERE asset_id=?", (asset_id,)).fetchone()
+                row = entities.get(entity_id)
+                self.assertEqual(row["revision"], 2)
+                self.assertEqual(row["expected_entity_id"], "binary_sensor." + final + "_1")
+                self.assertEqual(row["history"][0]["prior_identifier"], "binary_sensor." + prior + "_1")
+                self.assertEqual(row["history"][0]["resulting_identifier"], row["expected_entity_id"])
+
     def test_mask_preview_rekeys_identifier_swap_atomically(self):
         first = self.definition("first", "text", 0, is_required="1")
         self.models.save_mask(
@@ -133,6 +156,7 @@ class ModelTests(unittest.TestCase):
         one = self.models.commit_preview(self.models.preview(self.command(1, {first: "2"})))
         two = self.models.commit_preview(self.models.preview(self.command(2, {first: "1"})))
         assets, asset_ids = self.assets_for_rekey([one, two])
+        entities = self.add_entity_definitions([one, two])
         header, _ = self.models.mask(self.device_class)
         proposed = [
             {"component_kind": "device_class_code"},
@@ -146,6 +170,8 @@ class ModelTests(unittest.TestCase):
         self.assertEqual(self.models.get(two)[0]["generated_identifier"], "lightacme12")
         self.assertEqual([assets.get(asset)["generated_identifier"] for asset in asset_ids],
                          ["lightacme21_1", "lightacme12_1"])
+        self.assert_entity_permutation(entities, asset_ids,
+                                       ["lightacme12", "lightacme21"], ["lightacme21", "lightacme12"])
         with closing(sqlite3.connect(self.path)) as db:
             self.assertEqual(db.execute("SELECT count(*) FROM models WHERE generated_identifier GLOB '__hasset_rekey__*'").fetchone(), (0,))
             self.assertEqual(db.execute("SELECT count(*) FROM model_identifier_history").fetchone(), (2,))
@@ -185,6 +211,7 @@ class ModelTests(unittest.TestCase):
         ]
         before = [self.models.get(model_id)[0]["generated_identifier"] for model_id in ids]
         assets, asset_ids = self.assets_for_rekey(ids)
+        entities = self.add_entity_definitions(ids)
         preview = self.models.preview_mask(self.device_class, [
             *prefix, {"component_kind": "attribute", "attribute_definition_id": replacement}, number,
         ], 1)
@@ -199,6 +226,7 @@ class ModelTests(unittest.TestCase):
         self.assertEqual([row["history"][0]["prior_identifier"] for row in asset_records],
                          [identifier + "_1" for identifier in before])
         self.assertEqual([row["revision"] for row in asset_records], [2, 2, 2])
+        self.assert_entity_permutation(entities, asset_ids, before, [before[2], *before[:2]])
 
     def test_mask_preview_names_collisions_with_unchanged_models(self):
         original = self.definition("original", "text", 0, is_required="1")
@@ -423,8 +451,8 @@ class ModelTests(unittest.TestCase):
                    VALUES ('reference','test','Synthetic range',?,?)""", (-(2**63), 2**63 - 1),
             )
             db.execute("PRAGMA user_version=2")
-        self.assertEqual(initialize(source), 4)
-        self.assertEqual(initialize(source), 4)
+        self.assertEqual(initialize(source), 5)
+        self.assertEqual(initialize(source), 5)
         with closing(sqlite3.connect(source)) as db:
             self.assertEqual(db.execute("SELECT value FROM app_metadata").fetchone(), (marker,))
             self.assertEqual(db.execute("SELECT model_number_min,model_number_max FROM manufacturers").fetchone(), (-(2**63), 2**63 - 1))
@@ -454,7 +482,7 @@ class ModelTests(unittest.TestCase):
             self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (2,))
             self.assertEqual(db.execute("SELECT value FROM app_metadata").fetchone(), (marker,))
             self.assertNotIn("numeric_min", {row[1] for row in db.execute("PRAGMA table_info(device_class_attribute_definitions)")})
-        self.assertEqual(initialize(source), 4)
+        self.assertEqual(initialize(source), 5)
 
     def test_rekey_failure_rolls_back_the_mask_and_identifier(self):
         self.mask()
