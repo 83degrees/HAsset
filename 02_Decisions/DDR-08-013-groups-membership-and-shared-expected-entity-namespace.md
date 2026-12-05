@@ -2,7 +2,7 @@
 
 ## Status
 
-`Proposed`
+`Accepted`
 
 ## Decision
 
@@ -49,4 +49,4 @@ One Group record and one shared namespace express the product model directly and
 
 ## Supersedes
 
-On acceptance, supersedes [DDR-08-001](DDR-08-001-stable-asset-identity-and-configurable-naming.md)'s logical-Group identity and membership decision only. Its physical-asset identity, configurable Model naming, permanent sequence reservations and immutable-ID decisions continue through their later accepted refinements. Extends [DDR-08-012](DDR-08-012-model-owned-expected-entities.md) with Group-derived sources and a shared current-ID reservation while preserving Model-owned definitions and asset inheritance.
+Supersedes [DDR-08-001](DDR-08-001-stable-asset-identity-and-configurable-naming.md)'s logical-Group identity and membership decision only. Its physical-asset identity, configurable Model naming, permanent sequence reservations and immutable-ID decisions continue through their later accepted refinements. Extends [DDR-08-012](DDR-08-012-model-owned-expected-entities.md) with Group-derived sources and a shared current-ID reservation while preserving Model-owned definitions and asset inheritance.

@@ -4,7 +4,7 @@
 
 `Superseded`
 
-[DDR-08-012](DDR-08-012-model-owned-expected-entities.md) supersedes the primary/secondary entity naming decision. [DDR-08-013](DDR-08-013-groups-membership-and-shared-expected-entity-namespace.md) proposes to supersede the logical-Group identity and membership decision on acceptance. The other decisions in this record carry forward.
+[DDR-08-012](DDR-08-012-model-owned-expected-entities.md) supersedes the primary/secondary entity naming decision. [DDR-08-013](DDR-08-013-groups-membership-and-shared-expected-entity-namespace.md) supersedes the logical-Group identity and membership decision. The other decisions in this record carry forward.
 
 ## Decision
 
