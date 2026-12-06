@@ -115,10 +115,10 @@
     {% if targets %}
     <form method="post" action="{{ url_for('ha_association_preview',kind=kind,identifier=row.id) }}">
       <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
-      <label>Expected record
-      <select name="target" required><option value="">Choose a record</option>
+      <label for="ha-expected-record">Expected record</label>
+      <select id="ha-expected-record" name="target" required><option value="">Choose a record</option>
         {% for option in targets %}<option value="{{ option.kind }}:{{ option.id }}">{{ option.identifier }} · {{ option.name }}</option>{% endfor %}
-      </select></label>
+      </select>
       {% if not row.association_id %}<button type="submit" name="action" value="create">Review association</button>{% endif %}
       <button type="submit" name="action" value="reassign">Review reassignment</button>
     </form>
@@ -141,11 +141,11 @@
 {% else %}
   <form method="get" action="{{ url_for('ha_register',kind=kind) }}">
     <label>Search <input name="q" value="{{ filters.q }}" maxlength="128"></label>
-    <label>View <select name="preset">
+    <label for="ha-view">View</label> <select id="ha-view" name="preset">
       {% for value, label in [('current','Present'),('missing','Missing'),('history','Previous epochs')] + ([('discovery','Discovery')] if kind != 'integrations' else []) %}
       <option value="{{ value }}"{% if filters.preset == value %} selected{% endif %}>{{ label }}</option>
       {% endfor %}
-    </select></label>
+    </select>
     <label>Scope <select name="scope"><option value="">All</option>
       <option value="in"{% if filters.scope == 'in' %} selected{% endif %}>In scope</option>
       <option value="out"{% if filters.scope == 'out' %} selected{% endif %}>Out of scope</option>

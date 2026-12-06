@@ -658,10 +658,8 @@ The supported Supervisor TCP proxy authenticates App access and connects upstrea
 
 The following are intentionally unresolved and are not implementation authority:
 
-- supported Home Assistant APIs, authentication path, registry fields and stable correlation identifiers;
-- group-membership and nested-group capability detection;
-- exact base image digest, dependency pins and package manifest content for the implementation candidate;
-- Home Assistant associations and their schemas;
+- support for Home Assistant release lines, read surfaces and Group types beyond the v0.7 discovery contract;
+- candidate build identity and environment-specific evidence, recorded for each exact implementation candidate;
 - asset-level Expected Entity inheritance exceptions;
 - broader mask-component or text-validation capabilities beyond the closed Models rules, which require a separate design increment if evidence establishes a need;
 - stable target environment and candidate-specific deployment, persistence and recovery evidence;

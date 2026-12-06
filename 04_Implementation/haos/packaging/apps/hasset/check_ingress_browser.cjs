@@ -370,11 +370,12 @@ async function exercise(browser, mode, scheme, host) {
       assert.equal((await refreshHA()).status(), 303);
       await waitForHA(/Stale observation/);
       await frame.getByRole("link", {name: "HA Devices"}).click();
-      await frame.getByLabel("View", {exact: true}).selectOption("discovery");
+      await frame.getByRole("heading", {name: "HA Devices", exact: true}).waitFor();
+      await frame.getByRole("combobox", {name: "View", exact: true}).selectOption("discovery");
       await frame.getByRole("button", {name: "Apply", exact: true}).click();
       await frame.getByRole("link", {name: "Child", exact: true}).click();
       const expectedOption = frame.getByRole("option", {name: new RegExp("^" + identifier + " ")});
-      await frame.getByLabel("Expected record", {exact: true}).selectOption(await expectedOption.getAttribute("value"));
+      await frame.getByRole("combobox", {name: "Expected record", exact: true}).selectOption(await expectedOption.getAttribute("value"));
       assert.equal((await post("/association", () =>
         frame.getByRole("button", {name: "Review association", exact: true}).click())).status(), 200);
       await earlyPolicy("Review association");
