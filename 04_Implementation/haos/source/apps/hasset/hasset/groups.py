@@ -1,6 +1,7 @@
 """Group commands and typed direct membership."""
 
 from collections import Counter, defaultdict, deque
+from contextlib import nullcontext
 from datetime import UTC, datetime
 import sqlite3
 from uuid import uuid4
@@ -217,9 +218,9 @@ class GroupCatalogue:
         except sqlite3.IntegrityError as error:
             raise translated(error) from None
 
-    def commit(self, preview):
+    def commit(self, preview, *, db=None):
         try:
-            with connect(self.path, write=True) as db:
+            with (connect(self.path, write=True) if db is None else nullcontext(db)) as db:
                 command, result = self._plan(db, preview["command"])
                 if snapshot_digest(command, result) != preview["digest"]:
                     raise ValidationError("This preview is stale. Review the recalculated change.")
@@ -231,6 +232,7 @@ class GroupCatalogue:
                     Catalogue(self.path)._save_register(
                         command["table"], command["values"], command["reference_id"], impact_db=db,
                     )
+                preview["observation_evidence"] = result.get("observation_evidence")
                 return finish_groups(db, result, now) or command.get("group_id")
         except sqlite3.IntegrityError as error:
             raise translated(error) from None

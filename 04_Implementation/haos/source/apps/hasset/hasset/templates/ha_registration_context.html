@@ -1,0 +1,23 @@
+{% macro association_context(observation, kind, pairing_asset=none) %}
+{% if observation %}
+  <p>Registering from <a href="{{ url_for('ha_detail',kind=kind,identifier=observation.id) }}">{{ observation.display_name }}</a>.
+  Confirmation also creates its association.</p>
+  <input type="hidden" name="observation_id" value="{{ observation.id }}">
+  {% if pairing_asset %}<input type="hidden" name="pairing_asset" value="{{ pairing_asset }}">{% endif %}
+{% endif %}
+{% endmacro %}
+
+{% macro association_impact(preview) %}
+{% if preview.pair %}
+  <section aria-labelledby="paired-association">
+    <h2 id="paired-association">Association to create</h2>
+    <p>{{ preview.pair_view.observed.display_name }} ({{ preview.pair_view.observed.identifier }}) to
+      {{ preview.pair.identifier }}. Both changes will be saved together.</p>
+    <p>Generation {{ preview.pair_view.generation }} ·
+      <time datetime="{{ preview.pair_view.captured_at }}">{{ preview.pair_view.captured_at }}</time>.</p>
+    {% if preview.pair_view.freshness == 'stale' %}
+      <p role="alert">This observation is stale. Home Assistant may have changed since capture.</p>
+    {% endif %}
+  </section>
+{% endif %}
+{% endmacro %}

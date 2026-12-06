@@ -57,9 +57,12 @@ jobs:
           SCHEMA_THREE: c93740c512172bf58cc660dc4bde8c2f368d0480
           SCHEMA_FOUR: c194c6d3e45c851024b751d93fa6d31ecda2ddd4
           SCHEMA_FIVE: 6165c75d99456abc12ba31a28d2c600fdd46b8e4
+          SCHEMA_SIX: 2609e0c1fcef34fbf49f2438a0171ee29fcb7677
+          SCHEMA_SEVEN: d2dda90404c8477ba204b619576288a477e0b178
+          BETA_TWO: dd5160676d853cd0059cd55c3ad6078ab9ce9429
         run: |
           set -euo pipefail
-          git fetch --no-tags --depth=1 origin "$FOUNDATION" "$FAILED_BETA" "$SCHEMA_TWO" "$SCHEMA_THREE" "$SCHEMA_FOUR" "$SCHEMA_FIVE"
+          git fetch --no-tags --depth=1 origin "$FOUNDATION" "$FAILED_BETA" "$SCHEMA_TWO" "$SCHEMA_THREE" "$SCHEMA_FOUR" "$SCHEMA_FIVE" "$SCHEMA_SIX" "$SCHEMA_SEVEN" "$BETA_TWO"
           build_fixture() {
             local sha="$1" name="$2" directory
             directory="$(mktemp -d "$RUNNER_TEMP/hasset-fixture.XXXXXX")"
@@ -72,5 +75,46 @@ jobs:
           build_fixture "$SCHEMA_THREE" hasset-schema3-check
           build_fixture "$SCHEMA_FOUR" hasset-schema4-check
           build_fixture "$SCHEMA_FIVE" hasset-schema5-check
+          build_fixture "$SCHEMA_SIX" hasset-schema6-check
+          build_fixture "$SCHEMA_SEVEN" hasset-schema7-check
+          build_fixture "$BETA_TWO" hasset-beta-two-check
       - name: Compare migrations and smoke-test Ingress and persistence
         run: bash "$CHECKS/smoke.sh" "$PWD/$CHECKS"
+
+  browser:
+    name: Two-hop Ingress / Chromium and WebKit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      APP: 04_Implementation/haos/source/apps/hasset
+      CHECKS: 04_Implementation/haos/packaging/apps/hasset
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238 # v6.2.0
+        with:
+          node-version: "24"
+      - name: Install locked App dependencies and test browsers
+        run: |
+          python -m venv "$RUNNER_TEMP/hasset-browser-venv"
+          "$RUNNER_TEMP/hasset-browser-venv/bin/python" -m pip install \
+            --only-binary=:all: --require-hashes -r "$APP/requirements.lock"
+          npm install --prefix "$RUNNER_TEMP/hasset-browser" --ignore-scripts --no-save --no-package-lock playwright@1.65.2
+          node "$RUNNER_TEMP/hasset-browser/node_modules/playwright/cli.js" install --with-deps chromium webkit
+      - name: Exercise supported browser paths over two Ingress hops
+        run: |
+          set -euo pipefail
+          export ASTV_PY="$RUNNER_TEMP/hasset-browser-venv/bin/python"
+          export ASTV_PLAYWRIGHT="$RUNNER_TEMP/hasset-browser/node_modules/playwright"
+          export ASTV_LAN_IPV4="$(hostname -I | awk '{print $1}')"
+          test -n "$ASTV_LAN_IPV4"
+          export ASTV_CERT="$RUNNER_TEMP/hasset-browser.crt" ASTV_KEY="$RUNNER_TEMP/hasset-browser.key"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=HAsset fixture" \
+            -addext "subjectAltName=IP:127.0.0.1,IP:$ASTV_LAN_IPV4" \
+            -keyout "$ASTV_KEY" -out "$ASTV_CERT"
+          PYTHONPATH="$PWD/$APP" node "$CHECKS/check_ingress_browser.cjs"

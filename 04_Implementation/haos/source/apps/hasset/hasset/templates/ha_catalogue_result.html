@@ -1,0 +1,7 @@
+{% extends "shell.html" %}
+{% from "group_changes.html" import group_impact %}
+{% block content %}
+<p role="status">{{ message.message }}</p>
+{{ group_impact({"observation_evidence": message.evidence}) }}
+<a href="{{ destination }}">Continue to the catalogue</a>
+{% endblock %}

@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 from hasset.assets import AssetCatalogue
 from hasset.catalogue import Catalogue, ValidationError
-from hasset.database import DatabaseError, METADATA_SCHEMA, SCHEMA_2, connect, initialize
+from hasset.database import SCHEMA_VERSION, DatabaseError, METADATA_SCHEMA, SCHEMA_2, connect, initialize
 from hasset.models import ModelCatalogue, canonical_decimal, render_number
 from hasset.web import create_app
 from hasset.entities import EntityCatalogue
@@ -21,7 +21,7 @@ class ModelTests(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.path = Path(temporary.name) / "hasset.sqlite3"
-        self.assertEqual(initialize(self.path), 6)
+        self.assertEqual(initialize(self.path), SCHEMA_VERSION)
         self.catalogue = Catalogue(self.path)
         self.models = ModelCatalogue(self.path)
         self.manufacturer = self.catalogue.save_register(
@@ -451,8 +451,8 @@ class ModelTests(unittest.TestCase):
                    VALUES ('reference','test','Synthetic range',?,?)""", (-(2**63), 2**63 - 1),
             )
             db.execute("PRAGMA user_version=2")
-        self.assertEqual(initialize(source), 6)
-        self.assertEqual(initialize(source), 6)
+        self.assertEqual(initialize(source), SCHEMA_VERSION)
+        self.assertEqual(initialize(source), SCHEMA_VERSION)
         with closing(sqlite3.connect(source)) as db:
             self.assertEqual(db.execute("SELECT value FROM app_metadata").fetchone(), (marker,))
             self.assertEqual(db.execute("SELECT model_number_min,model_number_max FROM manufacturers").fetchone(), (-(2**63), 2**63 - 1))
@@ -482,7 +482,7 @@ class ModelTests(unittest.TestCase):
             self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (2,))
             self.assertEqual(db.execute("SELECT value FROM app_metadata").fetchone(), (marker,))
             self.assertNotIn("numeric_min", {row[1] for row in db.execute("PRAGMA table_info(device_class_attribute_definitions)")})
-        self.assertEqual(initialize(source), 6)
+        self.assertEqual(initialize(source), SCHEMA_VERSION)
 
     def test_rekey_failure_rolls_back_the_mask_and_identifier(self):
         self.mask()

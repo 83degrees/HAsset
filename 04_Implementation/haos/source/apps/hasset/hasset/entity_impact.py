@@ -6,6 +6,7 @@ from uuid import uuid4
 
 from .catalogue import DOMAIN_CODE, ValidationError
 from .group_impact import OBJECT_ID, finish_groups, plan_group_impact, stage_groups
+from .ha_catalogue_impact import association_dependency
 
 _DEFINITION_ROWS = """SELECT d.*, r.code AS domain_code, r.revision AS domain_revision
     FROM expected_entity_definitions d JOIN domains r ON r.id=d.domain_id"""
@@ -159,8 +160,24 @@ def plan_entities(db, targets=(), *, cause="identifier_impact", affected_models=
                FROM models ORDER BY id"""
         ) if row["id"] in models
     ]
+    ha_dependencies = []
+    for pair, row in sorted(live.items()):
+        final_definition = final_definitions[pair[1]]
+        changed = final.get(pair) != row["expected_entity_id"]
+        domain_changed = final_definition["domain_code"] != definitions[pair[1]]["domain_code"]
+        if changed or domain_changed or states[pair] != row["status"]:
+            final_id = final.get(pair)
+            if domain_changed and final_id is not None:
+                final_id = final_definition["domain_code"] + "." + final_id.partition(".")[2]
+            dependency = association_dependency(
+                db, "asset", row["id"], final_id,
+                enforce_domain=domain_changed or (row["status"] == "retired" and states[pair] == "active"),
+            )
+            if dependency:
+                ha_dependencies.append(dependency)
     return {
         "changes": changes, "counts": counts, "models": model_inputs,
+        "ha_dependencies": ha_dependencies,
         "groups": plan_group_impact(
             db, reference=("domains", domain) if domain else None,
             change=group_change, entity_changes=changes,

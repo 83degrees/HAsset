@@ -4,6 +4,9 @@ from flask import abort, render_template, request, url_for
 from itsdangerous import BadSignature, URLSafeTimedSerializer
 
 from .catalogue import REGISTER_LABELS, ValidationError
+from .ha_catalogue_impact import catalogue_result, identifier_evidence_for_record
+from .ha_registers import catalogue_links
+from .ha_registration import commit_registration, pair_preview, registration_source, repreview_pair
 from .groups import GroupCatalogue
 
 _ACTIONS = {"create": "Add", "edit": "Edit", "retire": "Retire",
@@ -37,7 +40,9 @@ def register_group_routes(app, path, page_context, completed, bind_preview, load
         group = groups.get(group_id)
         if group is None:
             abort(404)
-        return screen(group["group_identifier"], "detail", group=group)
+        links = catalogue_links(path, "group", group_id, group["status"], group["expected_entity_id"])
+        evidence = identifier_evidence_for_record(path, "group", group_id, group["expected_entity_id"])
+        return screen(group["group_identifier"], "detail", group=group, links=links, evidence=evidence)
 
     def editor(group_id, action, *, values=None, error=None):
         group = groups.get(group_id) if group_id else None
@@ -50,7 +55,10 @@ def register_group_routes(app, path, page_context, completed, bind_preview, load
             (action in ("edit", "retire") and group["status"] != "active")
         ):
             abort(409, description="Choose an action available for the Group’s current status.")
+        observation_id = (values or request.args).get("observation_id")
+        observation = registration_source(path, "entities", observation_id)
         return screen(f"{_ACTIONS[action]} Group", "editor", group=group, action=action,
+                      observation=observation,
                       options=groups.options(), values=values if values is not None else group or {},
                       error=error, code=409 if error else 200)
 
@@ -63,7 +71,11 @@ def register_group_routes(app, path, page_context, completed, bind_preview, load
             return editor(group_id, action)
         values = request.form.to_dict()
         try:
-            preview = groups.save_group(dict(values, group_id=group_id, action=action))
+            command = dict(values, group_id=group_id, action=action)
+            if values.get("observation_id"):
+                preview = pair_preview(path, groups.preview(command), "group", values["observation_id"])
+            else:
+                preview = groups.save_group(command)
         except ValidationError as error:
             return editor(group_id, action, values=values, error=error)
         if preview is None:
@@ -132,7 +144,8 @@ def register_group_routes(app, path, page_context, completed, bind_preview, load
             back = url_for("register", name=command["table"], edit=command["reference_id"])
             title = f"Confirm {REGISTER_LABELS[command['table']].lower()} code change"
         else:
-            back = url_for("group_editor", group_id=command["group_id"], action=command["action"])
+            back = url_for("group_editor", group_id=command["group_id"], action=command["action"],
+                           observation_id=preview.get("pair", {}).get("observation_id"))
             title = f"Confirm {_ACTIONS[command['action']].lower()} Group"
         return screen(title, "preview", preview=preview, command=command, back=back,
                       active=active, error=error, code=409 if error else 200,
@@ -150,10 +163,11 @@ def register_group_routes(app, path, page_context, completed, bind_preview, load
         try:
             if expired:
                 raise ValidationError("The preview expired. Review the recalculated change.")
-            group_id = groups.commit(preview)
+            group_id = commit_registration(path, preview, groups.commit)
         except ValidationError as error:
             try:
                 refreshed = groups.preview(command)
+                repreview_pair(path, preview, refreshed)
             except ValidationError:
                 if kind == "membership":
                     return membership_editor(command["group_id"], selected=command["members"],
@@ -161,14 +175,15 @@ def register_group_routes(app, path, page_context, completed, bind_preview, load
                 if kind == "reference":
                     return render_register(command["table"], error=error, values=command["values"],
                                            status=409, edit_id=command["reference_id"])
-                return editor(command["group_id"], command["action"], values=command, error=error)
+                values = dict(command, observation_id=preview.get("pair", {}).get("observation_id"))
+                return editor(command["group_id"], command["action"], values=values, error=error)
             return review(refreshed, error=error)
         if kind == "reference":
-            return completed("register", "Reference saved.", name=command["table"], edit=command["reference_id"])
+            return completed("register", catalogue_result("Reference saved.", preview.get("observation_evidence")), name=command["table"], edit=command["reference_id"])
         if kind == "group" and command["action"] == "delete":
             return completed("group_index", "Group deleted.")
         message = "Direct memberships saved." if kind == "membership" else "Group saved."
-        return completed("group_detail", message, group_id=group_id)
+        return completed("group_detail", catalogue_result(message, preview.get("observation_evidence")), group_id=group_id)
 
     def preview_reference(table, reference_id, values):
         preview = groups.preview(dict(kind="reference", table=table, reference_id=reference_id, values=values))

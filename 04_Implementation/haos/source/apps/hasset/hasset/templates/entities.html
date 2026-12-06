@@ -1,4 +1,6 @@
 {% extends "shell.html" %}
+{% from "ha_registration_context.html" import association_context, association_impact %}
+{% from "group_changes.html" import group_impact %}
 {% from "entity_changes.html" import entity_impact %}
 {% from "group_changes.html" import collision_links, containing_groups %}
 {% block document_policy %}{% if active in ['models','settings'] %}<meta name="referrer" content="same-origin">{% endif %}{% endblock %}
@@ -62,6 +64,8 @@
   <dt>Asset</dt><dd><a href="{{ url_for('asset_detail',asset_id=entity.asset_id) }}">{{ entity.asset_identifier }}</a></dd>
   <dt>Definition-owning Model</dt><dd><a href="{{ url_for('model_detail',model_id=entity.model_id,_anchor='expected-definitions') }}">{{ entity.model_identifier }}</a></dd>
 </dl>
+{% include "ha_catalogue_links.html" %}
+{% if evidence and evidence.warnings %}{{ group_impact({"observation_evidence": evidence}) }}{% endif %}
 <h2>Identifier and lifecycle history</h2>
 <ul>{% for event in entity.history %}<li>
   {{ event.event_kind|replace('_',' ')|capitalize }} · {{ event.cause|replace('_',' ') }} · <time>{{ event.occurred_at }}</time>
@@ -75,6 +79,7 @@
 {% if action == 'retire' %}<p>Retiring {{ definition.name }} freezes its current entity IDs and reserves its Domain and suffix.</p>
 {% elif action == 'restore' %}<p>Restoring {{ definition.name }} reapplies it to active assets and reuses existing entity identities.</p>{% endif %}
 <form class="editor" id="form" method="post" action="{{ url_for('entity_definition',model_id=model.id,definition_id=definition.id if definition else none,action=action) }}">
+{{ association_context(observation, 'entities', pairing_asset) }}
   <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
   {% if definition %}<input type="hidden" name="revision" value="{{ values.get('revision') }}">{% endif %}
   {% if action in ['create','edit'] %}
@@ -95,6 +100,7 @@
 {% if command.kind == 'domain' %}<p>Proposed Domain code <strong>{{ command['values'].code }}</strong>.</p>
 {% else %}<p>Definition <strong>{{ command.name }}</strong>.</p>{% endif %}
 {{ entity_impact(preview.entity_plan) }}
+{{ association_impact(preview) }}
 <form method="post" id="form" action="{{ url_for('entity_confirm') }}">
   <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
   <input type="hidden" name="preview" value="{{ token }}">

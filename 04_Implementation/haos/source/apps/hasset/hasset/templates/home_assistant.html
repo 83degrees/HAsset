@@ -1,0 +1,54 @@
+{% extends "shell.html" %}
+{% block document_policy %}<meta name="referrer" content="same-origin">{% endblock %}
+{% block content %}
+{% if notice %}<p role="status">{{ notice }}</p>{% endif %}
+{% if impact %}
+  {% if error %}<p role="alert">{{ error }}</p>{% endif %}
+  <p>Declare a break after replacing Home Assistant, resetting its registry, or restoring a registry whose identity history is uncertain.</p>
+  <dl>
+    <dt>Current identity epoch</dt><dd>{{ impact.epoch }}</dd>
+    <dt>Device observations retained</dt><dd>{{ impact.device_count }}</dd>
+    <dt>Entity observations retained</dt><dd>{{ impact.entity_count }}</dd>
+    <dt>Links suspended from reconciliation</dt><dd>{{ impact.link_count }}</dd>
+  </dl>
+  {% if impact.in_flight_attempt_id %}<p>The active refresh will be abandoned.</p>{% endif %}
+  <p>Observations and links from this epoch will be kept for inspection. A successful refresh will create observations with new identities. Associations to those observations require explicit confirmation.</p>
+  <form method="post" action="{{ url_for('continuity_confirm') }}">
+    <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+    <input type="hidden" name="preview" value="{{ preview }}">
+    <button type="submit">Confirm continuity break</button>
+    <a href="{{ url_for('page', section='home-assistant') }}">Cancel</a>
+  </form>
+{% else %}
+  <section aria-labelledby="ha-refresh">
+    <h2 id="ha-refresh">Observation</h2>
+    {% if capture.generation %}
+      <p>{{ "Stale observation" if capture.freshness == "stale" else "Last successful observation" }}.
+         Captured <time datetime="{{ capture.generation.capture_finished_at }}">{{ capture.generation.capture_finished_at }}</time>.
+         Generation {{ capture.generation.id }}.</p>
+      <p>{{ capture.coverage.registered_entities }} registry entities and
+         {{ capture.coverage.source_only_claims }} source-only identifiers.
+         {{ capture.coverage.group_membership.unavailable }} Groups have unavailable membership.</p>
+      <p>Coverage is limited to supported registry metadata. State-machine-only entities may be absent.</p>
+    {% else %}
+      <p>No successful observation is available for this identity epoch.</p>
+    {% endif %}
+    {% if capture.running %}<p role="status">Refresh in progress. Reload this page to check its status.</p>{% endif %}
+    {% if capture.expired %}<p role="status">The previous refresh expired. Start another refresh to retry.</p>{% endif %}
+    {% if capture.terminal and capture.terminal.failure_code %}
+      <p>Last attempt: {{ capture.terminal.failure_code|replace('_', ' ') }}.</p>
+      {% if capture.terminal.failure_summary %}
+        <p>Projection diagnostic <code>{{ capture.terminal.failure_summary }}</code></p>
+      {% endif %}
+    {% endif %}
+    {% if capture.last_failed_at %}
+      <p>Last unsuccessful refresh: <time datetime="{{ capture.last_failed_at }}">{{ capture.last_failed_at }}</time>.</p>
+    {% endif %}
+    <form method="post" action="{{ url_for('refresh_home_assistant') }}">
+      <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+      <button type="submit"{% if capture.running %} disabled{% endif %}>Refresh from Home Assistant</button>
+    </form>
+  </section>
+  <a href="{{ url_for('continuity_preview') }}">Review a Home Assistant continuity break</a>
+{% endif %}
+{% endblock %}

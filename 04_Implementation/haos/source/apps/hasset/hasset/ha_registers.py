@@ -1,0 +1,238 @@
+"""Read observed registers and apply atomic local scope decisions."""
+
+from datetime import UTC, datetime
+from uuid import uuid4
+
+from .catalogue import ValidationError
+from .database import DATABASE_PATH, connect
+
+_INTEGRATIONS = """
+SELECT i.*, i.name AS display_name, i.native_key AS identifier,
+       s.included AS flag, s.revision AS flag_revision,
+       CASE WHEN i.epoch<>c.epoch THEN 'Historical'
+            WHEN i.last_generation_id IS NOT c.current_generation_id THEN 'Missing'
+            ELSE 'Present' END AS presence,
+       CASE WHEN i.epoch<>c.epoch THEN 'Previous identity epoch'
+            WHEN i.last_generation_id IS NOT c.current_generation_id THEN 'Missing'
+            WHEN s.included=0 THEN 'Integration not included' ELSE 'In scope' END AS scope_reason,
+       (SELECT count(*) FROM ha_devices WHERE integration_id=i.id
+          AND last_generation_id=c.current_generation_id) AS device_count,
+       (SELECT count(*) FROM ha_entities WHERE integration_id=i.id
+          AND last_generation_id=c.current_generation_id) AS entity_count
+FROM ha_integrations AS i JOIN ha_integration_scope AS s ON s.id=i.id
+CROSS JOIN ha_refresh_control AS c
+"""
+_DEVICES = """
+SELECT d.*, coalesce(d.name_by_user,d.name,d.native_key) AS display_name, d.native_key AS identifier,
+       f.excluded AS flag,f.revision AS flag_revision,
+       i.name AS integration_name, entry.title AS entry_title,
+       pa.name AS parent_name, link.id AS association_id, link.asset_id,
+       a.generated_identifier AS expected_identifier, a.display_name AS expected_name,
+       CASE WHEN d.epoch<>c.epoch THEN 'Historical'
+            WHEN d.last_generation_id IS NOT c.current_generation_id THEN 'Missing'
+            ELSE 'Present' END AS presence,
+       CASE WHEN d.epoch<>c.epoch THEN 'Previous identity epoch'
+            WHEN d.last_generation_id IS NOT c.current_generation_id THEN 'Missing'
+            WHEN d.entry_key IS NOT NULL AND d.entry_id IS NULL THEN 'Unresolved config entry'
+            WHEN d.parent_device_key IS NOT NULL AND d.parent_device_id IS NULL THEN 'Unresolved parent device'
+            WHEN i.id IS NULL THEN 'Integration unavailable'
+            WHEN iscope.included=0 THEN 'Integration not included'
+            WHEN f.excluded=1 THEN 'Device excluded' ELSE 'In scope' END AS scope_reason,
+       CASE WHEN d.native_area_id IS NOT NULL THEN coalesce(da.name,d.native_area_id)
+            ELSE coalesce(parea.name,pa.native_area_id) END AS area_display,
+       CASE WHEN d.native_area_id IS NOT NULL THEN
+              CASE WHEN da.name IS NULL THEN 'Unresolved device area' ELSE 'Device area' END
+            WHEN pa.native_area_id IS NOT NULL THEN
+              CASE WHEN parea.name IS NULL THEN 'Unresolved parent area' ELSE 'Parent area' END
+       END AS area_source
+FROM ha_devices AS d JOIN ha_device_exclusions AS f ON f.id=d.id
+CROSS JOIN ha_refresh_control AS c
+LEFT JOIN ha_config_entries AS entry ON entry.id=d.entry_id
+LEFT JOIN ha_integrations AS i ON i.id=d.integration_id
+LEFT JOIN ha_integration_scope AS iscope ON iscope.id=i.id
+LEFT JOIN ha_devices AS pa ON pa.id=d.parent_device_id
+LEFT JOIN ha_areas AS da ON da.generation_id=d.last_generation_id AND da.native_area_id=d.area_id
+LEFT JOIN ha_areas AS parea ON parea.generation_id=pa.last_generation_id AND parea.native_area_id=pa.area_id
+LEFT JOIN ha_device_associations AS link ON link.device_id=d.id
+LEFT JOIN physical_assets AS a ON a.id=link.asset_id
+"""
+_ENTITIES = """
+SELECT e.*, coalesce(e.name,e.original_name,e.entity_id) AS display_name, e.entity_id AS identifier,
+       f.excluded AS flag,f.revision AS flag_revision,
+       i.name AS integration_name, entry.title AS entry_title,
+       d.display_name AS device_name,
+       link.id AS association_id,link.expected_entity_id AS expected_uuid,link.group_id,
+       coalesce(expected.expected_entity_id,g.expected_entity_id) AS expected_identifier,
+       coalesce(definition.name,g.display_name) AS expected_name,
+       CASE WHEN e.epoch<>c.epoch THEN 'Historical'
+            WHEN e.last_generation_id IS NOT c.current_generation_id THEN 'Missing'
+            ELSE 'Present' END AS presence,
+       CASE WHEN e.epoch<>c.epoch THEN 'Previous identity epoch'
+            WHEN e.last_generation_id IS NOT c.current_generation_id THEN 'Missing'
+            WHEN e.entry_key IS NOT NULL AND e.entry_id IS NULL THEN 'Unresolved config entry'
+            WHEN e.device_key IS NOT NULL AND (d.id IS NULL OR d.presence<>'Present') THEN 'Unresolved device'
+            WHEN i.id IS NULL THEN 'Integration unavailable'
+            WHEN iscope.included=0 THEN 'Integration not included'
+            WHEN f.excluded=1 THEN 'Entity excluded'
+            WHEN d.flag=1 THEN 'Attached device excluded' ELSE 'In scope' END AS scope_reason,
+       CASE WHEN e.native_area_id IS NOT NULL THEN coalesce(ea.name,e.native_area_id)
+            ELSE d.area_display END AS area_display,
+       CASE WHEN e.native_area_id IS NOT NULL THEN
+              CASE WHEN ea.name IS NULL THEN 'Unresolved entity area' ELSE 'Entity area' END
+            ELSE d.area_source END AS area_source
+FROM ha_entities AS e JOIN ha_entity_exclusions AS f ON f.id=e.id
+CROSS JOIN ha_refresh_control AS c
+LEFT JOIN ha_config_entries AS entry ON entry.id=e.entry_id
+LEFT JOIN ha_integrations AS i ON i.id=e.integration_id
+LEFT JOIN ha_integration_scope AS iscope ON iscope.id=i.id
+LEFT JOIN device_register AS d ON d.id=e.device_id
+LEFT JOIN ha_areas AS ea ON ea.generation_id=e.last_generation_id AND ea.native_area_id=e.area_id
+LEFT JOIN ha_entity_associations AS link ON link.entity_id=e.id
+LEFT JOIN expected_entities AS expected ON expected.id=link.expected_entity_id
+LEFT JOIN expected_entity_identities AS owner ON owner.id=expected.id
+LEFT JOIN expected_entity_definitions AS definition ON definition.id=owner.definition_id
+LEFT JOIN groups AS g ON g.id=link.group_id
+"""
+_QUERIES = {"integrations": _INTEGRATIONS, "devices": _DEVICES, "entities": _ENTITIES}
+_FLAGS = {
+    "integrations": ("ha_integration_scope", "included", "integration_id"),
+    "devices": ("ha_device_exclusions", "excluded", "device_id"),
+    "entities": ("ha_entity_exclusions", "excluded", "entity_id"),
+}
+_SORT = {"identifier": "identifier", "name": "display_name", "scope": "scope_reason", "presence": "presence"}
+_PAGE_SIZE = 30
+
+
+def _register(kind):
+    return f"WITH device_register AS ({_DEVICES}), records AS ({_QUERIES[kind]})"
+
+
+def observed(db, kind, identifier):
+    return db.execute(
+        _register(kind) + " SELECT * FROM records WHERE id=?", (identifier,)
+    ).fetchone()
+
+
+def list_observed(db, kind, args):
+    preset = args.get("preset", "current")
+    if preset == "discovery" and kind != "integrations":
+        filters = ["scope_reason='In scope'", "association_id IS NULL"]
+    elif preset == "history":
+        filters = ["presence='Historical'"]
+    elif preset == "missing":
+        filters = ["presence='Missing'"]
+    else:
+        filters = ["presence='Present'"]
+    if (scope := args.get("scope")) in ("in", "out"):
+        filters.append("scope_reason='In scope'" if scope == "in" else "scope_reason<>'In scope'")
+    params = []
+    if (query := args.get("q", "").strip()[:128]):
+        filters.append("(instr(casefold(display_name),casefold(?))>0 OR instr(casefold(identifier),casefold(?))>0)")
+        params.extend((query, query))
+    where = " WHERE " + " AND ".join(filters)
+    prefix = _register(kind)
+    count = db.execute(prefix + " SELECT count(*) FROM records" + where, params).fetchone()[0]
+    try:
+        page = max(1, int(args.get("page", 1)))
+    except (TypeError, ValueError):
+        page = 1
+    page = min(page, max(1, (count + _PAGE_SIZE - 1) // _PAGE_SIZE))
+    sort = _SORT.get(args.get("sort"), "display_name")
+    direction = "DESC" if args.get("direction") == "desc" else "ASC"
+    rows = db.execute(
+        prefix + " SELECT * FROM records" + where
+        + f" ORDER BY casefold({sort}) {direction}, id LIMIT ? OFFSET ?",
+        (*params, _PAGE_SIZE, (page - 1) * _PAGE_SIZE),
+    ).fetchall()
+    return rows, page, max(1, (count + _PAGE_SIZE - 1) // _PAGE_SIZE), count
+
+
+def _scope_counts(db):
+    counts = []
+    for kind in ("devices", "entities"):
+        counts.append(db.execute(
+            _register(kind) + " SELECT count(*) FROM records WHERE scope_reason='In scope'"
+        ).fetchone()[0])
+    return counts
+
+
+def edit_scope(kind, selected, flag, path=DATABASE_PATH):
+    """Commit a revision-checked selection and its audit events in one write."""
+    if not selected or len(selected) > _PAGE_SIZE or flag not in (0, 1):
+        raise ValidationError("Select at least one row and an available scope action.")
+    if len({identifier for identifier, _ in selected}) != len(selected):
+        raise ValidationError("A scope selection contains duplicate rows.")
+    table, column, event_column = _FLAGS[kind]
+    now = datetime.now(UTC).isoformat()
+    with connect(path, write=True) as db:
+        counts = _scope_counts(db)
+        rows = []
+        for identifier, revision in selected:
+            record = observed(db, kind, identifier)
+            if record is None or record["presence"] == "Historical" or record["flag_revision"] != revision:
+                raise ValidationError("A selected row changed. Reload the register and review it again.")
+            if record["flag"] != flag:
+                rows.append(record)
+        for record in rows:
+            db.execute(
+                f"UPDATE {table} SET {column}=?,revision=revision+1 WHERE id=?",
+                (flag, record["id"]),
+            )
+            db.execute(
+                f"""INSERT INTO ha_scope_events(id,occurred_at,previous_value,resulting_value,{event_column})
+                    VALUES (?,?,?,?,?)""",
+                (str(uuid4()), now, record["flag"], flag, record["id"]),
+            )
+        deltas = tuple(after - before for before, after in zip(counts, _scope_counts(db), strict=True))
+    return len(rows), deltas
+
+
+def observation_details(db, kind, row):
+    if kind == "integrations":
+        return {
+            "entries": db.execute(
+                """SELECT title,native_key FROM ha_config_entries
+                   WHERE integration_id=? AND last_generation_id=? ORDER BY title,native_key""",
+                (row["id"], row["last_generation_id"]),
+            ).fetchall(),
+        }
+    if kind == "devices":
+        return {
+            "entities": db.execute(
+                _register("entities") + " SELECT id,identifier,display_name,presence FROM records"
+                " WHERE device_id=? ORDER BY identifier LIMIT 100", (row["id"],)
+            ).fetchall(),
+        }
+    group = db.execute(
+        """SELECT id,coverage,provenance FROM ha_group_observations
+           WHERE generation_id=? AND observation_id=?""",
+        (row["last_generation_id"], row["id"]),
+    ).fetchone()
+    members = db.execute(
+        """SELECT member_entity_id,member_observation_id FROM ha_group_members
+           WHERE group_id=? ORDER BY member_entity_id""",
+        (group["id"],),
+    ).fetchall() if group is not None else ()
+    return {"group": group, "members": members}
+
+
+def catalogue_links(path, kind, identifier, status, expected_identifier=None):
+    if kind == "asset":
+        register, field = "devices", "asset_id"
+    else:
+        register, field = "entities", "group_id" if kind == "group" else "expected_uuid"
+    with connect(path) as db:
+        rows = db.execute(
+            _register(register) + f" SELECT * FROM records WHERE {field}=? ORDER BY identifier,id",
+            (identifier,),
+        ).fetchall()
+        return [
+            dict(row, register=register, link_status=(
+                "Expected record retired" if status != "active" else
+                row["scope_reason"] if row["scope_reason"] != "In scope" else
+                "Domain differs" if expected_identifier and kind != "asset" and (
+                    expected_identifier.partition(".")[0] != row["identifier"].partition(".")[0]
+                ) else "Eligible"
+            ))
+            for row in rows
+        ]
