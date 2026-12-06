@@ -120,7 +120,7 @@ def register_entity_routes(app, path, page_context, completed, bind_preview, loa
 
     def preview_domain(domain_id, values):
         preview = catalogue.preview({"kind": "domain", "domain_id": domain_id, "values": values})
-        if preview["entity_plan"]["definitions"]:
+        if preview["entity_plan"]["definitions"] or preview["entity_plan"]["groups"]["changes"]:
             return review(preview)
         return None
 

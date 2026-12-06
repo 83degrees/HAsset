@@ -1,6 +1,7 @@
 {% extends "shell.html" %}
 {% from "asset_changes.html" import asset_impact %}
 {% from "entity_changes.html" import entity_impact %}
+{% from "group_changes.html" import collision_links %}
 {% block document_policy %}<meta name="referrer" content="same-origin">{% endblock %}
 
 {% macro model_select(selected, required=false, default_label="Choose a model") %}
@@ -18,6 +19,7 @@
 <div class="errors" role="alert"><h2>There is a problem</h2>
   {% if view == 'invalid' %}<p>{{ error }}</p>{% else %}
   <a href="#{{ error.field or 'form' }}">{{ error }}</a>{% endif %}
+  {{ collision_links(error) }}
 </div>
 {% endif %}
 

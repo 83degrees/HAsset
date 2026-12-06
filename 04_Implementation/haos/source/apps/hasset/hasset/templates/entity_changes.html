@@ -1,3 +1,4 @@
+{% from "group_changes.html" import group_impact %}
 {% macro entity_impact(plan) %}
 {% if plan %}
 <section aria-labelledby="entity-impact">
@@ -25,5 +26,6 @@
 </table></div>
 {% endif %}
 </section>
+{{ group_impact(plan.groups) }}
 {% endif %}
 {% endmacro %}
