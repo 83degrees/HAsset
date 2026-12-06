@@ -3,6 +3,7 @@
 from contextlib import closing
 from http.client import HTTPConnection
 from ipaddress import IPv4Address, IPv4Network
+import json
 import os
 from pathlib import Path
 import ssl
@@ -153,13 +154,17 @@ def main(mode, scheme, cert, key, browser_host="127.0.0.1"):
                                       "ingress" if supplied_referrer.startswith(origin + PREFIX + "/") else "other")
 
                     def fixture_evidence(status, response_headers):
-                        # Browser protocol header APIs can omit cookies. Report only
-                        # classifications observed on the outer hop, never cookie contents.
-                        return start(status, response_headers + [
-                            ("X-Fixture-Session-Cookie", "present" if cookie_sent else "absent"),
-                            ("X-Fixture-Origin", origin_class),
-                            ("X-Fixture-Referrer", referrer_class),
-                        ])
+                        # Record the actual outer hop without trusting browser
+                        # protocol metadata or exposing cookie contents.
+                        if environ["REQUEST_METHOD"] == "POST":
+                            print(json.dumps({
+                                "path": path[len(PREFIX):],
+                                "status": int(status.partition(" ")[0]),
+                                "session_cookie": cookie_sent,
+                                "origin": origin_class,
+                                "referrer": referrer_class,
+                            }), flush=True)
+                        return start(status, response_headers)
 
                     return proxy(
                         supervisor_server.server_port,

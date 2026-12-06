@@ -3,6 +3,7 @@
 const assert = require("node:assert/strict");
 const { spawn } = require("node:child_process");
 const path = require("node:path");
+const readline = require("node:readline");
 const { chromium, webkit } = require(process.env.ASTV_PLAYWRIGHT || "playwright");
 
 async function exercise(browser, mode, scheme, host) {
@@ -11,12 +12,25 @@ async function exercise(browser, mode, scheme, host) {
     mode, scheme, process.env.ASTV_CERT, process.env.ASTV_KEY, host,
   ], { stdio: ["ignore", "pipe", "inherit"] });
   let context;
+  const lines = readline.createInterface({ input: fixture.stdout });
+  const output = lines[Symbol.asyncIterator]();
+  const nextLine = async () => {
+    let timeout;
+    try {
+      const item = await Promise.race([
+        output.next(),
+        new Promise((_, reject) => {
+          timeout = setTimeout(() => reject(Error("Timed out awaiting fixture evidence")), 10000);
+        }),
+      ]);
+      if (item.done) throw Error("Fixture closed its evidence stream");
+      return item.value;
+    } finally {
+      clearTimeout(timeout);
+    }
+  };
   try {
-    const port = await new Promise((resolve, reject) => {
-      fixture.stdout.once("data", value => resolve(value.toString().trim()));
-      fixture.once("exit", code => reject(Error(`Fixture exited ${code}`)));
-      fixture.once("error", reject);
-    });
+    const port = await nextLine();
     const origin = `${scheme}://${host}:${port}`;
     context = await browser.newContext({ ignoreHTTPSErrors: true });
     const page = await context.newPage();
@@ -28,13 +42,15 @@ async function exercise(browser, mode, scheme, host) {
     });
     const frame = page.frameLocator('iframe[title="HAsset"]');
     const post = async (suffix, action) => {
-      const [response, destination] = await Promise.all([
-        page.waitForResponse(res => res.request().method() === "POST" && res.url().endsWith(suffix)),
+      const [line, destination] = await Promise.all([
+        nextLine(),
         page.waitForEvent("framenavigated", { predicate: item => item.parentFrame() === page.mainFrame() }),
         action(),
       ]);
+      const evidence = JSON.parse(line);
+      assert(evidence.path.endsWith(suffix), evidence.path);
       await destination.waitForLoadState("domcontentloaded");
-      return response;
+      return { evidence, status: () => evidence.status, text: () => destination.locator("body").innerText() };
     };
     const form = frame.locator("#form");
     const earlyPolicy = async heading => {
@@ -56,11 +72,11 @@ async function exercise(browser, mode, scheme, host) {
       .some(cookie => cookie.name === "hasset_settings" && cookie.secure);
     const save = () => form.getByRole("button", { name: "Save", exact: true }).click();
     const response = await post("/controllers/save", save);
-    const hasSessionCookie = (await response.headerValue("x-fixture-session-cookie")) === "present";
-    const referrerClass = await response.headerValue("x-fixture-referrer");
+    const hasSessionCookie = response.evidence.session_cookie;
+    const referrerClass = response.evidence.referrer;
     const baseline = process.env.ASTV_BASELINE === "1";
     const suppressed = baseline && mode === "core-policy";
-    const originClass = await response.headerValue("x-fixture-origin");
+    const originClass = response.evidence.origin;
     assert.equal(originClass, suppressed ? "null" : "same-origin");
     if (suppressed) assert.equal(referrerClass, "none");
     const lanHttp = scheme === "http" && host !== "127.0.0.1";
@@ -418,6 +434,7 @@ async function exercise(browser, mode, scheme, host) {
     return `Origin ${originClass}; Secure cookie sent; CRUD and cleanup passed`;
   } finally {
     if (context) await context.close();
+    lines.close();
     fixture.kill();
   }
 }
