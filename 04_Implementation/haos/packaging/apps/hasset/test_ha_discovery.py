@@ -13,8 +13,10 @@ from hasset.database import connect
 from hasset.ha_associations import AssociationPreviewChanged, commit_association, preview_association
 from hasset.ha_catalogue_impact import observed_identifier_evidence
 from hasset.ha_client import CaptureError, CoreReads, GroupEvidence, _group_metadata
-from hasset.ha_projection import collect_consistent, collect_projection
-from hasset.ha_refresh import _expire_lease, begin_refresh, capture_status, fail_refresh, publish_refresh, recover_on_startup
+from hasset.ha_projection import ProjectionDiagnostic, ProjectionError, collect_consistent, collect_projection
+from hasset.ha_refresh import (
+    _collect, _expire_lease, begin_refresh, capture_status, fail_refresh, publish_refresh, recover_on_startup,
+)
 from hasset.ha_registers import edit_scope, list_observed, observed
 from hasset.ha_registration import commit_registration, pair_preview
 from hasset.groups import GroupCatalogue
@@ -145,6 +147,69 @@ class CoreReadTests(unittest.TestCase):
         with self.assertRaisesRegex(CaptureError, "invalid_projection"):
             collect_projection(core)
 
+    def test_numeric_unique_id_in_tagged_list_and_details(self):
+        for version in ("2026.11.3", "2026.12.0"):
+            core = TaggedRegistry(version)
+            for value in (0, 1234, -(2**100), "1234"):
+                with self.subTest(version=version, value=value):
+                    core.rows["config/entity_registry/list"][0]["unique_id"] = value
+                    self.assertEqual(collect_consistent(core).projection.entities["e1"]["unique_id"], value)
+                    self.assertIs(type(collect_projection(core).entities["e1"]["unique_id"]), type(value))
+
+    def test_numeric_and_string_unique_ids_are_unstable_when_reads_disagree(self):
+        core = TaggedRegistry()
+        core.rows["config/entity_registry/list"][0]["unique_id"] = 1234
+        original = core.read
+        detail_command = "config/entity_registry/get_entries"
+
+        def mismatched_detail(command, **params):
+            reply = original(command, **params)
+            if command == detail_command:
+                reply["light.example"]["unique_id"] = "1234"
+            return reply
+
+        core.read = mismatched_detail
+        with self.assertRaisesRegex(CaptureError, "^unstable_projection$"):
+            collect_consistent(core)
+        row = core.rows["config/entity_registry/list"][0]
+
+        def changing_capture(command, **params):
+            if command == "config_entries/get":
+                row["unique_id"] = "1234" if type(row["unique_id"]) is int else 1234
+            return original(command, **params)
+
+        core.read = changing_capture
+        with self.assertRaisesRegex(CaptureError, "^unstable_projection$"):
+            collect_consistent(core)
+
+    def test_projection_diagnostic_uses_static_schema_labels(self):
+        command = "config/entity_registry/list"
+        for value, reason, shape in (
+            (True, "wrong_type", "boolean"), (12.5, "wrong_type", "number"),
+            (["private-id"], "wrong_type", "array"), ({"private-key": "secret"}, "wrong_type", "object"),
+            (None, "null", "null"), ("", "invalid_format", "string"),
+            ("\x00private-id", "invalid_format", "string"), ("x" * 8193, "out_of_bounds", "string"),
+        ):
+            with self.subTest(reason=reason, shape=shape):
+                core = TaggedRegistry()
+                core.rows[command][0]["unique_id"] = value
+                with self.assertRaisesRegex(ProjectionError, "^invalid_projection$") as failure:
+                    collect_projection(core)
+                self.assertEqual(failure.exception.diagnostic, ProjectionDiagnostic(command, "unique_id", reason, shape))
+        core = TaggedRegistry()
+        del core.rows[command][0]["unique_id"]
+        with self.assertRaises(ProjectionError) as failure:
+            collect_projection(core)
+        self.assertEqual(failure.exception.diagnostic, ProjectionDiagnostic(command, "unique_id", "missing", "absent"))
+
+        core = TaggedRegistry()
+        core.rows["entity/source"]["private-key"] = {"domain": "private-value"}
+        with self.assertRaises(ProjectionError) as failure:
+            collect_projection(core)
+        self.assertEqual(
+            failure.exception.diagnostic, ProjectionDiagnostic("entity/source", "result.key", "invalid_format", "string")
+        )
+
 
 class DiscoveryTests(unittest.TestCase):
     def setUp(self):
@@ -221,6 +286,62 @@ class DiscoveryTests(unittest.TestCase):
                 "SELECT observation_id FROM ha_entity_claims WHERE generation_id=? AND entity_id='light.example'",
                 (generation,),
             ).fetchone()[0], original["id"])
+
+    def test_unique_id_persists_with_type_and_native_registry_identity(self):
+        self.publish()
+        identity = self.row("entities", "e1")["id"]
+        for value in ("1234", 1234, -(2**100), "1234"):
+            self.core.rows["config/entity_registry/list"][0]["unique_id"] = value
+            self.publish()
+            self.assertEqual(self.row("entities", "e1")["id"], identity)
+        with connect(self.path) as db:
+            rows = db.execute(
+                """SELECT e.resulting_values FROM ha_observation_events e
+                   JOIN ha_generations g ON g.id=e.generation_id
+                   WHERE e.entity_id=? ORDER BY g.rowid""", (identity,),
+            )
+            self.assertEqual(
+                [json.loads(row[0])["unique_id"] for row in rows],
+                ["e1-unique", "1234", 1234, -(2**100), "1234"],
+            )
+
+    def test_detail_diagnostic_is_persisted_and_shown_without_private_values(self):
+        self.publish()
+        with connect(self.path) as db:
+            previous = capture_status(db)["generation"]["id"]
+        original = self.core.read
+        detail_command = "config/entity_registry/get_entries"
+
+        def malformed_detail(command, **params):
+            reply = original(command, **params)
+            if command == detail_command:
+                reply["light.example"]["unique_id"] = {"private-key": "private-value"}
+            return reply
+
+        self.core.read = malformed_detail
+        with patch("hasset.ha_refresh.CoreReads", return_value=self.core):
+            _collect(begin_refresh(self.path), self.path)
+        expected = {"command": detail_command, "field": "unique_id", "json_type": "object", "reason": "wrong_type"}
+        with connect(self.path) as db:
+            state = capture_status(db)
+            self.assertEqual(state["terminal"]["failure_code"], "invalid_projection")
+            self.assertEqual(json.loads(state["terminal"]["failure_summary"]), expected)
+            self.assertEqual(state["generation"]["id"], previous)
+            self.assertEqual(state["freshness"], "stale")
+            self.assertFalse(state["running"])
+        client = create_app(
+            {"architecture": "amd64", "version": "0.7.0-beta.2", "input_digest": "a" * 64},
+            database_path=self.path,
+        ).test_client()
+        page = client.get(
+            "/home-assistant",
+            headers={"X-Ingress-Path": "/api/hassio_ingress/synthetic", "X-Remote-User-ID": "synthetic"},
+            environ_overrides={"REMOTE_ADDR": "172.30.32.2"},
+        ).get_data(as_text=True)
+        self.assertIn(detail_command, page)
+        self.assertIn("wrong_type", page)
+        self.assertNotIn("private-key", page)
+        self.assertNotIn("private-value", page)
 
     def test_expired_worker_is_fenced_before_another_manual_refresh(self):
         self.publish()
