@@ -1,6 +1,7 @@
 """Physical asset registration, permanent allocations and lifecycle commands."""
 
 from datetime import UTC, datetime
+from contextlib import nullcontext
 import re
 import sqlite3
 from uuid import uuid4
@@ -214,15 +215,16 @@ class AssetCatalogue:
             "assignment": {"previous": previous if asset_id else None, "intended": intended},
         }
 
-    def commit_preview(self, preview):
+    def commit_preview(self, preview, *, db=None):
         submitted = preview["command"]
         try:
-            with connect(self.path, write=True) as db:
+            with (connect(self.path, write=True) if db is None else nullcontext(db)) as db:
                 command, plan = self._build(
                     db, submitted, asset_id=submitted["asset_id"], new_id=submitted["new_id"]
                 )
                 if snapshot_digest(command, plan) != preview["digest"]:
                     raise ValidationError("This preview is stale. Review the recalculated change.")
+                preview["observation_evidence"] = plan["entities"]["groups"].get("observation_evidence")
                 change = plan["changes"][0]
                 event, asset_id = command["event"], change["id"]
                 pair = (command["model_id"], int(command["sequence"]))
@@ -371,6 +373,7 @@ class AssetCatalogue:
                            minimum_width=excluded.minimum_width, revision=revision+1""",
                         (class_id, command["separator"], command["minimum_width"]),
                     )
+                preview["observation_evidence"] = plan["entities"]["groups"].get("observation_evidence")
                 finish_asset_impact(db, plan)
         except sqlite3.IntegrityError as error:
             raise translated(error) from None

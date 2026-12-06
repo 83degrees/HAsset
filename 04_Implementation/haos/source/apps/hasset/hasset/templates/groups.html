@@ -1,4 +1,6 @@
 {% extends "shell.html" %}
+{% from "ha_registration_context.html" import association_context, association_impact %}
+{% from "group_changes.html" import group_impact %}
 {% from "group_changes.html" import collision_links, group_impact, containing_groups, membership_status %}
 {% macro member_choice(row, selected) %}
   <label><input type="checkbox" name="members" value="{{ row.key }}"{% if row.key in selected %} checked{% endif %}>
@@ -64,6 +66,8 @@
   <a href="{{ url_for('group_editor',group_id=group.id,action=action) }}">{{ label }} Group</a>
   {% endfor %}
 </p>
+{% include "ha_catalogue_links.html" %}
+{% if evidence and evidence.warnings %}{{ group_impact({"observation_evidence": evidence}) }}{% endif %}
 <h2>Direct members</h2>
 {% if group.status == 'active' %}<p><a href="{{ url_for('group_membership',group_id=group.id) }}">Edit direct members</a></p>
 {% else %}<p>Reactivate this Group before changing its outgoing memberships.</p>{% endif %}
@@ -89,6 +93,7 @@
 {% elif action == 'reactivate' %}<p>Reactivating {{ group.display_name }} uses the current reference codes. Active members become active again.</p>
 {% elif action == 'delete' %}<p>Delete {{ group.display_name }} and release its live identifier reservation. Identifier history or incoming and outgoing memberships prevent deletion.</p>{% endif %}
 <form class="editor" id="form" method="post" action="{{ url_for('group_editor',group_id=group.id if group else none,action=action) }}">
+{{ association_context(observation, 'entities') }}
   <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
   {% if group %}<input type="hidden" name="revision" value="{{ values.get('revision') }}">{% endif %}
   {% if action in ('create','edit') %}
@@ -151,6 +156,7 @@
   {% if command.kind == 'reference' %}<p>Reference code {{ preview.impact.current_reference.code }} → {{ preview.impact.final_reference.code }}</p>{% endif %}
   {{ group_impact(preview.impact) }}
 {% endif %}
+{{ association_impact(preview) }}
 <form method="post" id="form" action="{{ url_for('group_confirm') }}">
   <input type="hidden" name="_csrf" value="{{ csrf_token() }}"><input type="hidden" name="preview" value="{{ token }}">
   <button>Confirm change</button> <a href="{{ back }}">Cancel</a>

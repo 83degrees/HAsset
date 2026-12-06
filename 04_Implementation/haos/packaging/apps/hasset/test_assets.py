@@ -11,9 +11,10 @@ from unittest.mock import patch
 
 from hasset.assets import AssetCatalogue, MAX_SEQUENCE, parse_sequence
 from hasset.catalogue import Catalogue, ValidationError
-from hasset.database import DatabaseError, connect, initialize
+from hasset.database import SCHEMA_VERSION, DatabaseError, connect, initialize
 from hasset.models import ModelCatalogue
 from hasset.web import create_app
+from legacy_fixture import drop_empty_observation_tables
 
 
 class AssetTests(unittest.TestCase):
@@ -303,6 +304,7 @@ class AssetTests(unittest.TestCase):
         prior = self.path.with_name("prior.sqlite3")
         shutil.copyfile(self.path, prior)
         with closing(sqlite3.connect(prior)) as db, db:
+            drop_empty_observation_tables(db)
             for name, kind in db.execute(
                 """SELECT name, type FROM sqlite_schema
                    WHERE name NOT LIKE 'sqlite_%'
@@ -334,7 +336,7 @@ class AssetTests(unittest.TestCase):
             with self.assertRaisesRegex(DatabaseError, "schema 4 creation"):
                 initialize(restored)
         self.assertEqual(restored.read_bytes(), pristine)
-        self.assertEqual(initialize(restored), 6)
+        self.assertEqual(initialize(restored), SCHEMA_VERSION)
         with closing(sqlite3.connect(restored)) as db:
             self.assertEqual(db.execute("SELECT * FROM models").fetchall(), model)
             self.assertEqual(db.execute("SELECT value FROM app_metadata").fetchone(), (marker,))
@@ -342,7 +344,7 @@ class AssetTests(unittest.TestCase):
         self.assets = AssetCatalogue(restored)
         self.set_format()
         asset = self.create()
-        self.assertEqual(initialize(restored), 6)
+        self.assertEqual(initialize(restored), SCHEMA_VERSION)
         self.assertEqual(self.assets.get(asset)["sequence"], 1)
 
     def test_ingress_forms_preserve_session_origin_and_exact_sequence(self):

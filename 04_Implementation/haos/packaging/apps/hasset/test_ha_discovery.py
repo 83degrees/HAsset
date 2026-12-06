@@ -1,0 +1,343 @@
+"""Synthetic tagged-contract fixtures for discovery and association."""
+
+import json
+import re
+import sqlite3
+import unittest
+from unittest.mock import Mock, patch
+import socket
+from threading import Thread
+
+from hasset.catalogue import ValidationError
+from hasset.database import connect
+from hasset.ha_associations import AssociationPreviewChanged, commit_association, preview_association
+from hasset.ha_catalogue_impact import observed_identifier_evidence
+from hasset.ha_client import CaptureError, CoreReads, GroupEvidence, _group_metadata
+from hasset.ha_projection import collect_consistent, collect_projection
+from hasset.ha_refresh import _expire_lease, begin_refresh, capture_status, fail_refresh, publish_refresh, recover_on_startup
+from hasset.ha_registers import edit_scope, list_observed, observed
+from hasset.ha_registration import commit_registration, pair_preview
+from hasset.groups import GroupCatalogue
+from hasset.observation_continuity import declare_break, preview_break
+from hasset.web import create_app
+import test_entities
+
+
+from ha_registry_fixture import TaggedRegistry, _entity
+
+
+class CoreReadTests(unittest.TestCase):
+    def test_negative_boundaries_and_state_metadata(self):
+        reader = CoreReads()
+        reader._socket = Mock()
+        for command in (
+            "call_service", "render_template", "subscribe_events", "subscribe_trigger",
+            "config/entity_registry/update", "config/device_registry/remove_config_entry",
+            "get_states", "get_config", "config_entries/get_single", "manifest/get",
+        ):
+            with self.subTest(command=command), self.assertRaisesRegex(CaptureError, "unsupported_read"):
+                reader.read(command)
+        for command, parameters in (
+            ("config_entries/get", {"domain": "switch"}),
+            ("manifest/list", {"url": "http://outside.invalid"}),
+            ("config/entity_registry/get_entries", {"entity_ids": ["../bad"]}),
+            ("extract_from_target", {"target": {"entity_id": "group.test"},
+                                     "expand_group": True, "primary_entities_only": False}),
+        ):
+            with self.subTest(parameters=parameters), self.assertRaisesRegex(CaptureError, "unsupported_read"):
+                reader.read(command, **parameters)
+        reader._socket.send.assert_not_called()
+        reader.begin_pass({"group.test": "group", "light.outside": "lights"})
+        for identifier in ("light.outside", "group.other", "group.test/../../states"):
+            with self.subTest(identifier=identifier), self.assertRaisesRegex(CaptureError, "unsupported_read"):
+                reader.group_members(identifier)
+        state = {"entity_id": "group.test", "state": "ignore", "context": {"private": "ignore"},
+                 "attributes": {"entity_id": ["light.example"], "private": "ignore"}}
+        self.assertEqual(_group_metadata("group.test", state), GroupEvidence(("light.example",), "state_entity_id"))
+        state["attributes"]["restored"] = True
+        self.assertEqual(_group_metadata("group.test", state), GroupEvidence(None, "restored"))
+
+    def test_fixed_destinations_request_correlation_and_redirect_rejection(self):
+        reader = CoreReads()
+        socket = Mock()
+        transport = Mock()
+        raw_response = Mock(status=302)
+        raw_response.__enter__ = Mock(return_value=raw_response)
+        raw_response.__exit__ = Mock(return_value=False)
+        transport.getresponse.return_value = raw_response
+        reader.begin_pass({"group.test": "group"})
+        reader._token = "synthetic"
+        with patch("hasset.ha_client.socket.create_connection") as connection, patch(
+            "hasset.ha_client.http.client.HTTPConnection", return_value=transport
+        ) as http:
+            connection.return_value.__enter__.return_value = socket
+            with self.assertRaisesRegex(CaptureError, "group_read_failed"):
+                reader.group_members("group.test")
+        self.assertEqual(connection.call_args.args[0], ("supervisor", 80))
+        self.assertEqual(http.call_args.args[:2], ("supervisor", 80))
+        transport.request.assert_called_once_with(
+            "GET", "/core/api/states/group.test", headers={"Authorization": "Bearer synthetic"}
+        )
+        reader._socket = Mock()
+        reader._socket.recv.return_value = json.dumps({"type": "result", "id": False, "success": True, "result": []})
+        with self.assertRaisesRegex(CaptureError, "malformed_reply"):
+            reader.read("config_entries/get")
+
+    def test_websocket_cannot_follow_a_redirect_or_expose_its_location(self):
+        reader = CoreReads()
+        client, server = socket.socketpair()
+        observed_request = []
+
+        def redirect():
+            with server:
+                observed_request.append(server.recv(8192))
+                server.sendall(
+                    b"HTTP/1.1 302 Found\r\nLocation: ws://outside.invalid/private\r\n"
+                    b"Content-Length: 0\r\nConnection: close\r\n\r\n"
+                )
+
+        responder = Thread(target=redirect)
+        responder.start()
+        try:
+            with patch.dict("os.environ", {"SUPERVISOR_TOKEN": "synthetic-token"}), patch(
+                "hasset.ha_client.socket.create_connection", return_value=client
+            ) as connection:
+                with self.assertRaisesRegex(CaptureError, "^transport$"):
+                    with reader.session():
+                        self.fail("Redirect incorrectly authenticated")
+                connection.assert_called_once()
+        finally:
+            client.close()
+            responder.join(5)
+        self.assertIn(b"GET /core/websocket HTTP/1.1", observed_request[0])
+        self.assertNotIn(b"synthetic-token", observed_request[0])
+
+    def test_tagged_registry_shapes_and_unstable_pair(self):
+        for version in ("2026.11.0", "2026.12.0"):
+            with self.subTest(version=version):
+                core = TaggedRegistry(version)
+                capture = collect_consistent(core).projection
+                self.assertEqual(capture.groups["lock.group_lock"]["members"], ())
+                self.assertEqual(capture.groups["lock.group_lock"]["coverage"], "direct")
+                self.assertEqual(capture.groups["group.expanded"]["coverage"], "expanded")
+                self.assertEqual(capture.groups["light.expanded"]["coverage"], "expanded")
+                self.assertEqual(capture.groups["light.expanded"]["members"], ("light.example", "light.unresolved"))
+                self.assertEqual(capture.groups["group.unknown"]["coverage"], "unavailable")
+                self.assertEqual(capture.claims["light.source_only"], (None, "lights"))
+                self.assertEqual(capture.devices["child"]["parent_device_key"], "parent")
+                self.assertEqual(capture.integrations["other"]["name_available"], 0)
+                self.assertNotIn("discard", repr(capture))
+                self.assertNotIn("lock.group_lock", core.gets)
+        core = TaggedRegistry()
+        original = core.read
+
+        def unstable(command, **params):
+            if command == "config/area_registry/list":
+                core.rows[command][0]["name"] += "!"
+            return original(command, **params)
+
+        core.read = unstable
+        with self.assertRaisesRegex(CaptureError, "unstable_projection"):
+            collect_consistent(core)
+        core = TaggedRegistry()
+        device = core.rows["config/device_registry/list"][0]
+        device["config_entries"] = [device.pop("config_entry_id"), "lighting"]
+        with self.assertRaisesRegex(CaptureError, "invalid_projection"):
+            collect_projection(core)
+
+
+class DiscoveryTests(unittest.TestCase):
+    def setUp(self):
+        self.fixture = test_entities.EntityTests()
+        self.addCleanup(self.fixture.doCleanups)
+        self.fixture.setUp()
+        self.path = self.fixture.path
+        self.core = TaggedRegistry()
+
+    def publish(self):
+        attempt = begin_refresh(self.path)
+        self.assertIsNotNone(attempt)
+        self.assertTrue(publish_refresh(attempt, collect_consistent(self.core), self.core.version, self.path))
+
+    def row(self, kind, key):
+        with connect(self.path) as db:
+            table = {"integrations": "ha_integrations", "devices": "ha_devices", "entities": "ha_entities"}[kind]
+            identity = db.execute(f"SELECT id FROM {table} WHERE native_key=? ORDER BY epoch DESC LIMIT 1", (key,)).fetchone()[0]
+            return observed(db, kind, identity)
+
+    def include(self, integration):
+        row = self.row("integrations", integration)
+        edit_scope("integrations", [(row["id"], row["flag_revision"])], 1, self.path)
+
+    def test_snapshot_reuse_missing_failure_and_continuity_fence(self):
+        self.publish()
+        entity = self.row("entities", "e1")
+        self.assertEqual(entity["presence"], "Present")
+        attempt = begin_refresh(self.path)
+        self.assertIsNone(begin_refresh(self.path))
+        self.assertTrue(fail_refresh(attempt, "timeout", None, self.path))
+        with connect(self.path) as db:
+            self.assertEqual(capture_status(db)["freshness"], "stale")
+        self.assertEqual(self.row("entities", "e1")["presence"], "Present")
+        self.core.rows["config/entity_registry/list"].pop(0)
+        self.core.rows["entity/source"].pop("light.example")
+        self.core.expansion["group.expanded"] = []
+        self.publish()
+        self.assertEqual(self.row("entities", "e1")["presence"], "Missing")
+        self.core.rows["config/entity_registry/list"].append(
+            _entity("e1", "light.renamed", "lights", device="child", entry="lighting")
+        )
+        self.publish()
+        self.assertEqual(self.row("entities", "e1")["id"], entity["id"])
+        attempt = begin_refresh(self.path)
+        recover_on_startup(self.path)
+        self.assertFalse(publish_refresh(attempt, collect_consistent(self.core), self.core.version, self.path))
+        attempt = begin_refresh(self.path)
+        declare_break(preview_break(self.path), declared_by="synthetic-admin", path=self.path)
+        self.assertFalse(publish_refresh(attempt, collect_consistent(self.core), self.core.version, self.path))
+        self.publish()
+        self.assertNotEqual(self.row("entities", "e1")["id"], entity["id"])
+        with connect(self.path) as db:
+            self.assertEqual(observed(db, "entities", entity["id"])["presence"], "Historical")
+
+    def test_publication_rollback_preserves_claims_observations_and_generation(self):
+        self.publish()
+        original = self.row("entities", "e1")
+        with connect(self.path) as db:
+            generation = capture_status(db)["generation"]["id"]
+        attempt = begin_refresh(self.path)
+        self.core.rows["config/entity_registry/list"][0]["name"] = "Should roll back"
+        proposed = collect_consistent(self.core)
+        with patch("hasset.ha_refresh._publish_auxiliary", side_effect=sqlite3.OperationalError("injected")):
+            with self.assertRaises(sqlite3.OperationalError):
+                publish_refresh(attempt, proposed, self.core.version, self.path)
+        fail_refresh(attempt, "storage_failed", self.core.version, self.path)
+        self.assertEqual(self.row("entities", "e1")["name"], original["name"])
+        with connect(self.path) as db:
+            status = capture_status(db)
+            self.assertEqual(status["generation"]["id"], generation)
+            self.assertEqual(status["freshness"], "stale")
+            self.assertEqual(db.execute(
+                "SELECT observation_id FROM ha_entity_claims WHERE generation_id=? AND entity_id='light.example'",
+                (generation,),
+            ).fetchone()[0], original["id"])
+
+    def test_expired_worker_is_fenced_before_another_manual_refresh(self):
+        self.publish()
+        old = begin_refresh(self.path)
+        _expire_lease(old, self.path)
+        with connect(self.path) as db:
+            status = capture_status(db)
+            self.assertEqual(status["freshness"], "stale")
+            self.assertEqual(status["terminal"]["failure_code"], "attempt_expired")
+        self.assertFalse(publish_refresh(old, collect_consistent(self.core), self.core.version, self.path))
+        newer = begin_refresh(self.path)
+        _expire_lease(old, self.path)
+        self.assertTrue(publish_refresh(newer, collect_consistent(self.core), self.core.version, self.path))
+
+    def test_scope_inheritance_and_atomic_batch(self):
+        self.publish()
+        self.include("lights")
+        entity = self.row("entities", "e1")
+        child = self.row("devices", "child")
+        parent = self.row("devices", "parent")
+        self.assertEqual(entity["scope_reason"], "In scope")
+        self.assertEqual(child["scope_reason"], "Integration not included")
+        self.assertEqual(entity["area_display"], "Landing")
+        with self.assertRaisesRegex(ValidationError, "changed"):
+            edit_scope("devices", [(child["id"], child["flag_revision"]), (parent["id"], 99)], 1, self.path)
+        self.assertEqual(self.row("devices", "child")["flag"], 0)
+        edit_scope("devices", [(parent["id"], parent["flag_revision"])], 1, self.path)
+        self.assertEqual(self.row("entities", "e1")["scope_reason"], "In scope")
+        edit_scope("devices", [(child["id"], child["flag_revision"])], 1, self.path)
+        self.assertEqual(self.row("entities", "e1")["scope_reason"], "Attached device excluded")
+        with connect(self.path) as db:
+            rows, _, _, _ = list_observed(db, "entities", {"preset": "discovery"})
+            self.assertNotIn(entity["id"], {row["id"] for row in rows})
+
+    def test_stale_reconfirmation_and_advisory_claims(self):
+        self.publish()
+        self.include("lights")
+        self.fixture.definition(self.fixture.domain("light"))
+        self.fixture.fixture.create()
+        with connect(self.path) as db:
+            expected = db.execute("SELECT id FROM expected_entities LIMIT 1").fetchone()[0]
+        entity = self.row("entities", "e1")
+        command = {
+            "kind": "entities", "observation_id": entity["id"], "action": "create",
+            "target_kind": "entity", "target_id": expected,
+        }
+        proof = preview_association(command, self.path)
+        self.publish()
+        self.assertEqual(preview_association(command, self.path)["digest"], proof["digest"])
+        fail_refresh(begin_refresh(self.path), "timeout", None, self.path)
+        with self.assertRaisesRegex(AssociationPreviewChanged, "stale"):
+            commit_association(dict(proof, freshness="current"), self.path)
+        association = commit_association(dict(proof, freshness="stale"), self.path)
+        with connect(self.path) as db:
+            claims = observed_identifier_evidence(db, [
+                ("asset", expected, "light.example"),
+                ("asset", None, "light.source_only"),
+                ("asset", None, "light.disabled"),
+            ])
+            self.assertEqual({warning["identifier"] for warning in claims["warnings"]}, {
+                "light.source_only", "light.disabled",
+            })
+            self.assertEqual(db.execute(
+                "SELECT freshness FROM ha_association_events WHERE association_id=?", (association,)
+            ).fetchone()[0], "stale")
+        command.update(action="remove", target_kind=None, target_id=None)
+        declare_break(preview_break(self.path), declared_by="synthetic-admin", path=self.path)
+        self.assertIsNone(commit_association(
+            dict(preview_association(command, self.path), freshness=None), self.path
+        ))
+
+    def test_registration_and_association_commit_together_and_roll_back_together(self):
+        self.publish()
+        self.include("bridge")
+        child = self.row("devices", "child")
+        preview = self.fixture.fixture.create_preview(display_name="Synthetic registration")
+        pair_preview(self.path, preview, "asset", child["id"])
+        with patch("hasset.ha_registration.apply_association", side_effect=ValidationError("injected")):
+            with self.assertRaisesRegex(ValidationError, "injected"):
+                commit_registration(self.path, preview, self.fixture.assets.commit_preview)
+        with connect(self.path) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM physical_assets").fetchone()[0], 0)
+        asset = commit_registration(self.path, preview, self.fixture.assets.commit_preview)
+        self.assertEqual(self.row("devices", "child")["asset_id"], asset)
+
+    def test_opposing_claim_appears_after_preview_and_saved_result_is_advisory(self):
+        group_classes = self.fixture.catalogue.save_register("group_classes", dict(code="gr", display_name="Group"))
+        controller = self.fixture.catalogue.save_register("controllers", dict(code="ct", display_name="Controller"))
+        domain = self.fixture.domain("light")
+        catalogue = GroupCatalogue(self.path)
+        form = dict(kind="group", action="create", technical_id="warning", group_class_id=group_classes,
+                    controller_id=controller, domain_id=domain, display_name="Warning")
+        preview = catalogue.preview(form)
+        self.core.rows["entity/source"]["light.grct_warning"] = {"domain": "lights"}
+        self.publish()
+        group = catalogue.commit(preview)
+        self.assertIsNotNone(group)
+        self.assertEqual(preview["observation_evidence"]["warnings"][0]["identifier"], "light.grct_warning")
+
+    def test_refresh_only_starts_on_authenticated_post_and_register_renders(self):
+        self.publish()
+        self.include("lights")
+        prefix = "/api/hassio_ingress/synthetic"
+        client = create_app(
+            {"architecture": "amd64", "version": "0.7.0-beta.1", "input_digest": "a" * 64},
+            database_path=self.path,
+        ).test_client()
+        ingress = dict(headers={"X-Ingress-Path": prefix, "X-Remote-User-ID": "synthetic"},
+                       environ_overrides={"REMOTE_ADDR": "172.30.32.2"})
+        with patch("hasset.web.start_manual_refresh", return_value=True) as refresh:
+            page = client.get("/home-assistant", **ingress)
+            self.assertEqual(page.status_code, 200)
+            self.assertEqual(client.get("/home-assistant/entities?preset=discovery", **ingress).status_code, 200)
+            current = self.row("entities", "e1")
+            self.assertEqual(client.get(f"/home-assistant/entities/{current['id']}", **ingress).status_code, 200)
+            refresh.assert_not_called()
+            self.assertEqual(client.post("/home-assistant/refresh", **ingress).status_code, 403)
+            token = re.search(r'name="_csrf" value="([^"]+)"', page.get_data(as_text=True))[1]
+            self.assertEqual(client.post("/home-assistant/refresh", data={"_csrf": token}, **ingress).status_code, 303)
+            refresh.assert_called_once_with(self.path)

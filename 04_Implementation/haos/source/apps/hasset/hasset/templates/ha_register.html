@@ -1,0 +1,189 @@
+{% extends "shell.html" %}
+{% block document_policy %}<meta name="referrer" content="same-origin">{% endblock %}
+{% block content %}
+{% if notice %}<p role="status">{{ notice }}</p>{% endif %}
+{% if error %}<p role="alert">{{ error }}</p>{% endif %}
+{% if capture %}
+  {% if capture.generation %}
+    <p>{{ "Stale observation" if capture.freshness == "stale" else "Last successful observation" }}.
+      <time datetime="{{ capture.generation.capture_finished_at }}">{{ capture.generation.capture_finished_at }}</time>.
+      Generation {{ capture.generation.id }}.</p>
+  {% else %}<p>No successful observation in this identity epoch.</p>{% endif %}
+  {% if capture.running %}<p role="status">Refresh in progress.</p>{% endif %}
+{% endif %}
+{% if scope_review %}
+  <p>{{ 'Set Included' if kind == 'integrations' else 'Set Excluded' }} to {{ 'Yes' if scope_flag else 'No' }} for these records.</p>
+  <ul>{% for item in scope_review %}<li>{{ item.display_name }} ({{ item.identifier }})</li>{% endfor %}</ul>
+  <form method="post" action="{{ url_for('ha_scope_confirm',kind=kind) }}">
+    <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+    <input type="hidden" name="preview" value="{{ proof }}">
+    <button type="submit">Confirm scope change</button>
+    <a href="{{ url_for('ha_register',kind=kind) }}">Cancel</a>
+  </form>
+{% elif association_review %}
+  {% set plan=association_review %}
+  {% if plan.evidence and plan.evidence.freshness == 'stale' %}
+    <p role="alert">This observation is stale. Home Assistant may have changed since capture.</p>
+  {% endif %}
+  {% if plan.evidence %}
+    <p>Generation {{ plan.evidence.generation }}.
+      Captured <time datetime="{{ plan.evidence.captured_at }}">{{ plan.evidence.captured_at }}</time>.
+      {{ plan.evidence.freshness|capitalize }}.</p>
+  {% endif %}
+  {% if plan.impact.removed %}
+    <h2>Links to remove</h2>
+    <ul>{% for link in plan.impact.removed %}<li>{{ link.observation.display_name }}
+      ({{ link.observation.identifier }}) linked to {{ link.expected.name }} ({{ link.expected.identifier }})</li>{% endfor %}</ul>
+  {% endif %}
+  {% if plan.impact.target %}
+    <h2>Link to create</h2>
+    <p>{{ plan.impact.observation.display_name }} ({{ plan.impact.observation.identifier }})
+      to {{ plan.impact.target.name }} ({{ plan.impact.target.identifier }}).</p>
+  {% endif %}
+  <form method="post" action="{{ url_for('ha_association_confirm',kind=kind,identifier=plan.command.observation_id) }}">
+    <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+    <input type="hidden" name="preview" value="{{ proof }}">
+    <button type="submit">Confirm {{ plan.command.action }}</button>
+    <a href="{{ url_for('ha_detail',kind=kind,identifier=plan.command.observation_id) }}">Cancel</a>
+  </form>
+{% elif row %}
+  <h2>{{ row.display_name }}</h2>
+  <dl>
+    <dt>Identifier</dt><dd>{{ row.identifier }}</dd>
+    <dt>Presence</dt><dd>{{ row.presence }} (epoch {{ row.epoch }})</dd>
+    <dt>Scope</dt><dd>{{ row.scope_reason }}</dd>
+    {% if row.integration_id is defined and row.integration_id %}
+      <dt>Integration</dt><dd><a href="{{ url_for('ha_detail',kind='integrations',identifier=row.integration_id) }}">{{ row.integration_name }}</a></dd>
+    {% endif %}
+    {% if row.entry_title is defined %}
+      <dt>Config entry</dt><dd>{{ row.entry_title or row.entry_key or 'None' }}</dd>
+      <dt>Area</dt><dd>{{ row.area_display or 'None' }}{% if row.area_source %} ({{ row.area_source }}){% endif %}</dd>
+    {% endif %}
+    {% if kind == 'devices' %}
+      <dt>Device name</dt><dd>{{ row.name or 'None' }}</dd>
+      <dt>Assigned name</dt><dd>{{ row.name_by_user or 'None' }}</dd>
+      <dt>Manufacturer and model</dt><dd>{{ 'Unavailable for child devices' if row.is_child else (row.manufacturer or 'None') ~ ' / ' ~ (row.model or 'None') }}</dd>
+      <dt>Registry disabled by</dt><dd>{{ row.disabled_by or 'None' }}</dd>
+      {% if row.parent_device_id %}
+        <dt>Parent device</dt><dd><a href="{{ url_for('ha_detail',kind='devices',identifier=row.parent_device_id) }}">{{ row.parent_name or row.parent_device_key }}</a></dd>
+      {% endif %}
+    {% elif kind == 'entities' %}
+      <dt>Original name</dt><dd>{{ row.original_name or 'None' }}</dd>
+      <dt>Assigned name</dt><dd>{{ row.name or 'None' }}</dd>
+      <dt>Registry platform</dt><dd>{{ row.platform }}</dd>
+      <dt>Device classes</dt><dd>{{ row.device_class or 'None assigned' }} (original {{ row.original_device_class or 'none' }})</dd>
+      <dt>Registry disabled / hidden by</dt><dd>{{ row.disabled_by or 'None' }} / {{ row.hidden_by or 'None' }}</dd>
+      {% if row.device_id %}
+        <dt>Device</dt><dd><a href="{{ url_for('ha_detail',kind='devices',identifier=row.device_id) }}">{{ row.device_name }}</a></dd>
+      {% endif %}
+    {% endif %}
+    {% if kind != 'integrations' and row.association_id %}
+      <dt>Association</dt><dd>
+      {% if kind == 'devices' %}<a href="{{ url_for('asset_detail',asset_id=row.asset_id) }}">{{ row.expected_identifier }}</a>
+      {% elif row.group_id %}<a href="{{ url_for('group_detail',group_id=row.group_id) }}">{{ row.expected_identifier }}</a>
+      {% else %}<a href="{{ url_for('entity_detail',entity_id=row.expected_uuid) }}">{{ row.expected_identifier }}</a>{% endif %}
+      </dd>
+    {% endif %}
+  </dl>
+  {% if entries %}
+    <h3>Config entries</h3><ul>{% for entry in entries %}<li>{{ entry.title }} ({{ entry.native_key }})</li>{% endfor %}</ul>
+  {% endif %}
+  {% if entities %}
+    <h3>HA Entities</h3><ul>{% for entity in entities %}<li>
+      <a href="{{ url_for('ha_detail',kind='entities',identifier=entity.id) }}">{{ entity.identifier }}</a> ({{ entity.presence }})</li>{% endfor %}</ul>
+  {% endif %}
+  {% if group %}
+    <h3>Observed Group membership</h3>
+    <p>{{ group.coverage|capitalize }} · {{ group.provenance|replace('_',' ') }}</p>
+    {% if members %}<ul>{% for membership in members %}<li>
+      {% if membership.member_observation_id %}<a href="{{ url_for('ha_detail',kind='entities',identifier=membership.member_observation_id) }}">{{ membership.member_entity_id }}</a>
+      {% else %}{{ membership.member_entity_id }} (unresolved){% endif %}</li>{% endfor %}</ul>
+    {% endif %}
+  {% endif %}
+  {% if kind != 'integrations' and row.association_id %}
+    <form method="post" action="{{ url_for('ha_association_preview',kind=kind,identifier=row.id) }}">
+      <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+      <button type="submit" name="action" value="remove">Review disassociation</button>
+    </form>
+  {% endif %}
+  {% if kind != 'integrations' and row.scope_reason == 'In scope' %}
+    <h3>Associate an expected record</h3>
+    <form method="get" action="{{ url_for('ha_detail',kind=kind,identifier=row.id) }}">
+      <label>Find expected records <input name="target_q" value="{{ target_q }}" maxlength="128"></label>
+      <button type="submit">Search</button>
+    </form>
+    {% if targets %}
+    <form method="post" action="{{ url_for('ha_association_preview',kind=kind,identifier=row.id) }}">
+      <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+      <label for="ha-expected-record">Expected record</label>
+      <select id="ha-expected-record" name="target" required><option value="">Choose a record</option>
+        {% for option in targets %}<option value="{{ option.kind }}:{{ option.id }}">{{ option.identifier }} · {{ option.name }}</option>{% endfor %}
+      </select>
+      {% if not row.association_id %}<button type="submit" name="action" value="create">Review association</button>{% endif %}
+      <button type="submit" name="action" value="reassign">Review reassignment</button>
+    </form>
+    {% else %}<p>No active expected records match.</p>{% endif %}
+    {% if not row.association_id %}
+      <h3>Register and associate</h3>
+      {% if kind == 'devices' %}
+        <a href="{{ url_for('asset_new',observation_id=row.id) }}">Register a Physical Asset</a>
+      {% else %}
+        <p><a href="{{ url_for('group_editor',observation_id=row.id) }}">Register a Group</a></p>
+        {% if registration_assets %}
+          <p>Or choose the Asset that will inherit a new Model definition.</p>
+          <ul>{% for asset in registration_assets %}
+            <li><a href="{{ url_for('entity_definition',model_id=asset.model_id,observation_id=row.id,pairing_asset=asset.id) }}">{{ asset.identifier }} · {{ asset.name }}</a></li>
+          {% endfor %}</ul>
+        {% endif %}
+      {% endif %}
+    {% endif %}
+  {% endif %}
+{% else %}
+  <form method="get" action="{{ url_for('ha_register',kind=kind) }}">
+    <label>Search <input name="q" value="{{ filters.q }}" maxlength="128"></label>
+    <label for="ha-view">View</label> <select id="ha-view" name="preset">
+      {% for value, label in [('current','Present'),('missing','Missing'),('history','Previous epochs')] + ([('discovery','Discovery')] if kind != 'integrations' else []) %}
+      <option value="{{ value }}"{% if filters.preset == value %} selected{% endif %}>{{ label }}</option>
+      {% endfor %}
+    </select>
+    <label>Scope <select name="scope"><option value="">All</option>
+      <option value="in"{% if filters.scope == 'in' %} selected{% endif %}>In scope</option>
+      <option value="out"{% if filters.scope == 'out' %} selected{% endif %}>Out of scope</option>
+    </select></label>
+    <label>Sort <select name="sort">{% for value, label in [('name','Name'),('identifier','Identifier'),('scope','Scope'),('presence','Presence')] %}
+      <option value="{{ value }}"{% if filters.sort == value %} selected{% endif %}>{{ label }}</option>{% endfor %}
+    </select></label>
+    <label>Order <select name="direction"><option value="asc">Ascending</option>
+      <option value="desc"{% if filters.direction == 'desc' %} selected{% endif %}>Descending</option></select></label>
+    <button type="submit">Apply</button>
+  </form>
+  {% if rows %}
+    <form method="post" action="{{ url_for('ha_scope_preview',kind=kind) }}">
+      <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+      <div class="table-wrap"><table>
+        <thead><tr><th scope="col">Select</th><th scope="col">Name</th><th scope="col">Identifier</th>
+        <th scope="col">Presence</th><th scope="col">Scope</th><th scope="col">{{ 'Included' if kind == 'integrations' else 'Excluded' }}</th>
+        {% if kind != 'integrations' %}<th scope="col">Association</th>{% else %}<th scope="col">Devices / Entities</th>{% endif %}</tr></thead>
+        <tbody>{% for item in rows %}<tr>
+          <td>{% if item.presence != 'Historical' %}<input type="checkbox" name="selected"
+            value="{{ item.id }}:{{ item.flag_revision }}" aria-label="Select {{ item.display_name }}">{% endif %}</td>
+          <th scope="row"><a href="{{ url_for('ha_detail',kind=kind,identifier=item.id) }}">{{ item.display_name }}</a></th>
+          <td>{{ item.identifier }}</td><td>{{ item.presence }}</td><td>{{ item.scope_reason }}</td>
+          <td>{{ 'Yes' if item.flag else 'No' }}</td>
+          <td>{% if kind == 'integrations' %}{{ item.device_count }} / {{ item.entity_count }}{% else %}{{ item.expected_identifier or 'None' }}{% endif %}</td>
+        </tr>{% endfor %}</tbody>
+      </table></div>
+      {% if filters.preset != 'history' %}
+        <label>{{ 'Included' if kind == 'integrations' else 'Excluded' }}
+        <select name="flag"><option value="1">Yes</option><option value="0">No</option></select></label>
+        <button type="submit">Review selected changes</button>
+      {% endif %}
+    </form>
+    <nav aria-label="Result pages">
+      {% if page > 1 %}<a href="{{ url_for('ha_register',kind=kind,page=page-1,**filters) }}">Previous</a>{% endif %}
+      <span>Page {{ page }} of {{ pages }} · {{ total }} rows</span>
+      {% if page < pages %}<a href="{{ url_for('ha_register',kind=kind,page=page+1,**filters) }}">Next</a>{% endif %}
+    </nav>
+  {% else %}<p>No records match this view.</p>{% endif %}
+{% endif %}
+{% endblock %}

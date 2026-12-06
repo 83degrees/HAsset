@@ -5,6 +5,9 @@ from itsdangerous import BadSignature, URLSafeTimedSerializer
 
 from .assets import AssetCatalogue, DETAIL_FIELDS
 from .catalogue import ValidationError
+from .ha_catalogue_impact import catalogue_result
+from .ha_registers import catalogue_links
+from .ha_registration import commit_registration, pair_preview, registration_source, repreview_pair
 
 ASSET_ACTIONS = {
     "edit": "Edit descriptive details",
@@ -46,7 +49,8 @@ def register_asset_routes(app, path, page_context, completed, bind_preview, load
     @app.get("/assets/<asset_id>")
     def asset_detail(asset_id):
         asset = get_asset(asset_id)
-        return screen(asset["generated_identifier"], view="detail", asset=asset, actions=ASSET_ACTIONS)
+        links = catalogue_links(path, "asset", asset_id, asset["status"])
+        return screen(asset["generated_identifier"], view="detail", asset=asset, links=links, actions=ASSET_ACTIONS)
 
     def editor(action, asset=None, values=None, error=None, code=200, suggest=False):
         title = ASSET_ACTIONS.get(action, "Add physical asset")
@@ -54,13 +58,15 @@ def register_asset_routes(app, path, page_context, completed, bind_preview, load
         suggested = None
         if suggest and values.get("model_id"):
             suggested = assets.suggestion(values["model_id"])
+        observation = registration_source(path, "devices", values.get("observation_id"))
         return screen(title, view="editor", code=code, action=action, asset=asset,
+                      observation=observation,
                       values=values, options=assets.options(), fields=DETAIL_FIELDS,
                       error=error, show_suggestion=suggest, suggestion=suggested)
 
     @app.get("/assets/new")
     def asset_new():
-        return editor("created")
+        return editor("created", values={"observation_id": request.args.get("observation_id")})
 
     @app.get("/assets/<asset_id>/action/<action>")
     def asset_action(asset_id, action):
@@ -85,7 +91,7 @@ def register_asset_routes(app, path, page_context, completed, bind_preview, load
             action = {"retired": "retire", "deleted": "delete"}.get(command["event"], command["event"])
             back = url_for("asset_action", asset_id=command["asset_id"], action=action)
         else:
-            back = url_for("asset_new")
+            back = url_for("asset_new", observation_id=preview.get("pair", {}).get("observation_id"))
         return screen("Confirm asset sequence suffix" if format_change else "Confirm asset change",
                       view="preview", active="settings" if format_change else "assets",
                       code=409 if error else 200, preview=preview, token=token, back=back,
@@ -102,6 +108,7 @@ def register_asset_routes(app, path, page_context, completed, bind_preview, load
             return editor(values.get("event"), asset, values, suggest=True)
         try:
             preview = assets.preview(values, asset_id)
+            pair_preview(path, preview, "asset", values.get("observation_id"))
         except ValidationError as error:
             return editor(values.get("event"), asset, values, error, 400)
         return review(preview)
@@ -161,12 +168,12 @@ def register_asset_routes(app, path, page_context, completed, bind_preview, load
                 raise ValidationError("The preview expired. Review the recalculated change before confirming.")
             if format_change:
                 assets.commit_format(preview)
-                return completed("asset_suffix", "Asset sequence suffix saved.",
+                return completed("asset_suffix", catalogue_result("Asset sequence suffix saved.", preview.get("observation_evidence")),
                                  owner=command["device_class_id"])
-            asset_id = assets.commit_preview(preview)
+            asset_id = commit_registration(path, preview, assets.commit_preview)
             if command["event"] == "deleted":
                 return completed("asset_index", "Asset deleted. Its allocation and audit remain.")
-            return completed("asset_detail", "Asset saved.", asset_id=asset_id)
+            return completed("asset_detail", catalogue_result("Asset saved.", preview.get("observation_evidence")), asset_id=asset_id)
         except ValidationError as error:
             if format_change:
                 owner = command["device_class_id"]
@@ -178,10 +185,11 @@ def register_asset_routes(app, path, page_context, completed, bind_preview, load
             asset_id = command["asset_id"]
             try:
                 refreshed = assets.preview(command, asset_id, new_id=command["new_id"])
+                repreview_pair(path, preview, refreshed)
             except ValidationError:
                 asset = assets.get(asset_id) if asset_id else None
                 if asset_id and not asset:
                     return screen("Asset unavailable", view="invalid", error=error, code=409)
                 action = {"retired": "retire", "deleted": "delete"}.get(command["event"], command["event"])
-                return editor(action, asset, command, error, 409)
+                return editor(action, asset, dict(command, observation_id=preview.get("pair", {}).get("observation_id")), error, 409)
             return review(refreshed, error=error)

@@ -18,19 +18,22 @@ rollback4=hasset-schema4-rollback
 schema5=hasset-schema5-backup
 upgrade5=hasset-schema5-upgrade
 rollback5=hasset-schema5-rollback
+schema6=hasset-schema6-backup
+upgrade6=hasset-schema6-upgrade
+rollback6=hasset-schema6-rollback
 hot=hasset-restore-hot-journal
 fresh=hasset-first-install
 
 cleanup() {
     docker logs "$container" || true
     docker rm -f "$container" || true
-    docker volume rm "$volume" "$readable" "$private" "$populated" "$schema2" "$schema3" "$upgrade" "$rollback" "$schema4" "$upgrade4" "$rollback4" "$schema5" "$upgrade5" "$rollback5" "$hot" "$fresh" || true
+    docker volume rm "$volume" "$readable" "$private" "$populated" "$schema2" "$schema3" "$upgrade" "$rollback" "$schema4" "$upgrade4" "$rollback4" "$schema5" "$upgrade5" "$rollback5" "$schema6" "$upgrade6" "$rollback6" "$hot" "$fresh" || true
     docker network rm "$network" || true
 }
 trap cleanup EXIT
 
 docker network create --subnet 172.30.32.0/24 "$network"
-for name in "$volume" "$readable" "$private" "$populated" "$schema2" "$schema3" "$upgrade" "$rollback" "$schema4" "$upgrade4" "$rollback4" "$schema5" "$upgrade5" "$rollback5" "$hot" "$fresh"; do
+for name in "$volume" "$readable" "$private" "$populated" "$schema2" "$schema3" "$upgrade" "$rollback" "$schema4" "$upgrade4" "$rollback4" "$schema5" "$upgrade5" "$rollback5" "$schema6" "$upgrade6" "$rollback6" "$hot" "$fresh"; do
     docker volume create "$name"
 done
 
@@ -123,7 +126,7 @@ for restored in "$readable" "$private"; do
     test "$(fixture "$restored" fingerprint)" = "$before"
     docker rm "$container"
     start_app hasset-check "$restored"
-    test "$(check_ingress 172.30.32.2 hasset-check allowed 6)" = "$marker"
+    test "$(check_ingress 172.30.32.2 hasset-check allowed 7)" = "$marker"
     fixture "$restored" verify
     verify_identity
     stop_app
@@ -137,18 +140,18 @@ record="$(store_operation populate)"
 stop_app
 restore_copy "$schema2" "$populated"
 start_app hasset-check "$populated"
-test "$(check_ingress 172.30.32.2 hasset-check allowed 6)" = "$marker"
+test "$(check_ingress 172.30.32.2 hasset-check allowed 7)" = "$marker"
 fixture "$populated" verify
 verify_identity
 store_operation restore "$record"
 model="$(store_operation create-model)"
 stop_app
 start_app hasset-check "$populated"
-test "$(check_ingress 172.30.32.2 hasset-check allowed 6)" = "$marker"
+test "$(check_ingress 172.30.32.2 hasset-check allowed 7)" = "$marker"
 fixture "$populated" verify
 store_operation verify-model "$model"
 stop_app
-echo "Copied populated schema 2 fixture migrated to schema 6, supported writes as UID/GID 10001, and preserved its marker on restart"
+echo "Copied populated schema 2 fixture migrated to schema 7, supported writes as UID/GID 10001, and preserved its marker on restart"
 
 restore_copy "$volume" "$schema3"
 start_app hasset-schema3-check "$schema3"
@@ -158,12 +161,12 @@ stop_app
 prior_fingerprint="$(fixture "$schema3" fingerprint)"
 restore_copy "$schema3" "$upgrade"
 start_app hasset-check "$upgrade"
-test "$(check_ingress 172.30.32.2 hasset-check allowed 6)" = "$marker"
+test "$(check_ingress 172.30.32.2 hasset-check allowed 7)" = "$marker"
 fixture "$upgrade" verify
 asset="$(store_operation create-asset "$prior_model")"
 stop_app
 start_app hasset-check "$upgrade"
-test "$(check_ingress 172.30.32.2 hasset-check allowed 6)" = "$marker"
+test "$(check_ingress 172.30.32.2 hasset-check allowed 7)" = "$marker"
 store_operation verify-asset "$asset"
 stop_app
 test "$(fixture "$schema3" fingerprint)" = "$prior_fingerprint"
@@ -172,7 +175,7 @@ start_app hasset-schema3-check "$rollback"
 test "$(check_ingress 172.30.32.2 hasset-schema3-check allowed 3)" = "$marker"
 store_operation verify-model "$prior_model"
 stop_app
-echo "Cold populated schema 3 copy retained its model and marker on schema 6, and matching prior App and data supported rollback"
+echo "Cold populated schema 3 copy retained its model and marker on schema 7, and matching prior App and data supported rollback"
 
 restore_copy "$volume" "$schema4"
 start_app hasset-schema4-check "$schema4"
@@ -184,12 +187,12 @@ schema4_fingerprint="$(fixture "$schema4" fingerprint)"
 
 restore_copy "$schema4" "$upgrade4"
 start_app hasset-check "$upgrade4"
-test "$(check_ingress 172.30.32.2 hasset-check allowed 6)" = "$marker"
+test "$(check_ingress 172.30.32.2 hasset-check allowed 7)" = "$marker"
 fixture "$upgrade4" verify
 store_operation create-entities "$schema4_asset"
 stop_app
 start_app hasset-check "$upgrade4"
-test "$(check_ingress 172.30.32.2 hasset-check allowed 6)" = "$marker"
+test "$(check_ingress 172.30.32.2 hasset-check allowed 7)" = "$marker"
 store_operation verify-entities "$schema4_asset"
 stop_app
 
@@ -199,7 +202,7 @@ start_app hasset-schema4-check "$rollback4"
 test "$(check_ingress 172.30.32.2 hasset-schema4-check allowed 4)" = "$marker"
 store_operation verify-asset "$schema4_asset"
 stop_app
-echo "Cold schema 4 backup and matching App proved recovery. Schema 6 migration and writable restart preserved the original asset and marker."
+echo "Cold schema 4 backup and matching App proved recovery. Schema 7 migration and writable restart preserved the original asset and marker."
 
 restore_copy "$schema4" "$schema5"
 start_app hasset-schema5-check "$schema5"
@@ -212,12 +215,12 @@ schema5_fingerprint="$(fixture "$schema5" fingerprint)"
 
 restore_copy "$schema5" "$upgrade5"
 start_app hasset-check "$upgrade5"
-test "$(check_ingress 172.30.32.2 hasset-check allowed 6)" = "$marker"
+test "$(check_ingress 172.30.32.2 hasset-check allowed 7)" = "$marker"
 test "$(store_operation fingerprint-entities)" = "$schema5_entities"
 group="$(store_operation create-group)"
 stop_app
 start_app hasset-check "$upgrade5"
-test "$(check_ingress 172.30.32.2 hasset-check allowed 6)" = "$marker"
+test "$(check_ingress 172.30.32.2 hasset-check allowed 7)" = "$marker"
 store_operation verify-group "$group"
 stop_app
 
@@ -228,7 +231,36 @@ test "$(check_ingress 172.30.32.2 hasset-schema5-check allowed 5)" = "$marker"
 test "$(store_operation fingerprint-entities)" = "$schema5_entities"
 store_operation verify-entities "$schema4_asset"
 stop_app
-echo "Cold populated schema 5 backup and matching App proved recovery, including frozen reservations and a writable schema 6 restart."
+echo "Cold populated schema 5 backup and matching App proved recovery, including frozen reservations and a writable schema 7 restart."
+
+restore_copy "$schema5" "$schema6"
+start_app hasset-schema6-check "$schema6"
+test "$(check_ingress 172.30.32.2 hasset-schema6-check allowed 6)" = "$marker"
+group="$(store_operation create-group)"
+schema6_catalogue="$(store_operation fingerprint-catalogue)"
+stop_app
+schema6_backup="$(fixture "$schema6" fingerprint)"
+
+restore_copy "$schema6" "$upgrade6"
+start_app hasset-check "$upgrade6"
+test "$(check_ingress 172.30.32.2 hasset-check allowed 7)" = "$marker"
+test "$(store_operation fingerprint-catalogue)" = "$schema6_catalogue"
+store_operation declare-continuity
+stop_app
+start_app hasset-check "$upgrade6"
+test "$(check_ingress 172.30.32.2 hasset-check allowed 7)" = "$marker"
+store_operation verify-continuity
+store_operation verify-group "$group"
+stop_app
+
+test "$(fixture "$schema6" fingerprint)" = "$schema6_backup"
+restore_copy "$schema6" "$rollback6"
+start_app hasset-schema6-check "$rollback6"
+test "$(check_ingress 172.30.32.2 hasset-schema6-check allowed 6)" = "$marker"
+test "$(store_operation fingerprint-catalogue)" = "$schema6_catalogue"
+store_operation verify-group "$group"
+stop_app
+echo "Cold populated schema 6 backup restored with its matching App. Schema 7 preserved catalogue rows and supported a writable restart."
 
 docker run --rm --user 10001:10001 \
     --mount "type=volume,source=$readable,target=/data" \
@@ -236,13 +268,13 @@ docker run --rm --user 10001:10001 \
     --entrypoint python hasset-check /checks/restore_fixture.py make-hot
 restore_copy "$readable" "$hot"
 start_app hasset-check "$hot"
-test "$(check_ingress 172.30.32.2 hasset-check allowed 6)" = "$marker"
+test "$(check_ingress 172.30.32.2 hasset-check allowed 7)" = "$marker"
 store_operation verify-hot
 stop_app
 echo "SQLite recovered a copied hot rollback journal as the App user"
 
 start_app hasset-check "$fresh"
-test -n "$(check_ingress 172.30.32.2 hasset-check allowed 6)"
+test -n "$(check_ingress 172.30.32.2 hasset-check allowed 7)"
 verify_identity
 stop_app
 
@@ -275,17 +307,17 @@ fi
 printf '%s\n' "$readonly_result" | grep -Fx 'HAsset storage preparation stopped: App-private data mount is read-only'
 
 start_app hasset-check "$volume"
-observed="$(check_ingress 172.30.32.2 hasset-check allowed 6)"
+observed="$(check_ingress 172.30.32.2 hasset-check allowed 7)"
 test "$observed" = "$marker"
 check_ingress 172.30.32.4 hasset-check rejected
 docker restart -t 45 "$container"
-observed="$(check_ingress 172.30.32.2 hasset-check allowed 6)"
+observed="$(check_ingress 172.30.32.2 hasset-check allowed 7)"
 test "$observed" = "$marker"
 docker stop -t 45 "$container"
 check_logs
 docker rm "$container"
 start_app hasset-check "$volume"
-observed="$(check_ingress 172.30.32.2 hasset-check allowed 6)"
+observed="$(check_ingress 172.30.32.2 hasset-check allowed 7)"
 test "$observed" = "$marker"
 check_logs
 echo "Protected diagnostics returned the original schema 1 marker after migration, restart and container replacement"

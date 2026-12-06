@@ -3,6 +3,7 @@
 from contextlib import closing
 from http.client import HTTPConnection
 from ipaddress import IPv4Address, IPv4Network
+import json
 import os
 from pathlib import Path
 import ssl
@@ -71,6 +72,10 @@ def main(mode, scheme, cert, key, browser_host="127.0.0.1"):
         initialize(db)
         if os.environ.get("ASTV_BASELINE") != "1":
             from hasset.catalogue import Catalogue
+            from hasset import ha_refresh
+            from ha_registry_fixture import browser_core_factory
+
+            ha_refresh.CoreReads = browser_core_factory()
             from hasset.models import ModelCatalogue
 
             catalogue = Catalogue(db)
@@ -135,10 +140,36 @@ def main(mode, scheme, cert, key, browser_host="127.0.0.1"):
                     # Core. This is a test case, not a claim about Nabu Casa.
                     if mode == "rewritten-host":
                         headers["host"] = "core.fixture.invalid"
+                    origin = f"{scheme}://{host}"
+                    supplied_origin = environ.get("HTTP_ORIGIN")
+                    supplied_referrer = environ.get("HTTP_REFERER")
+                    cookie_sent = any(
+                        entry.strip().startswith("hasset_settings=")
+                        for entry in environ.get("HTTP_COOKIE", "").split(";")
+                    )
+                    origin_class = ("same-origin" if supplied_origin == origin else
+                                    "null" if supplied_origin == "null" else "unexpected")
+                    referrer_class = ("none" if not supplied_referrer else
+                                      "origin" if supplied_referrer == origin + "/" else
+                                      "ingress" if supplied_referrer.startswith(origin + PREFIX + "/") else "other")
+
+                    def fixture_evidence(status, response_headers):
+                        # Record the actual outer hop without trusting browser
+                        # protocol metadata or exposing cookie contents.
+                        if environ["REQUEST_METHOD"] == "POST":
+                            print(json.dumps({
+                                "path": path[len(PREFIX):],
+                                "status": int(status.partition(" ")[0]),
+                                "session_cookie": cookie_sent,
+                                "origin": origin_class,
+                                "referrer": referrer_class,
+                            }), flush=True)
+                        return start(status, response_headers)
+
                     return proxy(
                         supervisor_server.server_port,
                         environ,
-                        start,
+                        fixture_evidence,
                         path=path[len(PREFIX) :],
                         add=headers,
                         referrer_policy={

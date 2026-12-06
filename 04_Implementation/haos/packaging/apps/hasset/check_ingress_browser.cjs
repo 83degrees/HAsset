@@ -3,6 +3,7 @@
 const assert = require("node:assert/strict");
 const { spawn } = require("node:child_process");
 const path = require("node:path");
+const readline = require("node:readline");
 const { chromium, webkit } = require(process.env.ASTV_PLAYWRIGHT || "playwright");
 
 async function exercise(browser, mode, scheme, host) {
@@ -11,12 +12,25 @@ async function exercise(browser, mode, scheme, host) {
     mode, scheme, process.env.ASTV_CERT, process.env.ASTV_KEY, host,
   ], { stdio: ["ignore", "pipe", "inherit"] });
   let context;
+  const lines = readline.createInterface({ input: fixture.stdout });
+  const output = lines[Symbol.asyncIterator]();
+  const nextLine = async () => {
+    let timeout;
+    try {
+      const item = await Promise.race([
+        output.next(),
+        new Promise((_, reject) => {
+          timeout = setTimeout(() => reject(Error("Timed out awaiting fixture evidence")), 10000);
+        }),
+      ]);
+      if (item.done) throw Error("Fixture closed its evidence stream");
+      return item.value;
+    } finally {
+      clearTimeout(timeout);
+    }
+  };
   try {
-    const port = await new Promise((resolve, reject) => {
-      fixture.stdout.once("data", value => resolve(value.toString().trim()));
-      fixture.once("exit", code => reject(Error(`Fixture exited ${code}`)));
-      fixture.once("error", reject);
-    });
+    const port = await nextLine();
     const origin = `${scheme}://${host}:${port}`;
     context = await browser.newContext({ ignoreHTTPSErrors: true });
     const page = await context.newPage();
@@ -28,13 +42,15 @@ async function exercise(browser, mode, scheme, host) {
     });
     const frame = page.frameLocator('iframe[title="HAsset"]');
     const post = async (suffix, action) => {
-      const [response, destination] = await Promise.all([
-        page.waitForResponse(res => res.request().method() === "POST" && res.url().endsWith(suffix)),
+      const [line, destination] = await Promise.all([
+        nextLine(),
         page.waitForEvent("framenavigated", { predicate: item => item.parentFrame() === page.mainFrame() }),
         action(),
       ]);
+      const evidence = JSON.parse(line);
+      assert(evidence.path.endsWith(suffix), evidence.path);
       await destination.waitForLoadState("domcontentloaded");
-      return response;
+      return { evidence, status: () => evidence.status, text: () => destination.locator("body").innerText() };
     };
     const form = frame.locator("#form");
     const earlyPolicy = async heading => {
@@ -56,15 +72,13 @@ async function exercise(browser, mode, scheme, host) {
       .some(cookie => cookie.name === "hasset_settings" && cookie.secure);
     const save = () => form.getByRole("button", { name: "Save", exact: true }).click();
     const response = await post("/controllers/save", save);
-    const requestHeaders = await response.request().allHeaders();
-    const hasSessionCookie = requestHeaders.cookie?.split(/;\s*/)
-      .some(cookie => cookie.startsWith("hasset_settings=")) ?? false;
+    const hasSessionCookie = response.evidence.session_cookie;
+    const referrerClass = response.evidence.referrer;
     const baseline = process.env.ASTV_BASELINE === "1";
     const suppressed = baseline && mode === "core-policy";
-    const originClass = requestHeaders.origin === origin ? "same-origin"
-      : requestHeaders.origin === "null" ? "null" : "unexpected";
+    const originClass = response.evidence.origin;
     assert.equal(originClass, suppressed ? "null" : "same-origin");
-    if (suppressed) assert.equal(requestHeaders.referer, undefined);
+    if (suppressed) assert.equal(referrerClass, "none");
     const lanHttp = scheme === "http" && host !== "127.0.0.1";
     if (lanHttp) assert.equal(hasSessionCookie, false);
     if (scheme === "https") assert.equal(hasStoredSessionCookie, true);
@@ -74,7 +88,7 @@ async function exercise(browser, mode, scheme, host) {
       await page.reload();
       await frame.getByText("No records match this view.").waitFor();
       if (!baseline && mode === "core-policy") {
-        await frame.getByRole("link", { name: "Assets", exact: true }).click();
+        await frame.getByRole("link", { name: "Physical Assets", exact: true }).click();
         await frame.getByRole("link", { name: "Add physical asset" }).click();
         await earlyPolicy("Add physical asset");
         const asset = await post("/assets/preview", () =>
@@ -97,20 +111,27 @@ async function exercise(browser, mode, scheme, host) {
         const rejected = await post("/groups/new", () => form.evaluate(element => element.submit()));
         assert.equal(rejected.status(), 403);
         assert.match(await rejected.text(), /The form expired/);
+        await page.reload();
+        await frame.getByRole("link", {name: "Home Assistant", exact: true}).click();
+        await earlyPolicy("Home Assistant");
+        const refresh = await post("/home-assistant/refresh", () =>
+          frame.getByRole("button", {name: "Refresh from Home Assistant"}).click());
+        assert.equal(refresh.status(), 403);
+        assert.match(await refresh.text(), /The form expired/);
       }
       return `Origin ${originClass}; Secure cookie available to URL: ${hasStoredSessionCookie}; no cookie sent; CSRF rejected the write and register stayed empty`;
     }
-    assert.equal(hasSessionCookie, true);
+    assert.equal(hasSessionCookie, true, `Secure cookie missing at the outer hop on ${scheme} ${host} ${mode}, status ${response.status()}`);
     if (mode === "rewritten-host" || (baseline && mode !== "preserved-host")) {
       assert.equal(response.status(), 403);
       assert.match(await response.text(), /The request origin is not allowed/);
-      if (mode === "origin-only") assert.equal(requestHeaders.referer, origin + "/");
+      if (mode === "origin-only") assert.equal(referrerClass, "origin");
       await page.reload();
       await frame.getByText("No records match this view.").waitFor();
       return `Origin ${originClass}; Secure cookie sent; origin guard rejected valid-token POST and register stayed empty`;
     }
     assert.equal(response.status(), 303);
-    assert(requestHeaders.referer?.startsWith(origin + "/api/hassio_ingress/fixture/"));
+    assert.equal(referrerClass, "ingress");
     await frame.getByText("Original fixture", { exact: true }).waitFor();
     await frame.getByRole("link", { name: "Edit", exact: true }).click();
     await form.locator('input[name="id"]').waitFor({ state: "attached" });
@@ -131,7 +152,8 @@ async function exercise(browser, mode, scheme, host) {
       await form.locator('[name="device_class_id"]').selectOption({ label: "Browser class" });
       await form.locator('[name="model_number"]').fill("101");
       await form.locator('[name="display_name"]').fill("Browser model");
-      await form.getByRole("button", { name: "Load fields" }).press("Enter");
+      assert.equal((await post("/models/preview", () =>
+        form.getByRole("button", { name: "Load fields" }).press("Enter"))).status(), 200);
       await form.getByLabel("Fixture switch (required)").selectOption("0");
       const review = () => form.getByRole("button", { name: "Review generated identifier" }).click();
       const invalid = await post("/models/preview", review);
@@ -141,7 +163,7 @@ async function exercise(browser, mode, scheme, host) {
       await form.locator('[name="model_number"]').fill("1");
       const preview = await post("/models/preview", review);
       assert.equal(preview.status(), 200);
-      assert.equal((await preview.request().allHeaders()).origin, origin);
+      assert.equal(preview.evidence.origin, "same-origin");
       const commit = () => form.getByRole("button", { name: "Confirm model" }).click();
       assert.equal((await post("/models/confirm", commit)).status(), 303);
       await frame.getByText("classtest1", { exact: false }).waitFor();
@@ -156,7 +178,8 @@ async function exercise(browser, mode, scheme, host) {
       await form.locator('[name="model_number"]').fill("2");
       await form.locator('[name="display_name"]').fill("Rename fixture");
       await form.getByRole("button", { name: "Load fields" }).focus();
-      await form.getByRole("button", { name: "Load fields" }).press("Enter");
+      assert.equal((await post("/models/preview", () =>
+        form.getByRole("button", { name: "Load fields" }).press("Enter"))).status(), 200);
       await form.getByLabel("Fixture switch (required)").selectOption("0");
       assert.equal((await post("/models/preview", review)).status(), 200);
       assert.equal((await post("/models/confirm", commit)).status(), 303);
@@ -175,11 +198,11 @@ async function exercise(browser, mode, scheme, host) {
       const suffixPost = await post("/asset-suffix", () =>
         form.getByRole("button", { name: "Review suffix" }).click());
       assert.equal(suffixPost.status(), 200);
-      assert.equal((await suffixPost.request().allHeaders()).origin, origin);
+      assert.equal(suffixPost.evidence.origin, "same-origin");
       await earlyPolicy("Confirm asset sequence suffix");
       const confirmAsset = () => form.getByRole("button", { name: "Confirm change" }).click();
       assert.equal((await post("/assets/confirm", confirmAsset)).status(), 303);
-      await frame.getByRole("link", { name: "Assets", exact: true }).click();
+      await frame.getByRole("link", { name: "Physical Assets", exact: true }).click();
       await frame.getByRole("link", { name: "Add physical asset" }).click();
       await earlyPolicy("Add physical asset");
       await form.getByLabel("Model", { exact: true }).selectOption({ label: "classtestn2 · Rename fixture" });
@@ -193,7 +216,7 @@ async function exercise(browser, mode, scheme, host) {
       await form.getByRole("textbox", { name: "Sequence", exact: true }).fill(sequence);
       const assetPreview = await post("/assets/preview", reviewAsset);
       assert.equal(assetPreview.status(), 200);
-      assert.equal((await assetPreview.request().allHeaders()).origin, origin);
+      assert.equal(assetPreview.evidence.origin, "same-origin");
       await earlyPolicy("Confirm asset change");
       assert.equal(await frame.locator('td[data-label="Proposed identifier"]').innerText(), identifier);
       assert.equal((await post("/assets/confirm", confirmAsset)).status(), 303);
@@ -207,7 +230,7 @@ async function exercise(browser, mode, scheme, host) {
       await earlyPolicy("Confirm asset sequence suffix");
       await frame.getByText("1 affected physical asset.", { exact: true }).waitFor();
       assert.equal((await post("/assets/confirm", confirmAsset)).status(), 303);
-      await frame.getByRole("link", { name: "Assets", exact: true }).click();
+      await frame.getByRole("link", { name: "Physical Assets", exact: true }).click();
       await frame.getByRole("link", { name: identifier, exact: true }).click();
       await page.setViewportSize({ width: 390, height: 850 });
       await frame.getByRole("link", { name: "Edit descriptive details" }).click();
@@ -230,7 +253,7 @@ async function exercise(browser, mode, scheme, host) {
       await form.getByRole("textbox", { name: "Display name" }).fill("Browser Domain");
       const domainSaved = await post("/domains/save", save);
       assert.equal(domainSaved.status(), 303);
-      assert.equal((await domainSaved.request().allHeaders()).origin, origin);
+      assert.equal(domainSaved.evidence.origin, "same-origin");
       await frame.getByRole("link", { name: "Models", exact: true }).click();
       const ownerLink = frame.locator('tbody a[href*="/models/"]:not([href$="/edit"])').filter({ hasText: "classtestn2" });
       const ownerPath = await ownerLink.getAttribute("href");
@@ -271,7 +294,7 @@ async function exercise(browser, mode, scheme, host) {
         await form.getByRole("textbox", { name: "Display name" }).fill(display);
         const result = await post(`/${key}/save`, save);
         assert.equal(result.status(), 303);
-        assert.equal((await result.request().allHeaders()).origin, origin);
+        assert.equal(result.evidence.origin, "same-origin");
       };
       await setReference("Group classes", "group_classes", "gr", "Browser Group class");
       await setReference("Controllers", "controllers", "ct", "Browser controller");
@@ -290,7 +313,7 @@ async function exercise(browser, mode, scheme, host) {
       await form.getByLabel("Technical ID", { exact: true }).fill("fixture");
       const groupPreview = await post("/groups/new", reviewGroup);
       assert.equal(groupPreview.status(), 200);
-      assert.equal((await groupPreview.request().allHeaders()).origin, origin);
+      assert.equal(groupPreview.evidence.origin, "same-origin");
       await earlyPolicy("Confirm add Group");
       const confirmGroup = () => post("/group-impact/confirm", confirmAsset);
       assert.equal((await confirmGroup()).status(), 303);
@@ -337,7 +360,61 @@ async function exercise(browser, mode, scheme, host) {
       assert.equal((await post("/delete", reviewGroup)).status(), 200);
       await earlyPolicy("Confirm delete Group");
       assert.equal((await confirmGroup()).status(), 303);
-      await frame.getByRole("link", { name: "Entities", exact: true }).click();
+      const home = () => frame.getByRole("link", {name: "Home Assistant", exact: true}).click();
+      const refreshHA = () => post("/home-assistant/refresh", () =>
+        frame.getByRole("button", {name: "Refresh from Home Assistant"}).click());
+      const waitForHA = async text => {
+        for (let attempt = 0; attempt < 20; attempt += 1) {
+          if (await frame.getByText(text).count()) return;
+          await home();
+        }
+        await frame.getByText(text).waitFor();
+      };
+      await home();
+      await earlyPolicy("Home Assistant");
+      await frame.getByText("No successful observation", {exact: false}).waitFor();
+      assert.equal((await refreshHA()).status(), 303);
+      await waitForHA(/Last successful observation/);
+      await frame.getByRole("link", {name: "HA Integrations"}).click();
+      await frame.getByRole("checkbox", {name: "Select Bridge", exact: true}).check();
+      assert.equal((await post("/integrations/scope", () =>
+        frame.getByRole("button", {name: "Review selected changes"}).click())).status(), 200);
+      await earlyPolicy("Review scope changes");
+      assert.equal((await post("/integrations/scope/confirm", () =>
+        frame.getByRole("button", {name: "Confirm scope change"}).click())).status(), 303);
+      await home();
+      assert.equal((await refreshHA()).status(), 303);
+      await waitForHA(/Stale observation/);
+      await frame.getByRole("link", {name: "HA Devices"}).click();
+      await frame.getByRole("heading", {name: "HA Devices", exact: true}).waitFor();
+      await frame.getByRole("combobox", {name: "View", exact: true}).selectOption("discovery");
+      await frame.getByRole("button", {name: "Apply", exact: true}).click();
+      await frame.getByRole("link", {name: "Child", exact: true}).click();
+      const expectedOption = frame.getByRole("option", {name: new RegExp("^" + identifier + " ")});
+      await frame.getByRole("combobox", {name: "Expected record", exact: true}).selectOption(await expectedOption.getAttribute("value"));
+      assert.equal((await post("/association", () =>
+        frame.getByRole("button", {name: "Review association", exact: true}).click())).status(), 200);
+      await earlyPolicy("Review association");
+      await frame.getByText(/This observation is stale/).waitFor();
+      assert.equal((await post("/association/confirm", () =>
+        frame.getByRole("button", {name: "Confirm create", exact: true}).click())).status(), 303);
+      await frame.getByRole("link", {name: identifier, exact: true}).click();
+      await frame.getByRole("heading", {name: "Home Assistant associations"}).waitFor();
+      await frame.getByRole("link", {name: "Child (child)", exact: true}).click();
+      assert.equal((await post("/association", () =>
+        frame.getByRole("button", {name: "Review disassociation", exact: true}).click())).status(), 200);
+      assert.equal((await post("/association/confirm", () =>
+        frame.getByRole("button", {name: "Confirm remove", exact: true}).click())).status(), 303);
+      await page.setViewportSize({width: 440, height: 800});
+      await home();
+      await frame.getByRole("link", {name: "Review a Home Assistant continuity break"}).focus();
+      await page.keyboard.press("Enter");
+      await earlyPolicy("Review continuity break");
+      assert.equal((await post("/continuity", () =>
+        frame.getByRole("button", {name: "Confirm continuity break"}).click())).status(), 303);
+      await frame.getByText("Home Assistant continuity break recorded.").waitFor();
+      await page.setViewportSize({width: 1280, height: 720});
+      await frame.getByRole("link", { name: "Expected Entities", exact: true }).click();
       await frame.getByRole("link", { name: expected, exact: true }).click();
       await frame.getByRole("link", { name: identifier, exact: true }).click();
       await frame.getByRole("link", { name: "Retire asset", exact: true }).click();
@@ -354,11 +431,12 @@ async function exercise(browser, mode, scheme, host) {
       await earlyPolicy("Confirm asset change");
       assert.equal((await post("/assets/confirm", confirmAsset)).status(), 303);
       await frame.getByText("No physical assets match these filters.").waitFor();
-      return `Origin ${originClass}; Settings, Domains, Models, Definitions, Physical Assets, Groups, membership and read-only Entities passed`;
+      return `Origin ${originClass}; Settings, Domains, Models, Definitions, Physical Assets, Groups, membership, observed refresh, scoping, stale association and continuity passed`;
     }
     return `Origin ${originClass}; Secure cookie sent; CRUD and cleanup passed`;
   } finally {
     if (context) await context.close();
+    lines.close();
     fixture.kill();
   }
 }

@@ -3,6 +3,7 @@
 from contextlib import closing, contextmanager
 from datetime import UTC, datetime, timedelta
 import errno
+import hashlib
 import os
 import re
 import sqlite3
@@ -13,8 +14,10 @@ from .asset_schema import SCHEMA_4
 from .entity_schema import SCHEMA_5
 from .group_schema import rebuild_group_schema, verify_group_state
 
+from .observation_schema import create_observation_schema
+
 DATABASE_PATH = Path("/data/hasset/hasset.sqlite3")
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 METADATA_SCHEMA = (
     "CREATE TABLE app_metadata (key TEXT NOT NULL PRIMARY KEY, value TEXT NOT NULL)"
 )
@@ -158,6 +161,8 @@ def _check_model_schema(db, version):
             reference.execute(statement)
         if version >= 6:
             rebuild_group_schema(reference)
+        if version >= 7:
+            create_observation_schema(reference)
         expected = [row[0] for row in reference.execute(query)]
     if [row[0] for row in db.execute(query)] != expected:
         raise DatabaseError(f"Unexpected schema {version} database layout")
@@ -260,6 +265,53 @@ def _migrate_five_to_six(db):
         db.execute("PRAGMA user_version=6")
 
 
+def _catalogue_digest(db, table_names):
+    digest = hashlib.sha256()
+    for table in table_names:
+        quoted_table = '"' + table.replace('"', '""') + '"'
+        digest.update(table.encode() + b"\0")
+        for row in db.execute(f"SELECT * FROM {quoted_table} ORDER BY rowid"):
+            digest.update(repr(tuple(row)).encode() + b"\0")
+    return digest.digest()
+
+
+def _migrate_six_to_seven(db):
+    if db.execute("PRAGMA user_version").fetchone()[0] != 6:
+        raise DatabaseError("Unexpected schema 6 database version")
+    _check_model_schema(db, 6)
+    _check_integrity(db)
+    marker = _read_marker(db)
+    catalogue_tables = [
+        row[0]
+        for row in db.execute(
+            "SELECT name FROM sqlite_schema WHERE type='table' "
+            "AND name NOT GLOB 'sqlite_*' ORDER BY name"
+        )
+    ]
+    before = _catalogue_digest(db, catalogue_tables)
+    with _startup_step("schema 7 creation"):
+        create_observation_schema(db)
+    with _startup_step("schema 7 verification"):
+        _check_model_schema(db, 7)
+        _check_integrity(db)
+        if [tuple(row) for row in db.execute("PRAGMA integrity_check")] != [("ok",)]:
+            raise DatabaseError("Schema 7 failed integrity verification")
+        if _catalogue_digest(db, catalogue_tables) != before or _read_marker(db) != marker:
+            raise DatabaseError("Catalogue changed during schema 7 migration")
+        if [tuple(row) for row in db.execute("SELECT * FROM ha_refresh_control")] != [
+            (1, 1, None, None, None, None, 0, "initial")
+        ]:
+            raise DatabaseError("Unexpected initial Home Assistant refresh control")
+        tables = db.execute(
+            "SELECT name FROM sqlite_schema WHERE type='table' "
+            "AND name GLOB 'ha_*' AND name<>'ha_refresh_control'"
+        )
+        for table, in tables:
+            if db.execute(f'SELECT 1 FROM "{table}" LIMIT 1').fetchone():
+                raise DatabaseError("Unexpected observation in schema 7 migration")
+        db.execute("PRAGMA user_version=7")
+
+
 def initialize(path=DATABASE_PATH):
     with _startup_step("database open"):
         connection = sqlite3.connect(path, isolation_level=None, timeout=30)
@@ -271,7 +323,7 @@ def initialize(path=DATABASE_PATH):
         try:
             with _startup_step("existing database inspection"):
                 version = db.execute("PRAGMA user_version").fetchone()[0]
-                if version not in (0, 1, 2, 3, 4, 5, SCHEMA_VERSION):
+                if version not in (0, 1, 2, 3, 4, 5, 6, SCHEMA_VERSION):
                     raise DatabaseError("Unsupported database schema version")
                 _check_integrity(db)
                 if db.execute("PRAGMA journal_mode").fetchone()[0] != "delete":
@@ -313,6 +365,11 @@ def initialize(path=DATABASE_PATH):
                     version = db.execute("PRAGMA user_version").fetchone()[0]
                 if version == 5:
                     _migrate_five_to_six(db)
+                    db.commit()
+                    db.execute("BEGIN IMMEDIATE")
+                    version = db.execute("PRAGMA user_version").fetchone()[0]
+                if version == 6:
+                    _migrate_six_to_seven(db)
                 else:
                     _check_model_schema(db, SCHEMA_VERSION)
                     _read_marker(db)
