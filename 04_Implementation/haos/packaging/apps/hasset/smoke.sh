@@ -21,19 +21,22 @@ rollback5=hasset-schema5-rollback
 schema6=hasset-schema6-backup
 upgrade6=hasset-schema6-upgrade
 rollback6=hasset-schema6-rollback
+schema7=hasset-schema7-backup
+upgrade7=hasset-schema7-upgrade
+rollback7=hasset-schema7-rollback
 hot=hasset-restore-hot-journal
 fresh=hasset-first-install
 
 cleanup() {
     docker logs "$container" || true
     docker rm -f "$container" || true
-    docker volume rm "$volume" "$readable" "$private" "$populated" "$schema2" "$schema3" "$upgrade" "$rollback" "$schema4" "$upgrade4" "$rollback4" "$schema5" "$upgrade5" "$rollback5" "$schema6" "$upgrade6" "$rollback6" "$hot" "$fresh" || true
+    docker volume rm "$volume" "$readable" "$private" "$populated" "$schema2" "$schema3" "$upgrade" "$rollback" "$schema4" "$upgrade4" "$rollback4" "$schema5" "$upgrade5" "$rollback5" "$schema6" "$upgrade6" "$rollback6" "$schema7" "$upgrade7" "$rollback7" "$hot" "$fresh" || true
     docker network rm "$network" || true
 }
 trap cleanup EXIT
 
 docker network create --subnet 172.30.32.0/24 "$network"
-for name in "$volume" "$readable" "$private" "$populated" "$schema2" "$schema3" "$upgrade" "$rollback" "$schema4" "$upgrade4" "$rollback4" "$schema5" "$upgrade5" "$rollback5" "$schema6" "$upgrade6" "$rollback6" "$hot" "$fresh"; do
+for name in "$volume" "$readable" "$private" "$populated" "$schema2" "$schema3" "$upgrade" "$rollback" "$schema4" "$upgrade4" "$rollback4" "$schema5" "$upgrade5" "$rollback5" "$schema6" "$upgrade6" "$rollback6" "$schema7" "$upgrade7" "$rollback7" "$hot" "$fresh"; do
     docker volume create "$name"
 done
 
@@ -261,6 +264,29 @@ test "$(store_operation fingerprint-catalogue)" = "$schema6_catalogue"
 store_operation verify-group "$group"
 stop_app
 echo "Cold populated schema 6 backup restored with its matching App. Schema 7 preserved catalogue rows and supported a writable restart."
+
+restore_copy "$schema6" "$schema7"
+start_app hasset-schema7-check "$schema7"
+test "$(check_ingress 172.30.32.2 hasset-schema7-check allowed 7)" = "$marker"
+attempt="$(store_operation seed-refresh-failure)"
+stop_app
+schema7_backup="$(fixture "$schema7" fingerprint)"
+
+restore_copy "$schema7" "$upgrade7"
+start_app hasset-check "$upgrade7"
+test "$(check_ingress 172.30.32.2 hasset-check allowed 7)" = "$marker"
+test "$(store_operation fingerprint-catalogue)" = "$schema6_catalogue"
+store_operation verify-refresh-failure "$attempt"
+stop_app
+
+test "$(fixture "$schema7" fingerprint)" = "$schema7_backup"
+restore_copy "$schema7" "$rollback7"
+start_app hasset-schema7-check "$rollback7"
+test "$(check_ingress 172.30.32.2 hasset-schema7-check allowed 7)" = "$marker"
+test "$(store_operation fingerprint-catalogue)" = "$schema6_catalogue"
+store_operation verify-refresh-failure "$attempt"
+stop_app
+echo "Beta.2 opened a cold Beta.1 schema 7 copy and preserved the catalogue and failed attempt. The original copy restored with Beta.1."
 
 docker run --rm --user 10001:10001 \
     --mount "type=volume,source=$readable,target=/data" \

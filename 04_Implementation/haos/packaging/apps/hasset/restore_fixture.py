@@ -281,6 +281,24 @@ def exercise_continuity(action):
         assert preview.epoch == 2 and preview.link_count == 0
 
 
+def exercise_refresh_failure(action):
+    from hasset.database import connect
+    from hasset.ha_refresh import begin_refresh, capture_status, fail_refresh
+
+    if action == "seed-refresh-failure":
+        attempt = begin_refresh()
+        assert fail_refresh(attempt, "invalid_projection", "2026.11.3")
+        print(attempt.id)
+    else:
+        with connect() as db:
+            status = capture_status(db)
+            assert status["generation"] is None and not status["running"]
+            terminal = status["terminal"]
+            assert terminal["id"] == sys.argv[2]
+            assert terminal["failure_code"] == "invalid_projection"
+            assert terminal["failure_summary"] is None
+
+
 def main():
     action = sys.argv[1]
     if action == "configure":
@@ -311,6 +329,8 @@ def main():
         fingerprint_catalogue()
     elif action in ("declare-continuity", "verify-continuity"):
         exercise_continuity(action)
+    elif action in ("seed-refresh-failure", "verify-refresh-failure"):
+        exercise_refresh_failure(action)
     elif action == "fingerprint-entities":
         fingerprint_entities()
     elif action in ("create-group", "verify-group"):

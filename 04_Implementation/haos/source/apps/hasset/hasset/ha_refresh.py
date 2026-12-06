@@ -1,6 +1,6 @@
 """Fence Home Assistant captures and publish a consistent generation atomically."""
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
 import json
 import logging
@@ -10,10 +10,13 @@ from uuid import uuid4
 
 from .database import DATABASE_PATH, DatabaseError, connect
 from .ha_client import CaptureError, CoreReads
-from .ha_projection import collect_consistent
+from .ha_projection import ProjectionError, collect_consistent
 
 _LOG = logging.getLogger(__name__)
 _ATTEMPT_LIMIT = timedelta(seconds=100)
+# Text IDs cannot contain NUL. The tag keeps existing schema 7 rows and separates
+# integers from every valid text ID without SQLite numeric coercion.
+_INTEGER_UNIQUE_ID_TAG = "\x00"
 _IDENTITIES = (
     ("ha_integrations", "integrations"),
     ("ha_config_entries", "entries"),
@@ -56,11 +59,11 @@ def _matches(control, attempt):
     ) == (attempt.epoch, attempt.id, attempt.fence)
 
 
-def _finish(db, attempt, result, code, version=None):
+def _finish(db, attempt, result, code, version=None, *, summary=None):
     completed = db.execute(
-        """UPDATE ha_refresh_attempts SET result=?,finished_at=?,failure_code=?,core_version=?
+        """UPDATE ha_refresh_attempts SET result=?,finished_at=?,failure_code=?,core_version=?,failure_summary=?
            WHERE id=? AND epoch=? AND fence=? AND result IS NULL""",
-        (result, _now().isoformat(), code, version, attempt.id, attempt.epoch, attempt.fence),
+        (result, _now().isoformat(), code, version, summary, attempt.id, attempt.epoch, attempt.fence),
     )
     if completed.rowcount != 1:
         raise DatabaseError("Invalid Home Assistant refresh attempt")
@@ -113,11 +116,11 @@ def begin_refresh(path=DATABASE_PATH):
         return attempt
 
 
-def fail_refresh(attempt, code, version, path=DATABASE_PATH):
+def fail_refresh(attempt, code, version, path=DATABASE_PATH, *, summary=None):
     with connect(path, write=True) as db:
         if not _matches(_control(db), attempt):
             return False
-        _finish(db, attempt, "failed", code, version)
+        _finish(db, attempt, "failed", code, version, summary=summary)
         return True
 
 
@@ -196,12 +199,25 @@ def _resolved_rows(projection, identities):
         )
         entities[key] = {
             **row,
+            "unique_id": _stored_unique_id(row["unique_id"]),
             "entry_id": identities["entries"].get(row["entry_key"]),
             "integration_id": integration,
             "device_id": identities["devices"].get(row["device_key"]),
             "area_id": area if area in projection.areas else None,
         }
     return dict(integrations=projection.integrations, entries=entries, devices=devices, entities=entities)
+
+
+def _stored_unique_id(value):
+    return _INTEGER_UNIQUE_ID_TAG + str(value) if type(value) is int else value
+
+
+def _event_values(fields):
+    if fields is None:
+        return None
+    if (value := fields.get("unique_id")) is not None and value.startswith(_INTEGER_UNIQUE_ID_TAG):
+        fields = {**fields, "unique_id": int(value[1:])}
+    return _json(fields)
 
 
 _EVENT_FIELDS = {
@@ -219,8 +235,8 @@ def _observation_event(db, name, identifier, generation, now, kind, before=None,
     _insert(db, "ha_observation_events", {
         "id": str(uuid4()), "generation_id": generation, "occurred_at": now, "kind": kind,
         _EVENT_FIELDS[name]: identifier,
-        "previous_values": _json(before) if before is not None else None,
-        "resulting_values": _json(after) if after is not None else None,
+        "previous_values": _event_values(before),
+        "resulting_values": _event_values(after),
     })
 
 
@@ -330,12 +346,15 @@ def publish_refresh(attempt, capture, version, path=DATABASE_PATH):
 
 def _collect(attempt, path):
     reader = CoreReads()
+    summary = None
     try:
         with reader.session():
             capture = collect_consistent(reader)
         publish_refresh(attempt, capture, reader.version, path)
     except CaptureError as error:
         code = error.code if error.code in _SAFE_FAILURES else "capture_failed"
+        if isinstance(error, ProjectionError):
+            summary = _json(asdict(error.diagnostic))
     except (DatabaseError, sqlite3.Error):
         code = "storage_failed"
     except Exception:
@@ -343,7 +362,7 @@ def _collect(attempt, path):
     else:
         return
     try:
-        fail_refresh(attempt, code, reader.version, path)
+        fail_refresh(attempt, code, reader.version, path, summary=summary)
     except (DatabaseError, sqlite3.Error):
         _LOG.error("Could not record Home Assistant refresh failure")
 

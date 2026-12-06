@@ -8,6 +8,11 @@ from .ha_client import BATCH_SIZE, CaptureError, member_ids, native_group, valid
 
 _MAX_ROWS = 50_000
 _MAX_TEXT = 8_192
+_MISSING = object()
+_JSON_TYPES = {
+    type(None): "null", bool: "boolean", int: "integer", float: "number",
+    str: "string", list: "array", dict: "object",
+}
 
 
 @dataclass(frozen=True)
@@ -53,16 +58,72 @@ class Capture:
     projection: Projection
 
 
-def _mapping(value):
-    if not isinstance(value, dict) or len(value) > _MAX_ROWS:
-        raise CaptureError("invalid_projection")
-    return value
+@dataclass(frozen=True)
+class ProjectionDiagnostic:
+    command: str
+    field: str
+    reason: str
+    json_type: str
 
 
-def _sequence(value):
-    if not isinstance(value, list) or len(value) > _MAX_ROWS:
-        raise CaptureError("invalid_projection")
-    return value
+class ProjectionError(CaptureError):
+    """A projection rejection described only by command and static schema labels."""
+
+    def __init__(self, diagnostic, code):
+        super().__init__(code)
+        self.diagnostic = diagnostic
+
+
+@dataclass(frozen=True)
+class _Read:
+    core: object
+    command: str
+
+    def error(self, field, value, reason, code="invalid_projection"):
+        shape = "absent" if value is _MISSING else _JSON_TYPES.get(type(value), "unknown")
+        return ProjectionError(ProjectionDiagnostic(self.command, field, reason, shape), code)
+
+    def container(self, value, kind, field):
+        if value is _MISSING:
+            raise self.error(field, value, "missing")
+        if not isinstance(value, kind):
+            raise self.error(field, value, "null" if value is None else "wrong_type")
+        if len(value) > _MAX_ROWS:
+            raise self.error(field, value, "out_of_bounds")
+        return value
+
+    def checked(self, key, value, validator, *, nullable=False, allow_integer=False):
+        if value is _MISSING:
+            raise self.error(key, value, "missing")
+        if value is None:
+            if nullable:
+                return value
+            raise self.error(key, value, "null")
+        if allow_integer and type(value) is int:
+            return value
+        if not isinstance(value, str):
+            raise self.error(key, value, "wrong_type")
+        if len(value) > _MAX_TEXT and validator in (None, _key):
+            raise self.error(key, value, "out_of_bounds")
+        if not (validator or _text)(value):
+            raise self.error(key, value, "invalid_format")
+        return value
+
+    def field(self, row, key, validator=None, **options):
+        return self.checked(key, row.get(key, _MISSING), validator, **options)
+
+    def optional_text(self, row, fields):
+        return {field: self.field(row, field, nullable=True) for field in fields}
+
+    def indexed(self, field, projector, validator=None, **params):
+        indexed = {}
+        for raw in self.container(self.core.read(self.command, **params), list, "result"):
+            record = self.container(raw, dict, "result[]")
+            key = self.field(record, field, validator or _key)
+            if key in indexed:
+                raise self.error(field, key, "duplicate", "duplicate_registry_key")
+            indexed[key] = projector(self, record)
+        return indexed
 
 
 def _text(value):
@@ -78,112 +139,84 @@ def _key(value):
     return _text(value) and bool(value)
 
 
-def _field(row, key, validator=_text, *, nullable=False):
-    if key in row:
-        value = row[key]
-        if (value is None and nullable) or validator(value):
-            return value
-    raise CaptureError("invalid_projection")
-
-
-def _optional_text(row, fields):
-    return {field: _field(row, field, nullable=True) for field in fields}
-
-
-def _indexed(payload, field, projector, validator=_key):
-    indexed = {}
-    for raw in _sequence(payload):
-        record = _mapping(raw)
-        key = _field(record, field, validator)
-        if key in indexed:
-            raise CaptureError("duplicate_registry_key")
-        indexed[key] = projector(record)
-    return indexed
-
-
-def _entry(row):
+def _entry(read, row):
     return {
-        "native_integration_key": _field(row, "domain", valid_domain),
-        "title": _field(row, "title"),
+        "native_integration_key": read.field(row, "domain", valid_domain),
+        "title": read.field(row, "title"),
     }
 
 
-def _device(row):
-    parent = _field(row, "parent_device_id", _key, nullable=True)
+def _device(read, row):
+    parent = read.field(row, "parent_device_id", _key, nullable=True)
     identifiers = []
-    for pair in _sequence(row.get("identifiers")):
-        if not isinstance(pair, list) or len(pair) != 2 or not all(_key(part) for part in pair):
-            raise CaptureError("invalid_projection")
-        identifiers.append(tuple(pair))
+    for pair in read.container(row.get("identifiers", _MISSING), list, "identifiers"):
+        if not isinstance(pair, list):
+            raise read.error("identifiers[]", pair, "null" if pair is None else "wrong_type")
+        if len(pair) != 2:
+            raise read.error("identifiers[]", pair, "invalid_format")
+        identifiers.append(tuple(read.checked("identifiers[][]", part, _key) for part in pair))
     if parent is not None and (row.get("manufacturer") is not None or row.get("model") is not None):
-        raise CaptureError("invalid_child_device")
+        raise read.error("result[]", row, "conflicting_child_metadata", "invalid_child_device")
     return {
-        "entry_key": _field(row, "config_entry_id", _key, nullable=True),
-        "subentry_key": _field(row, "config_subentry_id", _key, nullable=True),
+        "entry_key": read.field(row, "config_entry_id", _key, nullable=True),
+        "subentry_key": read.field(row, "config_subentry_id", _key, nullable=True),
         "parent_device_key": parent,
-        "native_area_id": _field(row, "area_id", _key, nullable=True),
-        **_optional_text(row, ("name", "name_by_user", "disabled_by")),
-        "manufacturer": _field(row, "manufacturer", nullable=True) if parent is None else None,
-        "model": _field(row, "model", nullable=True) if parent is None else None,
+        "native_area_id": read.field(row, "area_id", _key, nullable=True),
+        **read.optional_text(row, ("name", "name_by_user", "disabled_by")),
+        "manufacturer": read.field(row, "manufacturer", nullable=True) if parent is None else None,
+        "model": read.field(row, "model", nullable=True) if parent is None else None,
         "is_child": int(parent is not None),
         "identifiers": tuple(sorted(set(identifiers))),
     }
 
 
-def _check_children(devices):
+def _check_children(read, devices):
     for key, row in devices.items():
         parent_key = row["parent_device_key"]
         if key == parent_key:
-            raise CaptureError("invalid_child_device")
+            raise read.error("parent_device_id", parent_key, "self_reference", "invalid_child_device")
         if (parent := devices.get(parent_key)) is not None and (
             parent["is_child"]
             or row["entry_key"] != parent["entry_key"]
             or row["subentry_key"] != parent["subentry_key"]
         ):
-            raise CaptureError("invalid_child_device")
+            raise read.error("parent_device_id", parent_key, "conflicting_parent", "invalid_child_device")
 
 
-def _entity(row):
+def _entity(read, row):
     return {
-        "entity_id": _field(row, "entity_id", valid_entity_id),
-        "unique_id": _field(row, "unique_id", _key),
-        "platform": _field(row, "platform", valid_domain),
-        "entry_key": _field(row, "config_entry_id", _key, nullable=True),
-        "device_key": _field(row, "device_id", _key, nullable=True),
-        "native_area_id": _field(row, "area_id", _key, nullable=True),
-        **_optional_text(row, ("original_name", "name", "disabled_by", "hidden_by")),
+        "entity_id": read.field(row, "entity_id", valid_entity_id),
+        "unique_id": read.field(row, "unique_id", _key, allow_integer=True),
+        "platform": read.field(row, "platform", valid_domain),
+        "entry_key": read.field(row, "config_entry_id", _key, nullable=True),
+        "device_key": read.field(row, "device_id", _key, nullable=True),
+        "native_area_id": read.field(row, "area_id", _key, nullable=True),
+        **read.optional_text(row, ("original_name", "name", "disabled_by", "hidden_by")),
     }
 
 
-def _entity_sources(payload):
-    return {
-        entity_id: _field(_mapping(source), "domain", valid_domain)
-        for entity_id, source in _mapping(payload).items()
-        if _checked_id(entity_id)
-    }
+def _entity_sources(core):
+    read = _Read(core, "entity/source")
+    sources = {}
+    for entity_id, source in read.container(core.read(read.command), dict, "result").items():
+        read.checked("result.key", entity_id, valid_entity_id)
+        sources[entity_id] = read.field(read.container(source, dict, "result.entry"), "domain", valid_domain)
+    return sources
 
 
-def _checked_id(entity_id):
-    if not valid_entity_id(entity_id):
-        raise CaptureError("invalid_projection")
-    return True
-
-
-def _manifest(row):
+def _manifest(read, row):
     if "name" not in row:
         return {"name": row["domain"], "name_available": 0}
-    return {"name": _field(row, "name", _key), "name_available": 1}
+    return {"name": read.field(row, "name", _key), "name_available": 1}
 
 
 def _load_integrations(core, referenced):
-    def manifests(**kwargs):
-        return _indexed(core.read("manifest/list", **kwargs), "domain", _manifest, valid_domain)
-
-    observed = manifests()
+    read = _Read(core, "manifest/list")
+    observed = read.indexed("domain", _manifest, valid_domain)
     for batch in batched(sorted(referenced - observed.keys()), BATCH_SIZE):
-        returned = manifests(integrations=batch)
-        if returned.keys() - set(batch):
-            raise CaptureError("invalid_projection")
+        returned = read.indexed("domain", _manifest, valid_domain, integrations=batch)
+        if unexpected := returned.keys() - set(batch):
+            raise read.error("domain", next(iter(unexpected)), "unexpected")
         observed.update(returned)
     return {
         key: observed.get(key, {"name": key, "name_available": 0})
@@ -191,38 +224,52 @@ def _load_integrations(core, referenced):
     }
 
 
+def _members(read, field, value):
+    try:
+        return member_ids(value)
+    except CaptureError as error:
+        if isinstance(value, list):
+            invalid = next(item for item in value if not valid_entity_id(item))
+            reason = "invalid_format" if isinstance(invalid, str) else "wrong_type"
+            raise read.error(field + "[]", invalid, reason, error.code) from None
+        reason = "missing" if value is _MISSING else "null" if value is None else "wrong_type"
+        raise read.error(field, value, reason, error.code) from None
+
+
 def _detail(core, by_entity_id, entities, sources):
     lock_members = {}
+    read = _Read(core, "config/entity_registry/get_entries")
     for batch in batched(sorted(by_entity_id.keys() | sources.keys()), BATCH_SIZE):
-        details = _mapping(core.read("config/entity_registry/get_entries", entity_ids=batch))
+        details = read.container(core.read(read.command, entity_ids=batch), dict, "result")
         if details.keys() != set(batch):
-            raise CaptureError("missing_registry_detail")
+            raise read.error("result", details, "unexpected_keys", "missing_registry_detail")
         for full_id in batch:
             registry_id = by_entity_id.get(full_id)
             detail = details[full_id]
             if registry_id is None:
                 if detail is not None:
-                    raise CaptureError("registry_listing_omission")
+                    raise read.error("result.entry", detail, "unexpected", "registry_listing_omission")
                 continue
             if detail is None:
-                raise CaptureError("missing_registry_detail")
-            detail = _mapping(detail)
+                raise read.error("result.entry", detail, "null", "missing_registry_detail")
+            detail = read.container(detail, dict, "result.entry")
             row = entities[registry_id]
-            if _field(detail, "id", _key) != registry_id or _entity(detail) != row:
+            if read.field(detail, "id", _key) != registry_id or _entity(read, detail) != row:
                 raise CaptureError("unstable_projection")
-            row.update(_optional_text(detail, ("device_class", "original_device_class")))
+            row.update(read.optional_text(detail, ("device_class", "original_device_class")))
             if full_id.startswith("lock.") and row["platform"] == "group" and (
                 sources.get(full_id) == "group" and row["disabled_by"] is None
             ):
                 capabilities = detail.get("capabilities")
-                if capabilities is not None and "group_entities" in _mapping(capabilities):
-                    lock_members[full_id] = member_ids(capabilities["group_entities"])
+                if capabilities is not None and "group_entities" in read.container(capabilities, dict, "capabilities"):
+                    lock_members[full_id] = _members(read, "capabilities.group_entities", capabilities["group_entities"])
     return lock_members
 
 
 def _groups(core, entities, by_entity_id, sources, lock_members):
     known = by_entity_id.keys() | sources.keys()
     projected = {}
+    read = _Read(core, "extract_from_target")
     for full_id in sorted(known):
         observed = entities.get(by_entity_id.get(full_id))
         source = sources.get(full_id)
@@ -252,11 +299,11 @@ def _groups(core, entities, by_entity_id, sources, lock_members):
             continue
         members = ()
         if direct.source != "restored":
-            result = _mapping(core.read(
-                "extract_from_target", target={"entity_id": full_id},
+            result = read.container(core.read(
+                read.command, target={"entity_id": full_id},
                 expand_group=True, primary_entities_only=False,
-            ))
-            expanded = member_ids(result.get("referenced_entities"))
+            ), dict, "result")
+            expanded = _members(read, "referenced_entities", result.get("referenced_entities", _MISSING))
             if expanded and full_id not in expanded and any(item in known for item in expanded):
                 members = expanded
         projected[full_id] = {
@@ -268,17 +315,22 @@ def _groups(core, entities, by_entity_id, sources, lock_members):
 
 
 def collect_projection(core):
-    entries = _indexed(core.read("config_entries/get"), "entry_id", _entry)
-    devices = _indexed(core.read("config/device_registry/list"), "id", _device)
-    _check_children(devices)
-    entities = _indexed(core.read("config/entity_registry/list"), "id", _entity)
-    by_entity_id = {row["entity_id"]: key for key, row in entities.items()}
-    if len(by_entity_id) != len(entities):
-        raise CaptureError("duplicate_entity_id")
-    areas = _indexed(
-        core.read("config/area_registry/list"), "area_id", lambda row: _field(row, "name")
+    entries = _Read(core, "config_entries/get").indexed("entry_id", _entry)
+    device_read = _Read(core, "config/device_registry/list")
+    devices = device_read.indexed("id", _device)
+    _check_children(device_read, devices)
+    entity_read = _Read(core, "config/entity_registry/list")
+    entities = entity_read.indexed("id", _entity)
+    by_entity_id = {}
+    for key, row in entities.items():
+        entity_id = row["entity_id"]
+        if entity_id in by_entity_id:
+            raise entity_read.error("entity_id", entity_id, "duplicate", "duplicate_entity_id")
+        by_entity_id[entity_id] = key
+    areas = _Read(core, "config/area_registry/list").indexed(
+        "area_id", lambda read, row: read.field(row, "name")
     )
-    sources = _entity_sources(core.read("entity/source"))
+    sources = _entity_sources(core)
     core.begin_pass(sources)
     lock_members = _detail(core, by_entity_id, entities, sources)
     integrations = _load_integrations(core, {
