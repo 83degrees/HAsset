@@ -30,7 +30,12 @@ def main() -> None:
     if version_line not in config.splitlines() or metadata["architecture"] != architecture:
         raise SystemExit("Image version or architecture differs from the build target")
 
-    print(f"{git('rev-parse', 'HEAD').decode().strip()} {json.dumps(metadata)}")
+    identity = {
+        "head": git("rev-parse", "HEAD").decode().strip(),
+        "tree": git("rev-parse", "HEAD^{tree}").decode().strip(),
+        "app_tree": git("rev-parse", f"HEAD:{package}").decode().strip(),
+    }
+    print(json.dumps({**identity, **metadata}, sort_keys=True))
 
 
 if __name__ == "__main__":
