@@ -1,4 +1,5 @@
 {% extends "shell.html" %}
+{% from "ha_registration_context.html" import association_context, association_impact %}
 {% from "asset_changes.html" import asset_impact %}
 {% from "entity_changes.html" import entity_impact %}
 {% from "group_changes.html" import collision_links %}
@@ -78,6 +79,7 @@
   <dt>Asset ID</dt><dd>{{ asset.id }}</dd>
 </dl>
 {% if asset.attributes %}
+{% include "ha_catalogue_links.html" %}
 <h2>Model attributes</h2>
 <dl>{% for value in asset.attributes %}
   <dt>{{ value.display_name }}</dt>
@@ -112,6 +114,7 @@
 {% if action == 'reactivated' %}<p>Reactivation uses the retained allocation and evaluates the identifier under the current rules.</p>{% endif %}
 {% if action in ['model_reassigned', 'sequence_amended'] %}<p>The current allocation {{ asset.model_identifier }} / {{ asset.sequence }} will remain permanently reserved.</p>{% endif %}
 <form id="form" class="editor" method="post" action="{{ url_for('asset_preview') if needs_preview else url_for('asset_save', asset_id=asset.id) }}">
+{{ association_context(observation, 'devices') }}
   <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
   {% if asset %}<input type="hidden" name="asset_id" value="{{ asset.id }}"><input type="hidden" name="revision" value="{{ values.get('revision', '') }}">{% endif %}
   <input type="hidden" name="{{ 'event' if needs_preview else 'action' }}" value="{{ action }}">
@@ -164,6 +167,7 @@
 {% else %}<p>Reactivate this asset using its retained sequence {{ command.sequence }}.</p>{% endif %}
 {{ asset_impact(preview.asset_changes) }}
 {{ entity_impact(preview.entity_plan|default(none)) }}
+{{ association_impact(preview) }}
 <form id="form" method="post" action="{{ url_for('asset_confirm') }}">
   <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
   <input type="hidden" name="preview" value="{{ token }}">

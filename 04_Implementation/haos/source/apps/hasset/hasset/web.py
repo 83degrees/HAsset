@@ -1,6 +1,7 @@
 """Serve HAsset behind authenticated Home Assistant Ingress."""
 
 from collections.abc import Callable
+from dataclasses import asdict
 from pathlib import Path
 import re
 import secrets
@@ -13,8 +14,12 @@ from .asset_routes import register_asset_routes
 from .entity_routes import register_entity_routes
 from .group_routes import register_group_routes
 from .catalogue import Catalogue, REGISTER_LABELS, ValidationError
-from .database import DATABASE_PATH, SCHEMA_VERSION, DatabaseError, read_initialized_at
+from .database import DATABASE_PATH, SCHEMA_VERSION, DatabaseError, connect, read_initialized_at
+from .ha_catalogue_impact import CatalogueResult, catalogue_result
+from .ha_refresh import capture_status, recover_on_startup, start_manual_refresh
+from .ha_routes import register_ha_routes
 from .models import ModelCatalogue, PAGE_SIZE
+from .observation_continuity import ContinuityImpact, ContinuityPreviewChanged, declare_break, preview_break
 from .startup import read_build
 
 SUPERVISOR_PEER = "172.30.32.2"
@@ -26,6 +31,7 @@ SECTIONS = {
     "entities": "Entities",
     "groups": "Groups",
     "reconciliation": "Reconciliation",
+    "home-assistant": "Home Assistant",
     "settings": "Settings",
 }
 
@@ -60,11 +66,15 @@ def create_app(build=None, *, database_path: Path = DATABASE_PATH):
         PERMANENT_SESSION_LIFETIME=900,
     )
     identity = read_build() if build is None else build
+    if build is None:
+        recover_on_startup(database_path)
     store = Catalogue(database_path)
     models = ModelCatalogue(database_path)
     preview_signer = URLSafeTimedSerializer(app.secret_key, salt="hasset-model-preview-v1")
     mask_signer = URLSafeTimedSerializer(app.secret_key, salt="hasset-mask-preview-v1")
     reference_signer = URLSafeTimedSerializer(app.secret_key, salt="hasset-reference-preview-v1")
+
+    continuity_signer = URLSafeTimedSerializer(app.secret_key, salt="hasset-continuity-v1")
 
     def csrf_token():
         token = session.get("_csrf")
@@ -153,16 +163,25 @@ def create_app(build=None, *, database_path: Path = DATABASE_PATH):
         }
 
     def completed(endpoint, message, **params):
+        if isinstance(message, CatalogueResult):
+            return render_template(
+                "ha_catalogue_result.html",
+                **page_context("Catalogue change saved", message=message, destination=url_for(endpoint, **params)),
+            )
         session["_status"] = message
         return redirect(url_for(endpoint, **params), code=303)
 
-    def bind_preview(preview):
+    def sign_context(preview):
         return {
-            "preview": {key: preview[key] for key in ("command", "digest")},
+            "preview": preview,
             "user": request.headers.get("X-Remote-User-ID"),
             "csrf": session.get("_csrf"),
         }
 
+    def bind_preview(preview):
+        return sign_context({key: preview[key] for key in ("command", "digest", "pair") if key in preview})
+
+    register_ha_routes(app, database_path, page_context, completed, load_confirmation, sign_context)
     register_asset_routes(app, database_path, page_context, completed, bind_preview, load_confirmation)
 
     def confirmation(label, back, *, error=None):
@@ -222,6 +241,51 @@ def create_app(build=None, *, database_path: Path = DATABASE_PATH):
         app, database_path, page_context, completed, bind_preview, load_confirmation, render_register,
     )
 
+    def show_continuity_impact(error=None):
+        impact = preview_break(database_path)
+        proof = continuity_signer.dumps({
+            "preview": asdict(impact),
+            "user": request.headers.get("X-Remote-User-ID"),
+            "csrf": csrf_token(),
+        })
+        return render_template(
+            "home_assistant.html",
+            **page_context(
+                "Review continuity break", active="home-assistant", impact=impact,
+                preview=proof, error=error,
+            ),
+        ), 409 if error else 200
+
+    @app.post("/home-assistant/refresh")
+    def refresh_home_assistant():
+        message = (
+            "Home Assistant refresh started." if start_manual_refresh(database_path)
+            else "A Home Assistant refresh is already running or could not start."
+        )
+        return completed("page", message, section="home-assistant")
+
+    @app.get("/home-assistant/continuity")
+    def continuity_preview():
+        return show_continuity_impact()
+
+    @app.post("/home-assistant/continuity")
+    def continuity_confirm():
+        try:
+            payload, expired = load_confirmation(continuity_signer)
+        except BadSignature:
+            abort(400, description="Open a new continuity preview before confirming.")
+        if expired:
+            return show_continuity_impact("The confirmation expired. Review the current impact.")
+        try:
+            declare_break(
+                ContinuityImpact(**payload),
+                declared_by=request.headers["X-Remote-User-ID"],
+                path=database_path,
+            )
+        except ContinuityPreviewChanged:
+            return show_continuity_impact("The impact changed. Review it before confirming.")
+        return completed("page", "Home Assistant continuity break recorded.", section="home-assistant")
+
     @app.get("/")
     @app.get("/<section>")
     def page(section="overview"):
@@ -231,6 +295,14 @@ def create_app(build=None, *, database_path: Path = DATABASE_PATH):
             return redirect(url_for("entity_index"))
         if section == "groups":
             return redirect(url_for("group_index"))
+        if section == "home-assistant":
+            with connect(database_path) as db:
+                db.execute("BEGIN")
+                capture = capture_status(db)
+            return render_template(
+                "home_assistant.html",
+                **page_context("Home Assistant", active=section, capture=capture),
+            )
         if section == "settings":
             return render_template(
                 "settings.html",
@@ -487,7 +559,7 @@ def create_app(build=None, *, database_path: Path = DATABASE_PATH):
             change = preview["changes"][0]
             if model_id and change["old"] == change["new"]:
                 models.commit_preview(preview)
-                return completed("model_detail", "Model saved.", model_id=model_id)
+                return completed("model_detail", catalogue_result("Model saved.", preview.get("observation_evidence")), model_id=model_id)
         except ValidationError as error:
             return render_model_form(model_id, error, values, 400)
         return render_model_preview(preview)
@@ -519,7 +591,7 @@ def create_app(build=None, *, database_path: Path = DATABASE_PATH):
             except ValidationError:
                 return render_model_form(model_id, error, values, 409)
             return render_model_preview(refreshed, error)
-        return completed("model_detail", "Model saved.", model_id=model_id)
+        return completed("model_detail", catalogue_result("Model saved.", preview.get("observation_evidence")), model_id=model_id)
 
     @app.post("/models/<model_id>/delete")
     def model_delete(model_id):

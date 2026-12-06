@@ -1,6 +1,7 @@
 """Domain and definition owner commands and read-only entity queries."""
 
 from datetime import UTC, datetime
+from contextlib import nullcontext
 import re
 import sqlite3
 from uuid import uuid4
@@ -163,9 +164,9 @@ class EntityCatalogue:
                        (definition_id, revision, kind, now))
         return definition_id
 
-    def commit(self, preview):
+    def commit(self, preview, *, db=None):
         try:
-            with connect(self.path, write=True) as db:
+            with (connect(self.path, write=True) if db is None else nullcontext(db)) as db:
                 command, result = self._plan(db, preview["command"])
                 plan = result["entities"]
                 if plan is None or snapshot_digest(command, result) != preview["digest"]:
@@ -180,7 +181,9 @@ class EntityCatalogue:
                 else:
                     definition_id = self._write_definition(db, command, result, now)
                 finish_entities(db, plan, definition_id=definition_id, now=now)
+                preview["observation_evidence"] = plan["groups"].get("observation_evidence")
                 verify_impact(db)
+                return definition_id
         except sqlite3.IntegrityError as error:
             raise translated(error) from None
 

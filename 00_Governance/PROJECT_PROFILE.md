@@ -42,7 +42,7 @@ None declared.
 
 ## Contracts consumed
 
-None declared. The [architecture](../01_Architecture/HASSET_ARCHITECTURE.md) identifies the deferred Home Assistant registry interface and Excel interchange specification.
+For the v0.7 discovery candidate, HAsset consumes the [approved Home Assistant Core read surface](../01_Architecture/HASSET_ARCHITECTURE.md#115-approved-discovery-api-boundary) through the Supervisor proxy. The Excel interchange specification remains deferred.
 
 ## Product dependencies
 

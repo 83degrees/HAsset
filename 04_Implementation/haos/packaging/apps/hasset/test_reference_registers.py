@@ -8,6 +8,7 @@ import re, sqlite3, tempfile, unittest
 from unittest.mock import patch
 from hasset.catalogue import Catalogue, ValidationError
 from hasset.database import (
+    SCHEMA_VERSION,
     DatabaseError,
     METADATA_SCHEMA,
     initialize,
@@ -31,10 +32,10 @@ class DatabaseTests(unittest.TestCase):
         self.sql(METADATA_SCHEMA)
         self.sql("INSERT INTO app_metadata VALUES ('initialized_at',?)", (marker,))
         self.sql("PRAGMA user_version=1")
-        self.assertEqual(initialize(self.path), 6)
+        self.assertEqual(initialize(self.path), SCHEMA_VERSION)
         self.assertEqual(self.sql("SELECT value FROM app_metadata"), [(marker,)])
         self.assertEqual(self.sql("SELECT count(*) FROM manufacturers"), [(0,)])
-        self.assertEqual(initialize(self.path), 6)
+        self.assertEqual(initialize(self.path), SCHEMA_VERSION)
 
     def test_migration_failure_rolls_back_to_exact_schema_one(self):
         marker = "2026-01-02T03:04:05+00:00"

@@ -1,0 +1,8 @@
+{% if links %}
+<section aria-labelledby="observed-links">
+  <h2 id="observed-links">Home Assistant associations</h2>
+  <ul>{% for link in links %}<li>
+    <a href="{{ url_for('ha_detail',kind=link.register,identifier=link.id) }}">{{ link.display_name }} ({{ link.identifier }})</a>
+    · {{ link.link_status }}</li>{% endfor %}</ul>
+</section>
+{% endif %}

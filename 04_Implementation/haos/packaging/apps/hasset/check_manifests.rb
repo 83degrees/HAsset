@@ -11,6 +11,7 @@ required = {
   "startup" => "application", "boot" => "auto", "init" => true, "timeout" => 45,
   "ingress" => true, "ingress_port" => 8099, "panel_admin" => true,
   "panel_title" => "HAsset", "panel_icon" => "mdi:devices", "backup" => "cold",
+  "homeassistant_api" => true, "homeassistant" => "2026.11.0",
   "options" => {}, "schema" => {}
 }
 required.each do |key, value|

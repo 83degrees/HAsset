@@ -71,6 +71,10 @@ def main(mode, scheme, cert, key, browser_host="127.0.0.1"):
         initialize(db)
         if os.environ.get("ASTV_BASELINE") != "1":
             from hasset.catalogue import Catalogue
+            from hasset import ha_refresh
+            from ha_registry_fixture import browser_core_factory
+
+            ha_refresh.CoreReads = browser_core_factory()
             from hasset.models import ModelCatalogue
 
             catalogue = Catalogue(db)

@@ -22,9 +22,16 @@
   </header>
   <div class="workspace">
     <nav aria-label="Sections">
-      {% for section, label in sections.items() %}
-      <a href="{{ url_for('page') if section == 'overview' else url_for('page', section=section) }}"{% if section == active %} aria-current="page"{% endif %}>{{ label }}</a>
+      <a href="{{ url_for('page') }}"{% if active == 'overview' %} aria-current="page"{% endif %}>Overview</a>
+      <span class="nav-heading">Catalogue</span>
+      {% for section, label in [('models','Models'),('assets','Physical Assets'),('groups','Groups'),('entities','Expected Entities')] %}
+      <a href="{{ url_for('page',section=section) }}"{% if section == active %} aria-current="page"{% endif %}>{{ label }}</a>
       {% endfor %}
+      <a class="nav-heading" href="{{ url_for('page',section='home-assistant') }}"{% if active == 'home-assistant' %} aria-current="page"{% endif %}>Home Assistant</a>
+      {% for kind, label in [('integrations','HA Integrations'),('devices','HA Devices'),('entities','HA Entities')] %}
+      <a href="{{ url_for('ha_register',kind=kind) }}"{% if active == 'ha-' ~ kind %} aria-current="page"{% endif %}>{{ label }}</a>
+      {% endfor %}
+      <a href="{{ url_for('page',section='settings') }}"{% if active == 'settings' %} aria-current="page"{% endif %}>Settings</a>
     </nav>
     <main id="content">
       <h1>{{ title }}</h1>

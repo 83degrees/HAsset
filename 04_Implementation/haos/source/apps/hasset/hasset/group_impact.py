@@ -4,6 +4,7 @@ import re
 from uuid import uuid4
 
 from .catalogue import DOMAIN_CODE, ValidationError
+from .ha_catalogue_impact import association_dependency, observed_identifier_evidence
 
 OBJECT_ID = re.compile(r"[a-z0-9](?:[a-z0-9_]*[a-z0-9])?")
 REFERENCES = {
@@ -137,8 +138,35 @@ def plan_group_impact(db, *, reference=None, change=None, entity_changes=()):
         member = final.get(row["member_group_id"]) or changing_assets.get(row["asset_entity_id"])
         new_status = member["status"] if member else row["member_status"]
         members.append(dict(row, final_owner_status=owner["status"], final_member_status=new_status))
+    dependencies = []
+    candidates = []
+    for event in events:
+        old, new = event["old"], event["new"]
+        if old is not None:
+            final_id = new["expected_entity_id"] if new else None
+            dependency = association_dependency(
+                db, "group", old["id"], final_id,
+                enforce_domain=bool(new and (event["event"] == "reactivated" or (
+                    old["expected_entity_id"].partition(".")[0] != final_id.partition(".")[0]
+                ))),
+            )
+            if dependency:
+                dependencies.append(dependency)
+        if new and (old is None or new["expected_entity_id"] != old["expected_entity_id"] or event["event"] == "reactivated"):
+            candidates.append(("group", old["id"] if old else None, new["expected_entity_id"]))
+    if reference and reference[0] == "domains":
+        grouped = {event["old"]["id"] for event in events if event["old"]}
+        for identifier, row in current.items():
+            if identifier not in grouped and row["domain_id"] == reference[1]["id"]:
+                dependency = association_dependency(db, "group", identifier, reference[1]["code"] + ".placeholder")
+                if dependency:
+                    dependencies.append(dependency)
+    candidates.extend(("asset", row["id"], row["new"]) for row in entity_changes if row["new"] and (
+        row["old"] != row["new"] or row["event"] == "reactivated"
+    ))
     return {
-        "changes": events, "members": members,
+        "changes": events, "members": members, "ha_dependencies": dependencies,
+        "observation_evidence": observed_identifier_evidence(db, candidates),
         "holders": [
             dict(row) for row in db.execute(
                 "SELECT * FROM expected_entity_identifiers ORDER BY expected_entity_id"

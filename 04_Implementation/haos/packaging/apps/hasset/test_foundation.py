@@ -1,12 +1,13 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
+import re
 import sqlite3
 import tempfile
 import unittest
 from unittest.mock import patch
 
-from hasset.database import DatabaseError, initialize
+from hasset.database import SCHEMA_VERSION, DatabaseError, initialize
 from hasset.web import create_app
 
 
@@ -21,22 +22,22 @@ class TestDatabase(unittest.TestCase):
             return connection.execute(sql).fetchall()
 
     def test_bootstrap_and_restart_preserve_marker(self):
-        self.assertEqual(initialize(self.database), 6)
+        self.assertEqual(initialize(self.database), SCHEMA_VERSION)
         original = self.run_sql("SELECT key, value FROM app_metadata")
         self.assertEqual(len(original), 1)
         self.assertEqual(original[0][0], "initialized_at")
-        self.assertEqual(initialize(self.database), 6)
+        self.assertEqual(initialize(self.database), SCHEMA_VERSION)
         self.assertEqual(self.run_sql("SELECT key, value FROM app_metadata"), original)
-        self.assertEqual(self.run_sql("PRAGMA user_version"), [(6,)])
+        self.assertEqual(self.run_sql("PRAGMA user_version"), [(SCHEMA_VERSION,)])
         self.assertEqual(self.run_sql("PRAGMA journal_mode"), [("delete",)])
 
     def test_concurrent_startup_initializes_once(self):
         with ThreadPoolExecutor(max_workers=4) as pool:
-            self.assertEqual(list(pool.map(initialize, [self.database] * 4)), [6] * 4)
+            self.assertEqual(list(pool.map(initialize, [self.database] * 4)), [SCHEMA_VERSION] * 4)
         self.assertEqual(self.run_sql("SELECT count(*) FROM app_metadata"), [(1,)])
 
     def test_unknown_layout_is_preserved(self):
-        for version in (0, 1, 2, 3, 4, 5, 6):
+        for version in range(SCHEMA_VERSION + 1):
             with self.subTest(version=version):
                 self.run_sql("CREATE TABLE IF NOT EXISTS unrelated (value TEXT)")
                 self.run_sql(f"PRAGMA user_version = {version}")
@@ -79,7 +80,7 @@ class TestDatabase(unittest.TestCase):
 
         self.assertEqual(self.run_sql("SELECT name FROM sqlite_schema"), [])
         self.assertEqual(self.run_sql("PRAGMA user_version"), [(0,)])
-        self.assertEqual(initialize(self.database), 6)
+        self.assertEqual(initialize(self.database), SCHEMA_VERSION)
 
 
 class TestIngress(unittest.TestCase):
@@ -108,7 +109,7 @@ class TestIngress(unittest.TestCase):
             "/assets": "Physical Assets",
             "/entities": "Expected Entities",
             "/groups": "Groups",
-            "/reconciliation": "Reconciliation",
+            "/home-assistant": "Home Assistant",
             "/settings": "Settings",
         }
         for route, title in paths.items():
@@ -126,7 +127,46 @@ class TestIngress(unittest.TestCase):
             self.assertEqual(response.status_code, 200)
         with self.visit("/static/theme.js") as response:
             self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.visit("/reconciliation").status_code, 200)
         self.assertEqual(self.visit("/unknown").status_code, 404)
+
+    def test_continuity_confirmation_is_bound_to_the_ingress_user_and_preview(self):
+        path = "/home-assistant/continuity"
+        peer = {"REMOTE_ADDR": "172.30.32.2"}
+        self.assertEqual(self.visit(path, headers={}).status_code, 403)
+
+        def form(response):
+            return dict(re.findall(
+                r'name="(_csrf|preview)" value="([^"]+)"', response.get_data(as_text=True)
+            ))
+
+        preview = self.visit(path)
+        self.assertEqual(preview.status_code, 200)
+        proof = form(preview)
+        self.assertEqual(set(proof), {"_csrf", "preview"})
+        denied = self.client.post(path, headers=self.headers, environ_overrides=peer)
+        self.assertEqual(denied.status_code, 403)
+        other = {**self.headers, "X-Remote-User-Id": "other-user"}
+        wrong_user = self.client.post(
+            path, data=proof, headers=other, environ_overrides=peer
+        )
+        self.assertEqual(wrong_user.status_code, 400)
+        wrong_origin = self.client.post(
+            path, data=proof, headers={**self.headers, "Origin": "https://other.example"},
+            environ_overrides=peer,
+        )
+        self.assertEqual(wrong_origin.status_code, 403)
+        confirmed = self.client.post(
+            path, data=proof, headers=self.headers, environ_overrides=peer
+        )
+        self.assertEqual(confirmed.status_code, 303)
+        self.assertEqual(self.client.post(
+            path, data=proof, headers=self.headers, environ_overrides=peer
+        ).status_code, 409)
+        with closing(sqlite3.connect(self.database)) as db:
+            self.assertEqual(db.execute(
+                "SELECT id,declared_by,previous_epoch FROM ha_identity_epochs"
+            ).fetchall(), [(2, "sample-user", 1)])
 
     def test_requires_authenticated_ingress_for_all_routes(self):
         for path in ("/", "/settings", "/static/theme.js", "/diagnostics", "/missing"):
@@ -162,7 +202,7 @@ class TestIngress(unittest.TestCase):
         response = self.visit("/diagnostics")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(
-            response.json, {**self.build, "schema_version": 6, "initialized_at": expected}
+            response.json, {**self.build, "schema_version": SCHEMA_VERSION, "initialized_at": expected}
         )
         self.assertEqual(response.headers["Cache-Control"], "no-store")
 
