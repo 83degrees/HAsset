@@ -139,10 +139,32 @@ def main(mode, scheme, cert, key, browser_host="127.0.0.1"):
                     # Core. This is a test case, not a claim about Nabu Casa.
                     if mode == "rewritten-host":
                         headers["host"] = "core.fixture.invalid"
+                    origin = f"{scheme}://{host}"
+                    supplied_origin = environ.get("HTTP_ORIGIN")
+                    supplied_referrer = environ.get("HTTP_REFERER")
+                    cookie_sent = any(
+                        entry.strip().startswith("hasset_settings=")
+                        for entry in environ.get("HTTP_COOKIE", "").split(";")
+                    )
+                    origin_class = ("same-origin" if supplied_origin == origin else
+                                    "null" if supplied_origin == "null" else "unexpected")
+                    referrer_class = ("none" if not supplied_referrer else
+                                      "origin" if supplied_referrer == origin + "/" else
+                                      "ingress" if supplied_referrer.startswith(origin + PREFIX + "/") else "other")
+
+                    def fixture_evidence(status, response_headers):
+                        # Browser protocol header APIs can omit cookies. Report only
+                        # classifications observed on the outer hop, never cookie contents.
+                        return start(status, response_headers + [
+                            ("X-Fixture-Session-Cookie", "present" if cookie_sent else "absent"),
+                            ("X-Fixture-Origin", origin_class),
+                            ("X-Fixture-Referrer", referrer_class),
+                        ])
+
                     return proxy(
                         supervisor_server.server_port,
                         environ,
-                        start,
+                        fixture_evidence,
                         path=path[len(PREFIX) :],
                         add=headers,
                         referrer_policy={

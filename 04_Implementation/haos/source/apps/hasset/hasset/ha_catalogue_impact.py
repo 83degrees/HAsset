@@ -4,6 +4,7 @@ from dataclasses import dataclass
 
 from .catalogue import ValidationError
 from .database import connect
+from .ha_refresh import capture_status
 
 _TARGET_COLUMNS = {"asset": "expected_entity_id", "group": "group_id"}
 
@@ -34,15 +35,11 @@ def observed_identifier_evidence(db, candidates, *, paired=None):
     """Use only claims from the current committed observation. This never blocks a write."""
     if not candidates:
         return None
-    state = db.execute(
-        """SELECT g.id,g.capture_finished_at,t.result
-           FROM ha_refresh_control AS c
-           LEFT JOIN ha_generations AS g ON g.id=c.current_generation_id
-           LEFT JOIN ha_refresh_attempts AS t ON t.id=c.last_terminal_attempt_id
-           WHERE c.id=1"""
-    ).fetchone()
-    if state is None or state["id"] is None:
-        return {"generation": None, "captured_at": None, "freshness": None, "warnings": []}
+    state = capture_status(db)
+    generation = state["generation"]
+    if generation is None:
+        return {"generation": None, "captured_at": None, "freshness": None,
+                "running": state["running"], "warnings": []}
     warnings = []
     for kind, identity, identifier in sorted(set(candidates), key=lambda item: (item[2], item[0], item[1] or "")):
         column = _TARGET_COLUMNS[kind]
@@ -51,7 +48,7 @@ def observed_identifier_evidence(db, candidates, *, paired=None):
                 FROM ha_entity_claims AS claim
                 LEFT JOIN ha_entity_associations AS l ON l.entity_id=claim.observation_id
                 WHERE claim.generation_id=? AND claim.entity_id=?""",
-            (state["id"], identifier),
+            (generation["id"], identifier),
         ).fetchone()
         if row is None or identity is not None and row["owner"] == identity:
             continue
@@ -62,8 +59,8 @@ def observed_identifier_evidence(db, candidates, *, paired=None):
             "source_domain": row["source_domain"],
         })
     return {
-        "generation": state["id"], "captured_at": state["capture_finished_at"],
-        "freshness": "current" if state["result"] == "success" else "stale", "warnings": warnings,
+        "generation": generation["id"], "captured_at": generation["capture_finished_at"],
+        "freshness": state["freshness"], "running": state["running"], "warnings": warnings,
     }
 
 

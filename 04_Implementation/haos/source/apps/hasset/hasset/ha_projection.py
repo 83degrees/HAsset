@@ -251,13 +251,13 @@ def _groups(core, entities, by_entity_id, sources, lock_members):
             }
             continue
         members = ()
-        if source == "group" and full_id.startswith("group.") and direct.source != "restored":
+        if direct.source != "restored":
             result = _mapping(core.read(
                 "extract_from_target", target={"entity_id": full_id},
                 expand_group=True, primary_entities_only=False,
             ))
             expanded = member_ids(result.get("referenced_entities"))
-            if expanded and full_id not in expanded and all(item in known for item in expanded):
+            if expanded and full_id not in expanded and any(item in known for item in expanded):
                 members = expanded
         projected[full_id] = {
             "coverage": "expanded" if members else "unavailable",

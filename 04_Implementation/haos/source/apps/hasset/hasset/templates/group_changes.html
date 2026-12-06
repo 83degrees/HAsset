@@ -3,6 +3,7 @@
   {% set evidence=plan.observation_evidence %}
   <section aria-labelledby="actual-identifier-evidence">
     <h2 id="actual-identifier-evidence">Observed identifier claims</h2>
+    {% if evidence.running %}<p>Refresh in progress. Warnings use the last committed observation.</p>{% endif %}
     {% if evidence.generation %}
       <p>{{ evidence.freshness|capitalize }} observation {{ evidence.generation }} ·
         <time datetime="{{ evidence.captured_at }}">{{ evidence.captured_at }}</time>.</p>

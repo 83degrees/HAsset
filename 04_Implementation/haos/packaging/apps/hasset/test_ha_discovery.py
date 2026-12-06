@@ -2,6 +2,7 @@
 
 import json
 import re
+import sqlite3
 import unittest
 from unittest.mock import Mock, patch
 import socket
@@ -13,7 +14,7 @@ from hasset.ha_associations import AssociationPreviewChanged, commit_association
 from hasset.ha_catalogue_impact import observed_identifier_evidence
 from hasset.ha_client import CaptureError, CoreReads, GroupEvidence, _group_metadata
 from hasset.ha_projection import collect_consistent, collect_projection
-from hasset.ha_refresh import begin_refresh, capture_status, fail_refresh, publish_refresh, recover_on_startup
+from hasset.ha_refresh import _expire_lease, begin_refresh, capture_status, fail_refresh, publish_refresh, recover_on_startup
 from hasset.ha_registers import edit_scope, list_observed, observed
 from hasset.ha_registration import commit_registration, pair_preview
 from hasset.groups import GroupCatalogue
@@ -119,6 +120,8 @@ class CoreReadTests(unittest.TestCase):
                 self.assertEqual(capture.groups["lock.group_lock"]["members"], ())
                 self.assertEqual(capture.groups["lock.group_lock"]["coverage"], "direct")
                 self.assertEqual(capture.groups["group.expanded"]["coverage"], "expanded")
+                self.assertEqual(capture.groups["light.expanded"]["coverage"], "expanded")
+                self.assertEqual(capture.groups["light.expanded"]["members"], ("light.example", "light.unresolved"))
                 self.assertEqual(capture.groups["group.unknown"]["coverage"], "unavailable")
                 self.assertEqual(capture.claims["light.source_only"], (None, "lights"))
                 self.assertEqual(capture.devices["child"]["parent_device_key"], "parent")
@@ -137,7 +140,8 @@ class CoreReadTests(unittest.TestCase):
         with self.assertRaisesRegex(CaptureError, "unstable_projection"):
             collect_consistent(core)
         core = TaggedRegistry()
-        del core.rows["config/device_registry/list"][0]["config_entry_id"]
+        device = core.rows["config/device_registry/list"][0]
+        device["config_entries"] = [device.pop("config_entry_id"), "lighting"]
         with self.assertRaisesRegex(CaptureError, "invalid_projection"):
             collect_projection(core)
 
@@ -195,6 +199,41 @@ class DiscoveryTests(unittest.TestCase):
         self.assertNotEqual(self.row("entities", "e1")["id"], entity["id"])
         with connect(self.path) as db:
             self.assertEqual(observed(db, "entities", entity["id"])["presence"], "Historical")
+
+    def test_publication_rollback_preserves_claims_observations_and_generation(self):
+        self.publish()
+        original = self.row("entities", "e1")
+        with connect(self.path) as db:
+            generation = capture_status(db)["generation"]["id"]
+        attempt = begin_refresh(self.path)
+        self.core.rows["config/entity_registry/list"][0]["name"] = "Should roll back"
+        proposed = collect_consistent(self.core)
+        with patch("hasset.ha_refresh._publish_auxiliary", side_effect=sqlite3.OperationalError("injected")):
+            with self.assertRaises(sqlite3.OperationalError):
+                publish_refresh(attempt, proposed, self.core.version, self.path)
+        fail_refresh(attempt, "storage_failed", self.core.version, self.path)
+        self.assertEqual(self.row("entities", "e1")["name"], original["name"])
+        with connect(self.path) as db:
+            status = capture_status(db)
+            self.assertEqual(status["generation"]["id"], generation)
+            self.assertEqual(status["freshness"], "stale")
+            self.assertEqual(db.execute(
+                "SELECT observation_id FROM ha_entity_claims WHERE generation_id=? AND entity_id='light.example'",
+                (generation,),
+            ).fetchone()[0], original["id"])
+
+    def test_expired_worker_is_fenced_before_another_manual_refresh(self):
+        self.publish()
+        old = begin_refresh(self.path)
+        _expire_lease(old, self.path)
+        with connect(self.path) as db:
+            status = capture_status(db)
+            self.assertEqual(status["freshness"], "stale")
+            self.assertEqual(status["terminal"]["failure_code"], "attempt_expired")
+        self.assertFalse(publish_refresh(old, collect_consistent(self.core), self.core.version, self.path))
+        newer = begin_refresh(self.path)
+        _expire_lease(old, self.path)
+        self.assertTrue(publish_refresh(newer, collect_consistent(self.core), self.core.version, self.path))
 
     def test_scope_inheritance_and_atomic_batch(self):
         self.publish()

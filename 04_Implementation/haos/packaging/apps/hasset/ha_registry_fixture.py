@@ -44,14 +44,19 @@ class TaggedRegistry:
                 "lock.group_lock": {"domain": "group"},
                 "group.house": {"domain": "group"},
                 "group.expanded": {"domain": "group"},
+                "light.expanded": {"domain": "group"},
                 "group.unknown": {"domain": "other"},
             },
         }
         self.rest = {
             "group.house": GroupEvidence(("group.expanded", "light.unknown"), "state_entity_id"),
             "group.expanded": GroupEvidence(None, "state_not_found"),
+            "light.expanded": GroupEvidence(None, "state_members_unavailable"),
         }
-        self.expansion = {"group.expanded": ["light.example"]}
+        self.expansion = {
+            "group.expanded": ["light.example"],
+            "light.expanded": ["light.example", "light.unresolved"],
+        }
         self.gets = []
 
     @contextmanager

@@ -5,7 +5,7 @@ from datetime import UTC, datetime, timedelta
 import json
 import logging
 import sqlite3
-from threading import Thread
+from threading import Thread, Timer
 from uuid import uuid4
 
 from .database import DATABASE_PATH, DatabaseError, connect
@@ -348,14 +348,34 @@ def _collect(attempt, path):
         _LOG.error("Could not record Home Assistant refresh failure")
 
 
+def _expire_lease(attempt, path):
+    try:
+        with connect(path, write=True) as db:
+            if _matches(_control(db), attempt):
+                _finish(db, attempt, "abandoned", "attempt_expired")
+    except (DatabaseError, sqlite3.Error):
+        _LOG.error("Could not fence an expired Home Assistant refresh")
+
+
+def _run_capture(attempt, path, watchdog):
+    try:
+        _collect(attempt, path)
+    finally:
+        watchdog.cancel()
+
+
 def start_manual_refresh(path=DATABASE_PATH):
     attempt = begin_refresh(path)
     if attempt is None:
         return False
-    task = Thread(target=_collect, args=(attempt, path), daemon=True, name="hasset-ha-refresh")
+    watchdog = Timer(_ATTEMPT_LIMIT.total_seconds(), _expire_lease, (attempt, path))
+    watchdog.daemon = True
+    task = Thread(target=_run_capture, args=(attempt, path, watchdog), daemon=True, name="hasset-ha-refresh")
     try:
+        watchdog.start()
         task.start()
     except RuntimeError:
+        watchdog.cancel()
         fail_refresh(attempt, "task_start_failed", None, path)
         return False
     return True

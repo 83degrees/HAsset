@@ -56,15 +56,13 @@ async function exercise(browser, mode, scheme, host) {
       .some(cookie => cookie.name === "hasset_settings" && cookie.secure);
     const save = () => form.getByRole("button", { name: "Save", exact: true }).click();
     const response = await post("/controllers/save", save);
-    const requestHeaders = await response.request().allHeaders();
-    const hasSessionCookie = requestHeaders.cookie?.split(/;\s*/)
-      .some(cookie => cookie.startsWith("hasset_settings=")) ?? false;
+    const hasSessionCookie = (await response.headerValue("x-fixture-session-cookie")) === "present";
+    const referrerClass = await response.headerValue("x-fixture-referrer");
     const baseline = process.env.ASTV_BASELINE === "1";
     const suppressed = baseline && mode === "core-policy";
-    const originClass = requestHeaders.origin === origin ? "same-origin"
-      : requestHeaders.origin === "null" ? "null" : "unexpected";
+    const originClass = await response.headerValue("x-fixture-origin");
     assert.equal(originClass, suppressed ? "null" : "same-origin");
-    if (suppressed) assert.equal(requestHeaders.referer, undefined);
+    if (suppressed) assert.equal(referrerClass, "none");
     const lanHttp = scheme === "http" && host !== "127.0.0.1";
     if (lanHttp) assert.equal(hasSessionCookie, false);
     if (scheme === "https") assert.equal(hasStoredSessionCookie, true);
@@ -107,17 +105,17 @@ async function exercise(browser, mode, scheme, host) {
       }
       return `Origin ${originClass}; Secure cookie available to URL: ${hasStoredSessionCookie}; no cookie sent; CSRF rejected the write and register stayed empty`;
     }
-    assert.equal(hasSessionCookie, true);
+    assert.equal(hasSessionCookie, true, `Secure cookie missing at the outer hop on ${scheme} ${host} ${mode}, status ${response.status()}`);
     if (mode === "rewritten-host" || (baseline && mode !== "preserved-host")) {
       assert.equal(response.status(), 403);
       assert.match(await response.text(), /The request origin is not allowed/);
-      if (mode === "origin-only") assert.equal(requestHeaders.referer, origin + "/");
+      if (mode === "origin-only") assert.equal(referrerClass, "origin");
       await page.reload();
       await frame.getByText("No records match this view.").waitFor();
       return `Origin ${originClass}; Secure cookie sent; origin guard rejected valid-token POST and register stayed empty`;
     }
     assert.equal(response.status(), 303);
-    assert(requestHeaders.referer?.startsWith(origin + "/api/hassio_ingress/fixture/"));
+    assert.equal(referrerClass, "ingress");
     await frame.getByText("Original fixture", { exact: true }).waitFor();
     await frame.getByRole("link", { name: "Edit", exact: true }).click();
     await form.locator('input[name="id"]').waitFor({ state: "attached" });
