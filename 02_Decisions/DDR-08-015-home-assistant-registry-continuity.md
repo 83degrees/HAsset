@@ -2,7 +2,9 @@
 
 ## Status
 
-`Proposed`
+`Accepted`
+
+[Owner acceptance, 6 December 2026](https://linear.app/83degrees/issue/ASTV-395/implement-hasset-ha-discovery-integration-scoping-and-catalogue#comment-ed0183c4-3e17-4995-af3d-6c1e00c76cd3).
 
 ## Decision
 
@@ -34,4 +36,4 @@ HAsset relies on an administrator declaring a known break. After declaration it 
 
 ## Supersedes
 
-[DDR-08-014](DDR-08-014-home-assistant-observation-and-association.md) upon acceptance.
+[DDR-08-014](DDR-08-014-home-assistant-observation-and-association.md).
