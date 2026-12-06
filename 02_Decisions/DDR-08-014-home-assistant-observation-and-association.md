@@ -2,7 +2,9 @@
 
 ## Status
 
-`Accepted`
+`Superseded`
+
+Superseded by [DDR-08-015](DDR-08-015-home-assistant-registry-continuity.md).
 
 ## Decision
 
