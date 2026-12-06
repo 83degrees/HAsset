@@ -152,7 +152,8 @@ async function exercise(browser, mode, scheme, host) {
       await form.locator('[name="device_class_id"]').selectOption({ label: "Browser class" });
       await form.locator('[name="model_number"]').fill("101");
       await form.locator('[name="display_name"]').fill("Browser model");
-      await form.getByRole("button", { name: "Load fields" }).press("Enter");
+      assert.equal((await post("/models/preview", () =>
+        form.getByRole("button", { name: "Load fields" }).press("Enter"))).status(), 200);
       await form.getByLabel("Fixture switch (required)").selectOption("0");
       const review = () => form.getByRole("button", { name: "Review generated identifier" }).click();
       const invalid = await post("/models/preview", review);
@@ -162,7 +163,7 @@ async function exercise(browser, mode, scheme, host) {
       await form.locator('[name="model_number"]').fill("1");
       const preview = await post("/models/preview", review);
       assert.equal(preview.status(), 200);
-      assert.equal((await preview.request().allHeaders()).origin, origin);
+      assert.equal(preview.evidence.origin, "same-origin");
       const commit = () => form.getByRole("button", { name: "Confirm model" }).click();
       assert.equal((await post("/models/confirm", commit)).status(), 303);
       await frame.getByText("classtest1", { exact: false }).waitFor();
@@ -177,7 +178,8 @@ async function exercise(browser, mode, scheme, host) {
       await form.locator('[name="model_number"]').fill("2");
       await form.locator('[name="display_name"]').fill("Rename fixture");
       await form.getByRole("button", { name: "Load fields" }).focus();
-      await form.getByRole("button", { name: "Load fields" }).press("Enter");
+      assert.equal((await post("/models/preview", () =>
+        form.getByRole("button", { name: "Load fields" }).press("Enter"))).status(), 200);
       await form.getByLabel("Fixture switch (required)").selectOption("0");
       assert.equal((await post("/models/preview", review)).status(), 200);
       assert.equal((await post("/models/confirm", commit)).status(), 303);
@@ -196,7 +198,7 @@ async function exercise(browser, mode, scheme, host) {
       const suffixPost = await post("/asset-suffix", () =>
         form.getByRole("button", { name: "Review suffix" }).click());
       assert.equal(suffixPost.status(), 200);
-      assert.equal((await suffixPost.request().allHeaders()).origin, origin);
+      assert.equal(suffixPost.evidence.origin, "same-origin");
       await earlyPolicy("Confirm asset sequence suffix");
       const confirmAsset = () => form.getByRole("button", { name: "Confirm change" }).click();
       assert.equal((await post("/assets/confirm", confirmAsset)).status(), 303);
@@ -214,7 +216,7 @@ async function exercise(browser, mode, scheme, host) {
       await form.getByRole("textbox", { name: "Sequence", exact: true }).fill(sequence);
       const assetPreview = await post("/assets/preview", reviewAsset);
       assert.equal(assetPreview.status(), 200);
-      assert.equal((await assetPreview.request().allHeaders()).origin, origin);
+      assert.equal(assetPreview.evidence.origin, "same-origin");
       await earlyPolicy("Confirm asset change");
       assert.equal(await frame.locator('td[data-label="Proposed identifier"]').innerText(), identifier);
       assert.equal((await post("/assets/confirm", confirmAsset)).status(), 303);
@@ -251,7 +253,7 @@ async function exercise(browser, mode, scheme, host) {
       await form.getByRole("textbox", { name: "Display name" }).fill("Browser Domain");
       const domainSaved = await post("/domains/save", save);
       assert.equal(domainSaved.status(), 303);
-      assert.equal((await domainSaved.request().allHeaders()).origin, origin);
+      assert.equal(domainSaved.evidence.origin, "same-origin");
       await frame.getByRole("link", { name: "Models", exact: true }).click();
       const ownerLink = frame.locator('tbody a[href*="/models/"]:not([href$="/edit"])').filter({ hasText: "classtestn2" });
       const ownerPath = await ownerLink.getAttribute("href");
@@ -292,7 +294,7 @@ async function exercise(browser, mode, scheme, host) {
         await form.getByRole("textbox", { name: "Display name" }).fill(display);
         const result = await post(`/${key}/save`, save);
         assert.equal(result.status(), 303);
-        assert.equal((await result.request().allHeaders()).origin, origin);
+        assert.equal(result.evidence.origin, "same-origin");
       };
       await setReference("Group classes", "group_classes", "gr", "Browser Group class");
       await setReference("Controllers", "controllers", "ct", "Browser controller");
@@ -311,7 +313,7 @@ async function exercise(browser, mode, scheme, host) {
       await form.getByLabel("Technical ID", { exact: true }).fill("fixture");
       const groupPreview = await post("/groups/new", reviewGroup);
       assert.equal(groupPreview.status(), 200);
-      assert.equal((await groupPreview.request().allHeaders()).origin, origin);
+      assert.equal(groupPreview.evidence.origin, "same-origin");
       await earlyPolicy("Confirm add Group");
       const confirmGroup = () => post("/group-impact/confirm", confirmAsset);
       assert.equal((await confirmGroup()).status(), 303);
