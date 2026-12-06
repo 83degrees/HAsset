@@ -59,9 +59,10 @@ jobs:
           SCHEMA_FIVE: 6165c75d99456abc12ba31a28d2c600fdd46b8e4
           SCHEMA_SIX: 2609e0c1fcef34fbf49f2438a0171ee29fcb7677
           SCHEMA_SEVEN: d2dda90404c8477ba204b619576288a477e0b178
+          BETA_TWO: dd5160676d853cd0059cd55c3ad6078ab9ce9429
         run: |
           set -euo pipefail
-          git fetch --no-tags --depth=1 origin "$FOUNDATION" "$FAILED_BETA" "$SCHEMA_TWO" "$SCHEMA_THREE" "$SCHEMA_FOUR" "$SCHEMA_FIVE" "$SCHEMA_SIX" "$SCHEMA_SEVEN"
+          git fetch --no-tags --depth=1 origin "$FOUNDATION" "$FAILED_BETA" "$SCHEMA_TWO" "$SCHEMA_THREE" "$SCHEMA_FOUR" "$SCHEMA_FIVE" "$SCHEMA_SIX" "$SCHEMA_SEVEN" "$BETA_TWO"
           build_fixture() {
             local sha="$1" name="$2" directory
             directory="$(mktemp -d "$RUNNER_TEMP/hasset-fixture.XXXXXX")"
@@ -76,6 +77,7 @@ jobs:
           build_fixture "$SCHEMA_FIVE" hasset-schema5-check
           build_fixture "$SCHEMA_SIX" hasset-schema6-check
           build_fixture "$SCHEMA_SEVEN" hasset-schema7-check
+          build_fixture "$BETA_TWO" hasset-beta-two-check
       - name: Compare migrations and smoke-test Ingress and persistence
         run: bash "$CHECKS/smoke.sh" "$PWD/$CHECKS"
 

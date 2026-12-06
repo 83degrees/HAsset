@@ -2,6 +2,7 @@
 
 import json
 import re
+import shutil
 import sqlite3
 import unittest
 from unittest.mock import Mock, patch
@@ -9,7 +10,7 @@ import socket
 from threading import Thread
 
 from hasset.catalogue import ValidationError
-from hasset.database import connect
+from hasset.database import SCHEMA_VERSION, connect, initialize
 from hasset.ha_associations import AssociationPreviewChanged, commit_association, preview_association
 from hasset.ha_catalogue_impact import observed_identifier_evidence
 from hasset.ha_client import CaptureError, CoreReads, GroupEvidence, _group_metadata
@@ -25,7 +26,7 @@ from hasset.web import create_app
 import test_entities
 
 
-from ha_registry_fixture import TaggedRegistry, _entity
+from ha_registry_fixture import TaggedRegistry, _entity, homekit_registry
 
 
 class CoreReadTests(unittest.TestCase):
@@ -210,6 +211,48 @@ class CoreReadTests(unittest.TestCase):
             failure.exception.diagnostic, ProjectionDiagnostic("entity/source", "result.key", "invalid_format", "string")
         )
 
+    def test_tagged_homekit_identifier_keeps_all_ordered_components(self):
+        expected = (
+            ("bridge", "synthetic-pair"),
+            ("homekit", "synthetic-homekit-entry", "synthetic-bridge-serial"),
+        )
+        for version in ("2026.11.3", "2026.12.0"):
+            with self.subTest(version=version):
+                core = homekit_registry(version)
+                command = "config/device_registry/list"
+                original = core.read
+                identifiers = core.rows[command][-1]["identifiers"]
+
+                def reordered(command, **params):
+                    if command == "config/device_registry/list":
+                        identifiers.append(identifiers.pop(0))
+                    return original(command, **params)
+
+                core.read = reordered
+                row = collect_consistent(core).projection.devices["synthetic-homekit-device"]
+                self.assertEqual(row["identifiers"], expected)
+
+    def test_device_identifier_rejects_invalid_shapes_with_safe_diagnostics(self):
+        command = "config/device_registry/list"
+        for raw, field, reason, shape in (
+            ([], "identifiers[]", "invalid_format", "array"),
+            (["synthetic-private"], "identifiers[]", "invalid_format", "array"),
+            (["a", "b", "c", "d"], "identifiers[]", "invalid_format", "array"),
+            ({"synthetic-private-key": "synthetic-private-value"}, "identifiers[]", "wrong_type", "object"),
+            (["homekit", "synthetic-private", False], "identifiers[][]", "wrong_type", "boolean"),
+            (["homekit", "synthetic-private", None], "identifiers[][]", "null", "null"),
+            (["homekit", "synthetic-private", ""], "identifiers[][]", "invalid_format", "string"),
+            (["homekit", "synthetic-private", "\x00"], "identifiers[][]", "invalid_format", "string"),
+            (["homekit", "synthetic-private", "x" * 8193], "identifiers[][]", "out_of_bounds", "string"),
+            (["homekit", {"synthetic-private-key": "synthetic-private-value"}], "identifiers[][]", "wrong_type", "object"),
+        ):
+            with self.subTest(field=field, reason=reason, shape=shape):
+                core = homekit_registry("2026.11.3")
+                core.rows[command][-1]["identifiers"] = [raw]
+                with self.assertRaisesRegex(ProjectionError, "^invalid_projection$") as failure:
+                    collect_consistent(core)
+                self.assertEqual(failure.exception.diagnostic, ProjectionDiagnostic(command, field, reason, shape))
+
 
 class DiscoveryTests(unittest.TestCase):
     def setUp(self):
@@ -233,6 +276,40 @@ class DiscoveryTests(unittest.TestCase):
     def include(self, integration):
         row = self.row("integrations", integration)
         edit_scope("integrations", [(row["id"], row["flag_revision"])], 1, self.path)
+
+    def test_homekit_identifiers_round_trip_in_history_and_cold_recovery(self):
+        self.core = homekit_registry("2026.12.0")
+        key = "synthetic-homekit-device"
+        identifiers = self.core.rows["config/device_registry/list"][-1]["identifiers"]
+        before = [["bridge", "synthetic-pair"], ["homekit", "synthetic-homekit-entry", "synthetic-bridge-serial"]]
+        after = [["bridge", "synthetic-pair"], ["homekit", "synthetic-homekit-entry", "replacement-serial"]]
+
+        self.publish()
+        identity = self.row("devices", key)["id"]
+        identifiers.append(identifiers.pop(0))
+        self.publish()
+        identifiers[:] = after[::-1]
+        self.publish()
+        self.assertEqual(self.row("devices", key)["id"], identity)
+
+        restored = self.path.with_name("restored-homekit.sqlite3")
+        shutil.copyfile(self.path, restored)
+        self.assertEqual(initialize(restored), SCHEMA_VERSION)
+        self.path = restored
+        self.publish()
+        with connect(self.path) as db:
+            device = db.execute("SELECT id,identifiers FROM ha_devices WHERE native_key=?", (key,)).fetchone()
+            self.assertEqual(device["id"], identity)
+            self.assertEqual(json.loads(device["identifiers"]), after)
+            history = db.execute(
+                """SELECT e.kind,e.previous_values,e.resulting_values FROM ha_observation_events e
+                   JOIN ha_generations g ON g.id=e.generation_id
+                   WHERE e.device_id=? ORDER BY g.rowid""", (identity,),
+            ).fetchall()
+            self.assertEqual([event["kind"] for event in history], ["present", "changed"])
+            self.assertEqual(json.loads(json.loads(history[0]["resulting_values"])["identifiers"]), before)
+            self.assertEqual(json.loads(json.loads(history[1]["previous_values"])["identifiers"]), before)
+            self.assertEqual(json.loads(json.loads(history[1]["resulting_values"])["identifiers"]), after)
 
     def test_snapshot_reuse_missing_failure_and_continuity_fence(self):
         self.publish()

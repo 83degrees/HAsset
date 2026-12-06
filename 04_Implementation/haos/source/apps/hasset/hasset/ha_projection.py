@@ -149,12 +149,13 @@ def _entry(read, row):
 def _device(read, row):
     parent = read.field(row, "parent_device_id", _key, nullable=True)
     identifiers = []
-    for pair in read.container(row.get("identifiers", _MISSING), list, "identifiers"):
-        if not isinstance(pair, list):
-            raise read.error("identifiers[]", pair, "null" if pair is None else "wrong_type")
-        if len(pair) != 2:
-            raise read.error("identifiers[]", pair, "invalid_format")
-        identifiers.append(tuple(read.checked("identifiers[][]", part, _key) for part in pair))
+    for identifier in read.container(row.get("identifiers", _MISSING), list, "identifiers"):
+        if not isinstance(identifier, list):
+            raise read.error("identifiers[]", identifier, "null" if identifier is None else "wrong_type")
+        # Core HomeKit bridges also use a legacy three-component identifier.
+        if len(identifier) not in (2, 3):
+            raise read.error("identifiers[]", identifier, "invalid_format")
+        identifiers.append(tuple(read.checked("identifiers[][]", part, _key) for part in identifier))
     if parent is not None and (row.get("manufacturer") is not None or row.get("model") is not None):
         raise read.error("result[]", row, "conflicting_child_metadata", "invalid_child_device")
     return {
