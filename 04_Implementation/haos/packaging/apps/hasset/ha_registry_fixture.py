@@ -90,6 +90,21 @@ class TaggedRegistry:
         return self.rest[identifier]
 
 
+def homekit_registry(version):
+    """Include the bridge identifier shape emitted by both supported Core tags."""
+    core = TaggedRegistry(version)
+    core.rows["config_entries/get"].append({
+        "entry_id": "synthetic-homekit-entry", "domain": "homekit", "title": "Synthetic HomeKit Bridge",
+    })
+    devices = core.rows["config/device_registry/list"]
+    legacy = ["homekit", "synthetic-homekit-entry", "synthetic-bridge-serial"]
+    devices.append(dict(
+        devices[0], id="synthetic-homekit-device", config_entry_id="synthetic-homekit-entry",
+        name="Synthetic HomeKit Bridge", identifiers=[legacy, ["bridge", "synthetic-pair"], legacy.copy()],
+    ))
+    return core
+
+
 def browser_core_factory():
     count = 0
 
