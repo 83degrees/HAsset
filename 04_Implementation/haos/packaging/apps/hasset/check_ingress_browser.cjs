@@ -74,7 +74,7 @@ async function exercise(browser, mode, scheme, host) {
       await page.reload();
       await frame.getByText("No records match this view.").waitFor();
       if (!baseline && mode === "core-policy") {
-        await frame.getByRole("link", { name: "Assets", exact: true }).click();
+        await frame.getByRole("link", { name: "Physical Assets", exact: true }).click();
         await frame.getByRole("link", { name: "Add physical asset" }).click();
         await earlyPolicy("Add physical asset");
         const asset = await post("/assets/preview", () =>
@@ -97,6 +97,13 @@ async function exercise(browser, mode, scheme, host) {
         const rejected = await post("/groups/new", () => form.evaluate(element => element.submit()));
         assert.equal(rejected.status(), 403);
         assert.match(await rejected.text(), /The form expired/);
+        await page.reload();
+        await frame.getByRole("link", {name: "Home Assistant", exact: true}).click();
+        await earlyPolicy("Home Assistant");
+        const refresh = await post("/home-assistant/refresh", () =>
+          frame.getByRole("button", {name: "Refresh from Home Assistant"}).click());
+        assert.equal(refresh.status(), 403);
+        assert.match(await refresh.text(), /The form expired/);
       }
       return `Origin ${originClass}; Secure cookie available to URL: ${hasStoredSessionCookie}; no cookie sent; CSRF rejected the write and register stayed empty`;
     }
@@ -179,7 +186,7 @@ async function exercise(browser, mode, scheme, host) {
       await earlyPolicy("Confirm asset sequence suffix");
       const confirmAsset = () => form.getByRole("button", { name: "Confirm change" }).click();
       assert.equal((await post("/assets/confirm", confirmAsset)).status(), 303);
-      await frame.getByRole("link", { name: "Assets", exact: true }).click();
+      await frame.getByRole("link", { name: "Physical Assets", exact: true }).click();
       await frame.getByRole("link", { name: "Add physical asset" }).click();
       await earlyPolicy("Add physical asset");
       await form.getByLabel("Model", { exact: true }).selectOption({ label: "classtestn2 · Rename fixture" });
@@ -207,7 +214,7 @@ async function exercise(browser, mode, scheme, host) {
       await earlyPolicy("Confirm asset sequence suffix");
       await frame.getByText("1 affected physical asset.", { exact: true }).waitFor();
       assert.equal((await post("/assets/confirm", confirmAsset)).status(), 303);
-      await frame.getByRole("link", { name: "Assets", exact: true }).click();
+      await frame.getByRole("link", { name: "Physical Assets", exact: true }).click();
       await frame.getByRole("link", { name: identifier, exact: true }).click();
       await page.setViewportSize({ width: 390, height: 850 });
       await frame.getByRole("link", { name: "Edit descriptive details" }).click();
@@ -337,7 +344,60 @@ async function exercise(browser, mode, scheme, host) {
       assert.equal((await post("/delete", reviewGroup)).status(), 200);
       await earlyPolicy("Confirm delete Group");
       assert.equal((await confirmGroup()).status(), 303);
-      await frame.getByRole("link", { name: "Entities", exact: true }).click();
+      const home = () => frame.getByRole("link", {name: "Home Assistant", exact: true}).click();
+      const refreshHA = () => post("/home-assistant/refresh", () =>
+        frame.getByRole("button", {name: "Refresh from Home Assistant"}).click());
+      const waitForHA = async text => {
+        for (let attempt = 0; attempt < 20; attempt += 1) {
+          if (await frame.getByText(text).count()) return;
+          await home();
+        }
+        await frame.getByText(text).waitFor();
+      };
+      await home();
+      await earlyPolicy("Home Assistant");
+      await frame.getByText("No successful observation", {exact: false}).waitFor();
+      assert.equal((await refreshHA()).status(), 303);
+      await waitForHA(/Last successful observation/);
+      await frame.getByRole("link", {name: "HA Integrations"}).click();
+      await frame.getByRole("checkbox", {name: "Select Bridge", exact: true}).check();
+      assert.equal((await post("/integrations/scope", () =>
+        frame.getByRole("button", {name: "Review selected changes"}).click())).status(), 200);
+      await earlyPolicy("Review scope changes");
+      assert.equal((await post("/integrations/scope/confirm", () =>
+        frame.getByRole("button", {name: "Confirm scope change"}).click())).status(), 303);
+      await home();
+      assert.equal((await refreshHA()).status(), 303);
+      await waitForHA(/Stale observation/);
+      await frame.getByRole("link", {name: "HA Devices"}).click();
+      await frame.getByLabel("View", {exact: true}).selectOption("discovery");
+      await frame.getByRole("button", {name: "Apply", exact: true}).click();
+      await frame.getByRole("link", {name: "Child", exact: true}).click();
+      const expectedOption = frame.getByRole("option", {name: new RegExp("^" + identifier + " ")});
+      await frame.getByLabel("Expected record", {exact: true}).selectOption(await expectedOption.getAttribute("value"));
+      assert.equal((await post("/association", () =>
+        frame.getByRole("button", {name: "Review association", exact: true}).click())).status(), 200);
+      await earlyPolicy("Review association");
+      await frame.getByText(/This observation is stale/).waitFor();
+      assert.equal((await post("/association/confirm", () =>
+        frame.getByRole("button", {name: "Confirm create", exact: true}).click())).status(), 303);
+      await frame.getByRole("link", {name: identifier, exact: true}).click();
+      await frame.getByRole("heading", {name: "Home Assistant associations"}).waitFor();
+      await frame.getByRole("link", {name: "Child (child)", exact: true}).click();
+      assert.equal((await post("/association", () =>
+        frame.getByRole("button", {name: "Review disassociation", exact: true}).click())).status(), 200);
+      assert.equal((await post("/association/confirm", () =>
+        frame.getByRole("button", {name: "Confirm remove", exact: true}).click())).status(), 303);
+      await page.setViewportSize({width: 440, height: 800});
+      await home();
+      await frame.getByRole("link", {name: "Review a Home Assistant continuity break"}).focus();
+      await page.keyboard.press("Enter");
+      await earlyPolicy("Review continuity break");
+      assert.equal((await post("/continuity", () =>
+        frame.getByRole("button", {name: "Confirm continuity break"}).click())).status(), 303);
+      await frame.getByText("Home Assistant continuity break recorded.").waitFor();
+      await page.setViewportSize({width: 1280, height: 720});
+      await frame.getByRole("link", { name: "Expected Entities", exact: true }).click();
       await frame.getByRole("link", { name: expected, exact: true }).click();
       await frame.getByRole("link", { name: identifier, exact: true }).click();
       await frame.getByRole("link", { name: "Retire asset", exact: true }).click();
@@ -354,7 +414,7 @@ async function exercise(browser, mode, scheme, host) {
       await earlyPolicy("Confirm asset change");
       assert.equal((await post("/assets/confirm", confirmAsset)).status(), 303);
       await frame.getByText("No physical assets match these filters.").waitFor();
-      return `Origin ${originClass}; Settings, Domains, Models, Definitions, Physical Assets, Groups, membership and read-only Entities passed`;
+      return `Origin ${originClass}; Settings, Domains, Models, Definitions, Physical Assets, Groups, membership, observed refresh, scoping, stale association and continuity passed`;
     }
     return `Origin ${originClass}; Secure cookie sent; CRUD and cleanup passed`;
   } finally {

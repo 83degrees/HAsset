@@ -11,9 +11,17 @@ from .database import _check_integrity
 from .entity_impact import finish_entities, plan_entities, stage_entities, verify_entities
 
 
+def _blocking_impact(result):
+    if isinstance(result, dict):
+        return {key: _blocking_impact(value) for key, value in result.items() if key != "observation_evidence"}
+    if isinstance(result, (list, tuple)):
+        return [_blocking_impact(value) for value in result]
+    return result
+
+
 def snapshot_digest(command, result):
     payload = json.dumps(
-        {"command": command, "result": result},
+        {"command": command, "result": _blocking_impact(result)},
         sort_keys=True, separators=(",", ":"), ensure_ascii=True,
     )
     return hashlib.sha256(payload.encode()).hexdigest()

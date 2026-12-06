@@ -12,11 +12,12 @@ from uuid import uuid4
 
 from hasset.assets import AssetCatalogue
 from hasset.catalogue import ValidationError
-from hasset.database import DatabaseError, connect, initialize
+from hasset.database import SCHEMA_VERSION, DatabaseError, connect, initialize
 from hasset.entities import EntityCatalogue
 from hasset.entity_impact import finish_entities, stage_entities
 from hasset.entity_schema import SCHEMA_5
 from hasset.web import create_app
+from legacy_fixture import drop_empty_observation_tables
 import test_assets
 
 
@@ -243,6 +244,7 @@ class EntityTests(unittest.TestCase):
         prior = self.path.with_name("prior.sqlite3")
         shutil.copyfile(self.path, prior)
         with closing(sqlite3.connect(prior)) as db:
+            drop_empty_observation_tables(db)
             for table in (*_GROUP_TABLES, *reversed(_TABLES)):
                 db.execute(f"DROP TABLE {table}")
             db.execute("PRAGMA user_version=4")
@@ -264,8 +266,8 @@ class EntityTests(unittest.TestCase):
             with self.assertRaisesRegex(DatabaseError, "schema 5 creation"):
                 initialize(prior)
         self.assertEqual(prior.read_bytes(), pristine)
-        self.assertEqual(initialize(prior), 6)
-        self.assertEqual(initialize(prior), 6)
+        self.assertEqual(initialize(prior), SCHEMA_VERSION)
+        self.assertEqual(initialize(prior), SCHEMA_VERSION)
         with connect(prior) as db:
             self.assertEqual([db.execute(f"SELECT * FROM {table} ORDER BY rowid").fetchall()
                               for table in _TABLES], [[]] * 6)
@@ -286,6 +288,7 @@ class EntityTests(unittest.TestCase):
         prior = self.path.with_name("schema-five.sqlite3")
         shutil.copyfile(self.path, prior)
         with closing(sqlite3.connect(prior)) as db, db:
+            drop_empty_observation_tables(db)
             for table in _GROUP_TABLES:
                 db.execute(f"DROP TABLE {table}")
             db.execute("CREATE TEMP TABLE retained_entities AS SELECT * FROM expected_entities")
@@ -331,8 +334,8 @@ class EntityTests(unittest.TestCase):
             with self.assertRaisesRegex(DatabaseError, "schema 6 verification"):
                 initialize(prior)
         self.assertEqual(prior.read_bytes(), pristine)
-        self.assertEqual(initialize(prior), 6)
-        self.assertEqual(initialize(prior), 6)
+        self.assertEqual(initialize(prior), SCHEMA_VERSION)
+        self.assertEqual(initialize(prior), SCHEMA_VERSION)
         with closing(sqlite3.connect(prior)) as db:
             for name, rows in before.items():
                 self.assertEqual(db.execute(f"SELECT * FROM {name} ORDER BY rowid").fetchall(), rows)

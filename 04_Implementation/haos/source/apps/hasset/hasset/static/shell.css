@@ -120,3 +120,5 @@ th { background: var(--selection); }
   td[data-label]::before { content: attr(data-label) ": "; font-weight: 700; }
   .editor label, .tools label { min-width: 0; }
 }
+
+.nav-heading { padding: .35rem .65rem; font-weight: 650; }

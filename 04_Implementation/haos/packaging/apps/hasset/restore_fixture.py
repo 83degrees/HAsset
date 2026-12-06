@@ -215,7 +215,7 @@ def fingerprint_entities():
         data = [sorted(tuple(row) for row in db.execute(f"SELECT * FROM {table}")) for table in tables]
         owners = db.execute("SELECT id,expected_entity_id,status FROM expected_entities ORDER BY id").fetchall()
         assert {row["status"] for row in owners} == {"active", "retired"}
-        if db.execute("PRAGMA user_version").fetchone()[0] == 6:
+        if db.execute("PRAGMA user_version").fetchone()[0] >= 6:
             assert [tuple(row) for row in db.execute(
                 "SELECT asset_entity_id,expected_entity_id,group_id FROM expected_entity_identifiers ORDER BY asset_entity_id"
             )] == [(row["id"], row["expected_entity_id"], None) for row in owners]
@@ -254,6 +254,33 @@ def exercise_restored_groups(phase):
         assert groups.get(row["id"])["display_name"] == "Writable after restart"
 
 
+
+def fingerprint_catalogue():
+    from hasset.database import connect
+
+    digest = hashlib.sha256()
+    with connect() as db:
+        for (table,) in db.execute(
+            "SELECT name FROM sqlite_schema WHERE type='table' AND name NOT GLOB 'sqlite_*' "
+            "AND name NOT GLOB 'ha_*' ORDER BY name"
+        ):
+            digest.update(table.encode() + b"\0")
+            for row in db.execute(f'SELECT * FROM "{table}" ORDER BY rowid'):
+                digest.update(repr(tuple(row)).encode() + b"\0")
+    print(digest.hexdigest())
+
+
+def exercise_continuity(action):
+    from hasset.observation_continuity import declare_break, preview_break
+
+    preview = preview_break()
+    if action == "declare-continuity":
+        assert preview.epoch == 1
+        assert declare_break(preview, declared_by="synthetic-recovery-operator") == 2
+    else:
+        assert preview.epoch == 2 and preview.link_count == 0
+
+
 def main():
     action = sys.argv[1]
     if action == "configure":
@@ -280,6 +307,10 @@ def main():
         exercise_restored_assets(action)
     elif action in ("create-entities", "verify-entities", "seed-retired-entity"):
         exercise_restored_entities(action)
+    elif action == "fingerprint-catalogue":
+        fingerprint_catalogue()
+    elif action in ("declare-continuity", "verify-continuity"):
+        exercise_continuity(action)
     elif action == "fingerprint-entities":
         fingerprint_entities()
     elif action in ("create-group", "verify-group"):

@@ -1,4 +1,20 @@
 {% macro group_impact(plan) %}
+{% if plan and plan.observation_evidence %}
+  {% set evidence=plan.observation_evidence %}
+  <section aria-labelledby="actual-identifier-evidence">
+    <h2 id="actual-identifier-evidence">Observed identifier claims</h2>
+    {% if evidence.generation %}
+      <p>{{ evidence.freshness|capitalize }} observation {{ evidence.generation }} ·
+        <time datetime="{{ evidence.captured_at }}">{{ evidence.captured_at }}</time>.</p>
+      {% if evidence.warnings %}
+      <ul>{% for warning in evidence.warnings %}
+        <li>{{ warning.identifier }} already has an opposing {{ warning.kind|lower }} claim{% if warning.source_domain %} from {{ warning.source_domain }}{% endif %}.</li>
+      {% endfor %}</ul>
+      <p>You can still save a valid expected identifier.</p>
+      {% else %}<p>No opposing claims in this capture.</p>{% endif %}
+    {% else %}<p>Actual identifier coverage is unavailable.</p>{% endif %}
+  </section>
+{% endif %}
 {% if plan and (plan.changes or plan.members) %}
 <section aria-labelledby="group-impact">
 <h2 id="group-impact">Group impact</h2>

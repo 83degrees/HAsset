@@ -404,6 +404,7 @@ class ModelCatalogue:
                 stage_assets(db, assets)
                 self._replace_mask(db, command["device_class_id"], components, command.get("revision"))
                 changed = self._rekey(db, mapping)
+                preview["observation_evidence"] = (assets.get("entities") or {}).get("groups", {}).get("observation_evidence")
                 finish_asset_impact(db, assets)
                 return changed
         except sqlite3.IntegrityError as error:
@@ -496,6 +497,7 @@ class ModelCatalogue:
                 else:
                     catalogue._save_register(command["kind"], command["values"], command["id"], impact_db=db)
                 changed = self._rekey(db, result["changes"])
+                preview["observation_evidence"] = (result["assets"].get("entities") or {}).get("groups", {}).get("observation_evidence")
                 finish_asset_impact(db, result["assets"])
                 return changed
         except sqlite3.IntegrityError as error:
@@ -631,6 +633,7 @@ class ModelCatalogue:
                     columns = {"text_value": None, "number_value": None, "boolean_value": None, "choice_id": None}
                     columns[column] = value
                     db.execute("INSERT INTO model_attribute_values(id,model_id,attribute_definition_id,text_value,number_value,boolean_value,choice_id) VALUES (?,?,?,?,?,?,?)", (str(uuid4()), model_id, definition_id, *columns.values()))
+                preview["observation_evidence"] = (assets.get("entities") or {}).get("groups", {}).get("observation_evidence")
                 finish_asset_impact(db, assets)
                 return model_id
         except sqlite3.IntegrityError as error:
