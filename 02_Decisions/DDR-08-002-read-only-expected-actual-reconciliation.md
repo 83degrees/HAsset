@@ -2,7 +2,9 @@
 
 ## Status
 
-`Accepted`
+`Superseded`
+
+Superseded by [DDR-08-016](DDR-08-016-current-reconciliation-findings-and-acceptances.md) under [ASTV-396 owner acceptance](https://linear.app/83degrees/issue/ASTV-396/define-hasset-expectedactual-reconciliation-and-current-finding#comment-e0446427-0715-44b3-ab9d-9e286135d172).
 
 ## Decision
 
