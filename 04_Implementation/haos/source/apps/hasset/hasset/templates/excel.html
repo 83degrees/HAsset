@@ -33,6 +33,10 @@
 <p>{{ review.counts.created }} created, {{ review.counts.updated }} updated, {{ review.counts.retired }} retired,
   {{ review.counts.reactivated }} reactivated, {{ review.counts.added }} memberships added,
   {{ review.counts.removed }} memberships removed, {{ review.counts.induced }} dependent changes.</p>
+{% if review.observation_advisories %}
+<h3>Opposing observed identifier claims</h3>
+<ul>{% for identifier,kind in review.observation_advisories %}<li>{{ identifier }} ({{ kind }})</li>{% endfor %}</ul>
+{% endif %}
 {% if review.commands %}
 <h3>Catalogue commands</h3>
 <div class="table-wrap">

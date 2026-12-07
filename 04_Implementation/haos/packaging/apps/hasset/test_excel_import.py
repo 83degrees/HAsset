@@ -3,6 +3,7 @@ from dataclasses import asdict
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 from hasset.database import connect, initialize
 from hasset.excel_format import CATALOGUE_HEADERS, CatalogueRow
@@ -264,6 +265,14 @@ class ExcelImportTests(unittest.TestCase):
         with connect(self.path) as db:
             self.assertEqual(db.execute("SELECT count(*) FROM manufacturers").fetchone()[0], 0)
             self.assertEqual(db.execute("SELECT count(*) FROM physical_asset_sequence_allocations").fetchone()[0], 0)
+
+    def test_observation_claim_remains_advisory_and_visible_before_confirm(self):
+        evidence = {"warnings": [{"identifier": "switch.switch_test_13_red_07", "kind": "Registry"}]}
+        with patch("hasset.group_impact.observed_identifier_evidence", return_value=evidence):
+            review, stage = self.stage(batch())
+            self.assertEqual(review["observation_advisories"], [("switch.switch_test_13_red_07", "Registry")])
+            self.assertEqual([warning["code"] for warning in review["warnings"]], ["observation.claim"])
+            self.assertEqual(commit_stage(self.path, stage, lambda: None)["created_count"], 14)
 
     def test_contradictory_edit_after_review_rejects_confirm(self):
         _, stage = self.stage(batch())

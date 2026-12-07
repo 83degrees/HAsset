@@ -93,6 +93,19 @@ def _identity_changes(payload, result, section=None):
             _identity_changes(item, result, section)
 
 
+def _observation_warnings(value, warnings):
+    if isinstance(value, dict):
+        evidence = value.get("observation_evidence")
+        if evidence:
+            warnings.update((warning["identifier"], warning["kind"]) for warning in evidence["warnings"])
+        for key, item in value.items():
+            if key != "observation_evidence":
+                _observation_warnings(item, warnings)
+    elif isinstance(value, (tuple, list)):
+        for item in value:
+            _observation_warnings(item, warnings)
+
+
 def _acceptance_rows(db):
     return {
         row["id"]: tuple(row) for row in db.execute(
@@ -315,6 +328,14 @@ def _plan_commands(db, path, stage_id, rows):
         severity="Warning",
     )] if acceptance_effect else []
 
+    advisory = set()
+    _observation_warnings(plan_data, advisory)
+    if advisory:
+        warnings.append(Diagnostic(
+            "observation.claim", f"The current observation has opposing claims for {len(advisory)} proposed identifiers.",
+            severity="Warning",
+        ))
+
     effects = {}
     for kind, identity, old, new, old_status, status in raw_impacts:
         key = kind, identity
@@ -329,7 +350,7 @@ def _plan_commands(db, path, stage_id, rows):
     identity_inputs = sorted((item.worksheet, item.row, item.identity) for item in commands)
     review = {
         "counts": counts, "commands": sorted(effect_rows), "impacts": reviewed_effects,
-        "warnings": [asdict(entry) for entry in warnings],
+        "warnings": [asdict(entry) for entry in warnings], "observation_advisories": sorted(advisory),
     }
     signature = fingerprint(
         _source_signature(rows), identity_inputs,
