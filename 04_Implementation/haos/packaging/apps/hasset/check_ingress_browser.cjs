@@ -431,7 +431,8 @@ async function exercise(browser, mode, scheme, host) {
       assert.equal((await post("/devices/scope/confirm", () =>
         frame.getByRole("button", {name: "Confirm scope change"}).click())).status(), 303);
       await frame.getByRole("link", {name: "Reconciliation", exact: true}).click();
-      await frame.getByLabel("Status", {exact: true}).selectOption("suspended");
+      await earlyPolicy("Reconciliation");
+      await frame.locator('select[name="status"]').selectOption("suspended");
       await frame.getByRole("button", {name: "Apply filters", exact: true}).click();
       await frame.getByText("Prior accepted expected value", {exact: false}).waitFor();
       assert.equal((await post("/reconciliation/preview", () =>
