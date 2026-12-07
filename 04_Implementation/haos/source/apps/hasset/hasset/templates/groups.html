@@ -11,7 +11,7 @@
 {% block title_actions %}{% if view == 'index' %}<a class="title-action" href="{{ url_for('group_editor',action='create') }}">Add Group</a>{% endif %}{% endblock %}
 {% block content %}
 {% set refs = [('group_class_id','Group class'),('controller_id','Controller'),('domain_id','Domain')] %}
-{% if notice %}<p role="status">{{ notice }}</p>{% endif %}
+{% if notice %}<p role="status" data-command-notice>{{ notice }}</p>{% endif %}
 {% if error %}<div class="error" role="alert">
   {% if error.field and view in ('editor','membership') %}<a href="#{{ error.field }}">{{ error }}</a>
   {% else %}<p>{{ error }}</p>{% endif %}

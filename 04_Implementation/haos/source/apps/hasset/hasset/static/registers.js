@@ -44,6 +44,7 @@
     const open = [...document.querySelectorAll(surface + "[open]")].at(-1);
     if (open) {
       event.preventDefault();
+      event.stopPropagation();
       close(open, true);
     }
   }, true);
@@ -80,7 +81,7 @@
     const direction = params.get("direction");
     if (sortKeys.includes(explicit) && (!direction || ["asc", "desc"].includes(direction))) {
       store(sortKey, [explicit, direction || "asc"]);
-    } else if (!params.has("sort") && !params.has("direction")) {
+    } else if (!params.has("sort") && !params.has("direction") && !document.querySelector("[data-command-notice]")) {
       const saved = load(sortKey);
       if (Array.isArray(saved) && sortKeys.includes(saved[0]) && ["asc", "desc"].includes(saved[1])) {
         params.set("sort", saved[0]);

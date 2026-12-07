@@ -2,7 +2,7 @@
 {% block document_policy %}<meta name="referrer" content="same-origin">{% endblock %}
 {% from 'register_controls.html' import heading, filters_open, filters_close, actions_open, actions_close with context %}
 {% block content %}
-{% if notice %}<p role="status">{{ notice }}</p>{% endif %}
+{% if notice %}<p role="status" data-command-notice>{{ notice }}</p>{% endif %}
 {% if error %}<p role="alert">{{ error }}</p>{% endif %}
 {% if capture %}
   {% if capture.generation %}

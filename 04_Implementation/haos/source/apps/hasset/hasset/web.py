@@ -378,7 +378,9 @@ def create_app(build=None, *, database_path: Path = DATABASE_PATH):
         message = "Difference accepted." if accepting else "Acceptance withdrawn."
         if not changed:
             message = "The action was already completed."
-        return completed("reconciliation_index", message, status="accepted" if accepting else "open")
+        return completed(
+            "reconciliation_index", message, status="accepted" if accepting else "open", classification=None, page=None,
+        )
 
     @app.get("/")
     @app.get("/<section>")

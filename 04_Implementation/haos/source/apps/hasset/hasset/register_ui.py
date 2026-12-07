@@ -79,8 +79,11 @@ def configure_register_ui(app, reference_names):
         token, origin, path, query = source_context()
         if token and endpoint in _RECORD_PATHS:
             values.setdefault("return_context", token)
-        elif token and endpoint == origin and values == path:
-            return url_for(endpoint, **path, **query)
+        elif token and endpoint == origin and all(values.get(key) == value for key, value in path.items()):
+            overrides = {key: value for key, value in values.items() if key not in path}
+            if set(overrides) <= _ARGUMENTS:
+                merged = query | overrides
+                return url_for(endpoint, **path, **{key: value for key, value in merged.items() if value is not None})
         return url_for(endpoint, **values)
 
     def register_query(clear=False, **changes):

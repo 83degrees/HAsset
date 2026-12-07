@@ -17,7 +17,7 @@
 {% from 'register_controls.html' import heading, filters_open, filters_close, actions_open, actions_close with context %}
 {% block title_actions %}{% if view == 'index' %}<a class="title-action" href="{{ url_for('asset_new') }}">Add physical asset</a>{% endif %}{% endblock %}
 {% block content %}
-{% if notice %}<p role="status">{{ notice }}</p>{% endif %}
+{% if notice %}<p role="status" data-command-notice>{{ notice }}</p>{% endif %}
 {% if error %}
 <div class="errors" role="alert"><h2>There is a problem</h2>
   {% if view == 'invalid' %}<p>{{ error }}</p>{% else %}

@@ -6,7 +6,7 @@
 {% block document_policy %}{% if active in ['models','settings'] %}<meta name="referrer" content="same-origin">{% endif %}{% endblock %}
 {% from 'register_controls.html' import heading, filters_open, filters_close, actions_open, actions_close with context %}
 {% block content %}
-{% if notice %}<p role="status">{{ notice }}</p>{% endif %}
+{% if notice %}<p role="status" data-command-notice>{{ notice }}</p>{% endif %}
 {% if error %}<div class="error" role="alert">
   {% if error.field and view == 'editor' %}<a href="#{{ error.field }}">{{ error }}</a>
   {% else %}<p>{{ error }}</p>{% endif %}
