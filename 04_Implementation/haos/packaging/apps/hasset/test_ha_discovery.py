@@ -22,7 +22,9 @@ from hasset.ha_refresh import (
 from hasset.ha_registers import edit_scope, list_observed, observed
 from hasset.ha_registration import commit_registration, pair_preview
 from hasset.groups import GroupCatalogue
-from hasset.observation_continuity import declare_break, preview_break
+from hasset.observation_continuity import ContinuityPreviewChanged, declare_break, preview_break
+from hasset.reconciliation import findings_view
+from hasset.reconciliation_acceptances import FindingChanged, action_preview, commit_action
 from hasset.web import create_app
 import test_entities
 
@@ -507,7 +509,8 @@ class DiscoveryTests(unittest.TestCase):
         insert = """INSERT INTO reconciliation_acceptances
             (id, kind, entity_association_id, operands, accepted_at) VALUES (?, ?, ?, ?, ?)"""
         timestamp = "2026-12-06T12:00:00+00:00"
-        operands = b'[1,[["text","light.expected"],["text","light.observed"]]]'
+        finding, _ = action_preview("accept", ("entity_id", None, association, None, None, None, None), self.path)
+        operands = finding.canonical
 
         with self.assertRaisesRegex(sqlite3.IntegrityError, "Invalid reconciliation acceptance relationship"):
             with connect(self.path, write=True) as db:
@@ -555,6 +558,192 @@ class DiscoveryTests(unittest.TestCase):
         group = catalogue.commit(preview)
         self.assertIsNotNone(group)
         self.assertEqual(preview["observation_evidence"]["warnings"][0]["identifier"], "light.grct_warning")
+
+    def reconciliation_entity(self):
+        self.publish()
+        self.include("lights")
+        self.fixture.definition(self.fixture.domain("light"))
+        self.fixture.fixture.create()
+        expected = self.fixture.rows()[0]["id"]
+        command = {
+            "kind": "entities", "observation_id": self.row("entities", "e1")["id"], "action": "create",
+            "target_kind": "entity", "target_id": expected,
+        }
+        association = commit_association(preview_association(command, self.path), self.path)
+        return expected, ("entity_id", None, association, None, None, None, None)
+
+    def test_reconciliation_acceptance_revalidation_and_continuity_is_atomic(self):
+        expected, key = self.reconciliation_entity()
+        row, proof = action_preview("accept", key, self.path)
+        self.assertEqual(row.expected_id, expected)
+        self.assertTrue(commit_action(proof, note="Intentional difference", path=self.path))
+        self.assertFalse(commit_action(proof, note="Duplicate must not replace note", path=self.path))
+        saved = findings_view({"status": "accepted"}, self.path)
+        self.assertEqual(saved["counts"]["accepted"], 1)
+        self.assertEqual(saved["counts"]["affected"], 0)
+        self.assertEqual(saved["rows"][0].acceptance_note, "Intentional difference")
+
+        self.core.rows["config/entity_registry/list"][0]["entity_id"] = "light.changed"
+        attempt = begin_refresh(self.path)
+        capture = collect_consistent(self.core)
+        with patch("hasset.reconciliation_revalidation.revalidate_acceptances", side_effect=sqlite3.OperationalError("injected")):
+            with self.assertRaisesRegex(sqlite3.OperationalError, "injected"):
+                publish_refresh(attempt, capture, self.core.version, self.path)
+        self.assertEqual(self.row("entities", "e1")["entity_id"], "light.example")
+        self.assertEqual(findings_view({"status": "accepted"}, self.path)["counts"]["accepted"], 1)
+        self.assertTrue(publish_refresh(attempt, capture, self.core.version, self.path))
+        self.core.rows["config/entity_registry/list"][0]["entity_id"] = "light.example"
+        self.publish()
+        self.assertEqual(findings_view({"status": "accepted"}, self.path)["counts"]["accepted"], 0)
+        self.assertEqual(findings_view({"status": "open"}, self.path)["counts"]["discrepancy"], 1)
+
+        impact_before = preview_break(self.path)
+        _, proof = action_preview("accept", key, self.path)
+        self.assertTrue(commit_action(proof, path=self.path))
+        with self.assertRaises(ContinuityPreviewChanged):
+            declare_break(impact_before, declared_by="synthetic", path=self.path)
+        impact = preview_break(self.path)
+        self.assertEqual(len(impact.acceptance_ids), 1)
+        declare_break(impact, declared_by="synthetic", path=self.path)
+        self.assertEqual(findings_view({"status": "accepted"}, self.path)["counts"]["accepted"], 0)
+        self.assertTrue(any("Previous identity epoch" in row.reason for row in
+                            findings_view({"status": "suspended"}, self.path)["rows"] if row.reason))
+
+    def test_suspended_acceptance_and_stale_withdrawal(self):
+        _, key = self.reconciliation_entity()
+        _, proof = action_preview("accept", key, self.path)
+        fail_refresh(begin_refresh(self.path), "timeout", None, self.path)
+        with self.assertRaisesRegex(FindingChanged, "now stale"):
+            commit_action(proof, path=self.path)
+        _, proof = action_preview("accept", key, self.path)
+        with self.assertRaisesRegex(FindingChanged, "Confirm"):
+            commit_action(proof, path=self.path)
+        self.assertTrue(commit_action(proof, confirm_stale=True, path=self.path))
+        record = self.row("entities", "e1")
+        edit_scope("entities", [(record["id"], record["flag_revision"])], 1, self.path)
+        pending = findings_view({"status": "suspended"}, self.path)["rows"]
+        self.assertTrue(any(row.acceptance_id for row in pending))
+        _, withdraw = action_preview("withdraw", key, self.path)
+        self.assertTrue(commit_action(withdraw, path=self.path))
+
+        record = self.row("entities", "e1")
+        edit_scope("entities", [(record["id"], record["flag_revision"])], 0, self.path)
+        self.assertTrue(commit_action(proof, confirm_stale=True, path=self.path))
+        with self.assertRaisesRegex(FindingChanged, "acceptance changed"):
+            commit_action(withdraw, path=self.path)
+        self.assertEqual(findings_view({"status": "accepted"}, self.path)["counts"]["accepted"], 1)
+
+    def test_device_findings_count_once_per_asset_and_invalidate_on_pending_catalogue_edit(self):
+        self.publish()
+        self.include("bridge")
+        asset = self.fixture.fixture.create(display_name="Expected child", location="Synthetic shelf")
+        child = self.row("devices", "child")
+        command = dict(kind="devices", observation_id=child["id"], action="create", target_kind="asset", target_id=asset)
+        commit_association(preview_association(command, self.path), self.path)
+        results = findings_view({"category": "devices"}, self.path)
+        self.assertEqual(results["counts"]["advisory"], 2)
+        self.assertEqual(results["counts"]["affected"], 1)
+        self.assertEqual({row.kind for row in results["rows"]}, {"device_name", "device_area"})
+
+        name = next(row for row in results["rows"] if row.kind == "device_name")
+        _, proof = action_preview("accept", name.acceptance_key, self.path)
+        self.assertTrue(commit_action(proof, path=self.path))
+        edit_scope("devices", [(child["id"], child["flag_revision"])], 1, self.path)
+        self.fixture.fixture.apply(
+            asset, "edit", display_name="Expected child", location="Synthetic shelf", notes="Unrelated",
+        )
+        pending = findings_view({"status": "suspended"}, self.path)
+        self.assertTrue(any(row.acceptance_id for row in pending["rows"]))
+        with patch("hasset.reconciliation_revalidation.revalidate_acceptances", side_effect=sqlite3.OperationalError("injected")):
+            with self.assertRaisesRegex(sqlite3.OperationalError, "injected"):
+                self.fixture.fixture.apply(asset, "edit", display_name="Changed", location="Synthetic shelf")
+        self.assertEqual(self.fixture.assets.get(asset)["display_name"], "Expected child")
+        self.fixture.fixture.apply(asset, "edit", display_name="Changed", location="Synthetic shelf")
+        self.fixture.fixture.apply(asset, "edit", display_name="Expected child", location="Synthetic shelf")
+        with connect(self.path) as db:
+            self.assertIsNone(db.execute("SELECT id FROM reconciliation_acceptances").fetchone())
+
+    def test_direct_membership_uses_typed_links_and_keeps_ambiguous_edges_incomplete(self):
+        self.core.rest["group.house"] = GroupEvidence(("light.example", "light.source_only"), "state_entity_id")
+        self.publish()
+        self.include("lights")
+        self.include("group")
+        self.fixture.definition(self.fixture.domain("light"))
+        self.fixture.fixture.create()
+        expected = self.fixture.rows()[0]["id"]
+        group_class = self.fixture.catalogue.save_register("group_classes", dict(code="gr", display_name="Group"))
+        controller = self.fixture.catalogue.save_register("controllers", dict(code="ct", display_name="Controller"))
+        group_domain = self.fixture.domain("group")
+        groups = GroupCatalogue(self.path)
+        owner = groups.commit(groups.preview(dict(
+            kind="group", action="create", technical_id="expected", group_class_id=group_class,
+            controller_id=controller, domain_id=group_domain, display_name="Expected Group",
+        )))
+        groups.commit(groups.preview(dict(
+            kind="membership", group_id=owner, revision=groups.get(owner)["revision"],
+            members=[f"asset_entity:{expected}"],
+        )))
+        commit_association(preview_association(dict(
+            kind="entities", action="create", observation_id=self.row("entities", "e4")["id"],
+            target_kind="group", target_id=owner,
+        ), self.path), self.path)
+        filters = {"expected_id": owner, "category": "membership", "status": "all"}
+        unknown = findings_view(filters, self.path)
+        self.assertEqual(unknown["counts"]["discrepancy"], 0)
+        self.assertEqual(unknown["counts"]["affected"], 1)
+        self.assertTrue(any(row.reason == "Source-only member" and row.observed_id is None for row in unknown["rows"]))
+
+        commit_association(preview_association(dict(
+            kind="entities", action="create", observation_id=self.row("entities", "e1")["id"],
+            target_kind="entity", target_id=expected,
+        ), self.path), self.path)
+        matched = findings_view(filters, self.path)
+        self.assertEqual(matched["counts"]["matched"], 1)
+        self.assertEqual(matched["counts"]["incomplete"], 1)
+        self.assertEqual(matched["counts"]["discrepancy"], 0)
+
+        self.core.rest["group.house"] = GroupEvidence((), "state_entity_id")
+        self.publish()
+        missing = findings_view(filters, self.path)
+        self.assertEqual(missing["counts"]["discrepancy"], 1)
+        self.assertEqual(missing["counts"]["affected"], 1)
+        missing_key = next(row.acceptance_key for row in missing["rows"] if row.kind == "missing_direct_edge")
+        _, proof = action_preview("accept", missing_key, self.path)
+        self.assertTrue(commit_action(proof, path=self.path))
+        self.core.rest["group.house"] = GroupEvidence(("light.example",), "state_entity_id")
+        self.publish()
+        self.assertEqual(findings_view(filters, self.path)["counts"]["matched"], 1)
+        self.assertEqual(findings_view(filters, self.path)["counts"]["accepted"], 0)
+
+    def test_reconciliation_confirmation_uses_ingress_and_csrf(self):
+        _, key = self.reconciliation_entity()
+        self.assertIn("entity_id", key)
+        prefix = "/api/hassio_ingress/synthetic"
+        client = create_app(
+            {"architecture": "amd64", "version": "0.8.0-beta.1", "input_digest": "a" * 64},
+            database_path=self.path,
+        ).test_client()
+        headers = {"X-Ingress-Path": prefix, "X-Remote-User-ID": "synthetic"}
+        ingress = dict(headers=headers, environ_overrides={"REMOTE_ADDR": "172.30.32.2"},
+                       base_url="https://hasset.example")
+        with patch("hasset.web.start_manual_refresh") as refresh:
+            page = client.get("/reconciliation", **ingress)
+            self.assertEqual(page.status_code, 200)
+            self.assertIn("Entity ID", page.get_data(as_text=True))
+            self.assertEqual(client.get("/reconciliation").status_code, 403)
+            token = re.search(r'name="_csrf" value="([^"]+)"', page.get_data(as_text=True))[1]
+            data = {"_csrf": token, "action": "accept", "key": json.dumps(key)}
+            preview = client.post("/reconciliation/preview", data=data, **ingress)
+            self.assertEqual(preview.status_code, 200)
+            signed = re.search(r'name="preview" value="([^"]+)"', preview.get_data(as_text=True))[1]
+            data = {"_csrf": token, "preview": signed}
+            self.assertEqual(client.post("/reconciliation/confirm", data={**data, "preview": signed + "!"}, **ingress).status_code, 400)
+            self.assertEqual(client.post("/reconciliation/confirm", data=data, **{**ingress, "headers": {
+                **headers, "Origin": "https://unrelated.example",
+            }}).status_code, 403)
+            self.assertEqual(client.post("/reconciliation/confirm", data=data, **ingress).status_code, 303)
+            self.assertEqual(findings_view({"status": "accepted"}, self.path)["counts"]["accepted"], 1)
+            refresh.assert_not_called()
 
     def test_refresh_only_starts_on_authenticated_post_and_register_renders(self):
         self.publish()

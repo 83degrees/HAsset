@@ -10,6 +10,7 @@
     <dt>Device observations retained</dt><dd>{{ impact.device_count }}</dd>
     <dt>Entity observations retained</dt><dd>{{ impact.entity_count }}</dd>
     <dt>Links suspended from reconciliation</dt><dd>{{ impact.link_count }}</dd>
+    <dt>Current and pending acceptances removed</dt><dd>{{ impact.acceptance_ids | length }}</dd>
   </dl>
   {% if impact.in_flight_attempt_id %}<p>The active refresh will be abandoned.</p>{% endif %}
   <p>Observations and links from this epoch will be kept for inspection. A successful refresh will create observations with new identities. Associations to those observations require explicit confirmation.</p>

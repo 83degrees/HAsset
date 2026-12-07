@@ -1,0 +1,96 @@
+{% extends 'shell.html' %}
+{% block document_policy %}<meta name="referrer" content="same-origin">{% endblock %}
+{% block content %}
+{% if notice %}<p role="status">{{ notice }}</p>{% endif %}
+{% if view.capture.generation %}
+<p>Capture {{ view.capture.generation.id }} · {{ view.capture.generation.capture_finished_at }} · Epoch {{ view.capture.epoch }}</p>
+<p>Continuity {{ view.capture.continuity | replace('_', ' ') }}.
+  {% if view.capture.coverage.group_membership is defined %}Group coverage
+  {{ view.capture.coverage.group_membership.direct }} direct, {{ view.capture.coverage.group_membership.expanded }} expanded,
+  {{ view.capture.coverage.group_membership.unavailable }} unavailable.{% endif %}</p>
+{% if view.capture.freshness == 'stale' %}<p role="status">Stale observation. Reconciliation uses the last successful capture.</p>{% endif %}
+{% if view.capture.running %}<p role="status">Refresh in progress. Results use the last successful capture.</p>{% endif %}
+{% else %}
+<p>No successful observation in epoch {{ view.capture.epoch }}. Continuity status {{ view.capture.continuity | replace('_', ' ') }}.</p>
+{% endif %}
+<form method="get" class="filters">
+  <label>Search <input name="q" value="{{ view.filters.get('q', '') }}" maxlength="128"></label>
+  {% for key in ('expected_kind', 'expected_id', 'observed_id') %}
+  {% if key in view.filters %}<input type="hidden" name="{{ key }}" value="{{ view.filters[key] }}">{% endif %}
+  {% endfor %}
+  {% for name, label, options, default in [
+    ('category', 'Category', [('', 'All categories'), ('devices', 'Assets and Devices'), ('entities', 'Expected and HA Entities'), ('membership', 'Group membership')], ''),
+    ('classification', 'Classification', [('', 'All classifications'), ('discrepancy', 'Discrepancy'), ('advisory', 'Advisory'), ('incomplete', 'Incomplete'), ('matched', 'Matched')], ''),
+    ('status', 'Status', [('open', 'Outstanding'), ('all', 'All statuses'), ('accepted', 'Accepted'), ('matched', 'Matched'), ('suspended', 'Suspended'), ('context', 'Context')], 'open'),
+    ('sort', 'Sort by', [('expected', 'Expected record'), ('observed', 'Observed record'), ('comparison', 'Comparison')], 'expected'),
+    ('direction', 'Order', [('asc', 'Ascending'), ('desc', 'Descending')], 'asc')
+  ] %}
+  <label>{{ label }}
+    <select name="{{ name }}">
+      {% for value, option in options %}
+      <option value="{{ value }}"{% if view.filters.get(name, default) == value %} selected{% endif %}>{{ option }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  {% endfor %}
+  <button>Apply filters</button>
+  <a href="{{ url_for('reconciliation_index') }}">Clear filters</a>
+</form>
+<dl class="details">
+  {% for key, label in [
+    ('discrepancy', 'Discrepancies'), ('advisory', 'Advisories'), ('incomplete', 'Incomplete findings'),
+    ('affected', 'Affected catalogue records'), ('accepted', 'Accepted differences'), ('matched', 'Matched comparison units')
+  ] %}
+  <dt>{{ label }}</dt><dd>{{ view.counts.get(key, 0) }}</dd>
+  {% endfor %}
+</dl>
+{% if view.rows %}
+<div class="table-wrap">
+<table>
+  <thead><tr><th scope="col">Expected record</th><th scope="col">Observed record</th><th scope="col">Comparison</th><th scope="col">Expected</th><th scope="col">Observed</th><th scope="col">Classification and status</th></tr></thead>
+  <tbody>
+  {% for row in view.rows %}
+  <tr>
+    <td>
+      {% if row.expected_kind == 'asset' %}<a href="{{ url_for('asset_detail', asset_id=row.expected_id) }}">{{ row.expected_label }}</a>
+      {% elif row.expected_kind == 'entity' %}<a href="{{ url_for('entity_detail', entity_id=row.expected_id) }}">{{ row.expected_label }}</a>
+      {% else %}<a href="{{ url_for('group_detail', group_id=row.expected_id) }}">{{ row.expected_label }}</a>{% endif %}
+    </td>
+    <td>
+      {% if row.observed_id %}
+      <a href="{{ url_for('ha_detail', kind='devices' if row.category == 'devices' else 'entities', identifier=row.observed_id) }}">{{ row.observed_label }}</a>
+      {% else %}{{ row.observed_label or '—' }}{% endif %}
+    </td>
+    <td>{{ row.comparison }}{% if row.reason %}<br>{{ row.reason }}{% endif %}
+      {% if row.category == 'membership' and row.status == 'context' %}
+      <br><a href="{{ url_for('reconciliation_index', category='entities', expected_kind='group', expected_id=row.expected_id, status='all') }}">Owner Entity finding</a>
+      {% endif %}
+    </td>
+    <td>{{ row.expected_value if row.expected_value is not none else '—' }}</td>
+    <td>{{ row.observed_value if row.observed_value is not none else '—' }}</td>
+    <td>{{ row.classification | capitalize }} · {{ ('Outstanding' if row.status == 'open' else row.status | capitalize) }}
+      {% if row.acceptance_id %}
+      <p>Accepted {{ row.acceptance_date }}{% if row.acceptance_note %}<br>{{ row.acceptance_note }}{% endif %}</p>
+      {% endif %}
+      {% if row.kind and (row.status == 'open' or row.acceptance_id) %}
+      <form method="post" action="{{ url_for('reconciliation_preview') }}">
+        <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+        <input type="hidden" name="key" value="{{ row.action_key }}">
+        <button name="action" value="{{ 'withdraw' if row.acceptance_id else 'accept' }}">{{ 'Review withdrawal' if row.acceptance_id else 'Review acceptance' }}</button>
+      </form>
+      {% endif %}
+    </td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% else %}<p>No results for these filters.</p>{% endif %}
+{% if view.pages > 1 %}
+<nav aria-label="Reconciliation pages">
+  {% if view.page > 1 %}<a href="{{ url_for('reconciliation_index', page=view.page - 1, **view.filters) }}">Previous</a>{% endif %}
+  <span>Page {{ view.page }} of {{ view.pages }}</span>
+  {% if view.page < view.pages %}<a href="{{ url_for('reconciliation_index', page=view.page + 1, **view.filters) }}">Next</a>{% endif %}
+</nav>
+{% endif %}
+{% endblock %}

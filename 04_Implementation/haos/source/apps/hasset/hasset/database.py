@@ -423,7 +423,7 @@ def initialize(path=DATABASE_PATH):
 
 
 @contextmanager
-def connect(path=DATABASE_PATH, *, write=False):
+def connect(path=DATABASE_PATH, *, write=False, revalidate=True):
     uri = path.absolute().as_uri() + ("?mode=rw" if write else "?mode=ro")
     db = sqlite3.connect(uri, uri=True, isolation_level=None, timeout=30)
     _configure(db)
@@ -435,6 +435,10 @@ def connect(path=DATABASE_PATH, *, write=False):
             version = db.execute("PRAGMA user_version").fetchone()[0]
             if version >= 8:
                 verify_acceptance_roles(db)
+                if revalidate:
+                    from .reconciliation_revalidation import revalidate_acceptances
+
+                    revalidate_acceptances(db)
             if version >= 6:
                 verify_group_state(db)
                 _check_integrity(db)

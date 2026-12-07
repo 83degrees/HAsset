@@ -24,6 +24,7 @@ rollback6=hasset-schema6-rollback
 schema7_volumes=(
     hasset-schema7-backup hasset-schema7-upgrade hasset-schema7-rollback
     hasset-beta-two-backup hasset-beta-two-upgrade hasset-beta-two-rollback
+    hasset-schema7-accepted-backup hasset-schema7-accepted-upgrade hasset-schema7-accepted-rollback
 )
 hot=hasset-restore-hot-journal
 fresh=hasset-first-install
@@ -294,6 +295,7 @@ check_schema7_recovery() {
 }
 check_schema7_recovery hasset-schema7-check "${schema7_volumes[@]:0:3}"
 check_schema7_recovery hasset-beta-two-check "${schema7_volumes[@]:3:3}"
+check_schema7_recovery hasset-schema7-accepted-check "${schema7_volumes[@]:6:3}"
 
 docker run --rm --user 10001:10001 \
     --mount "type=volume,source=$readable,target=/data" \

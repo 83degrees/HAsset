@@ -118,6 +118,17 @@ async function exercise(browser, mode, scheme, host) {
           frame.getByRole("button", {name: "Refresh from Home Assistant"}).click());
         assert.equal(refresh.status(), 403);
         assert.match(await refresh.text(), /The form expired/);
+        for (const route of ["preview", "confirm"]) {
+          await page.reload();
+          await frame.getByRole("link", {name: "Home Assistant", exact: true}).click();
+          const blocked = await post('/reconciliation/' + route, () =>
+            frame.locator('form[action$="/home-assistant/refresh"]').evaluate((element, suffix) => {
+              element.action = element.action.replace('/home-assistant/refresh', '/reconciliation/' + suffix);
+              element.requestSubmit();
+            }, route));
+          assert.equal(blocked.status(), 403);
+          assert.match(await blocked.text(), /The form expired/);
+        }
       }
       return `Origin ${originClass}; Secure cookie available to URL: ${hasStoredSessionCookie}; no cookie sent; CSRF rejected the write and register stayed empty`;
     }
@@ -400,6 +411,24 @@ async function exercise(browser, mode, scheme, host) {
         frame.getByRole("button", {name: "Confirm create", exact: true}).click())).status(), 303);
       await frame.getByRole("link", {name: identifier, exact: true}).click();
       await frame.getByRole("heading", {name: "Home Assistant associations"}).waitFor();
+      await frame.getByRole("link", {name: "Reconciliation findings for this Asset"}).click();
+      await earlyPolicy("Reconciliation");
+      const locationFinding = frame.getByRole("row").filter({ hasText: "Synthetic shelf" });
+      assert.equal((await post("/reconciliation/preview", () =>
+        locationFinding.getByRole("button", {name: "Review acceptance"}).click())).status(), 200);
+      await earlyPolicy("Confirm acceptance");
+      await frame.getByRole("checkbox", {name: /reviewed the stale observation/}).check();
+      await frame.getByRole("textbox", {name: "Private note (optional)"}).fill("Intentional browser fixture");
+      assert.equal((await post("/reconciliation/confirm", () =>
+        frame.getByRole("button", {name: "Accept difference"}).click())).status(), 303);
+      await frame.getByText("Intentional browser fixture", {exact: false}).waitFor();
+      assert.equal((await post("/reconciliation/preview", () =>
+        frame.getByRole("button", {name: "Review withdrawal"}).click())).status(), 200);
+      await earlyPolicy("Confirm withdrawal");
+      assert.equal((await post("/reconciliation/confirm", () =>
+        frame.getByRole("button", {name: "Withdraw acceptance"}).click())).status(), 303);
+      await frame.getByText("Acceptance withdrawn.", {exact: true}).waitFor();
+      await frame.getByRole("link", {name: identifier, exact: true}).first().click();
       await frame.getByRole("link", {name: "Child (child)", exact: true}).click();
       assert.equal((await post("/association", () =>
         frame.getByRole("button", {name: "Review disassociation", exact: true}).click())).status(), 200);
@@ -431,7 +460,7 @@ async function exercise(browser, mode, scheme, host) {
       await earlyPolicy("Confirm asset change");
       assert.equal((await post("/assets/confirm", confirmAsset)).status(), 303);
       await frame.getByText("No physical assets match these filters.").waitFor();
-      return `Origin ${originClass}; Settings, Domains, Models, Definitions, Physical Assets, Groups, membership, observed refresh, scoping, stale association and continuity passed`;
+      return `Origin ${originClass}; Settings, Domains, Models, Definitions, Physical Assets, Groups, membership, observed refresh, scoping, stale association, reconciliation acceptance and withdrawal, and continuity passed`;
     }
     return `Origin ${originClass}; Secure cookie sent; CRUD and cleanup passed`;
   } finally {

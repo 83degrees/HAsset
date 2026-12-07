@@ -1,0 +1,31 @@
+{% extends 'shell.html' %}
+{% block document_policy %}<meta name="referrer" content="same-origin">{% endblock %}
+{% block content %}
+{% if error %}<p role="alert">{{ error }}</p>{% endif %}
+{% if row %}
+<dl class="details">
+  <dt>Expected record</dt><dd>{{ row.expected_label }}</dd>
+  <dt>Observed record</dt><dd>{{ row.observed_label or '—' }}</dd>
+  <dt>Comparison</dt><dd>{{ row.comparison }}</dd>
+  <dt>Expected</dt><dd>{{ row.expected_value or '—' }}</dd>
+  <dt>Observed</dt><dd>{{ row.observed_value or '—' }}</dd>
+  {% if row.reason %}<dt>Evidence</dt><dd>{{ row.reason }}</dd>{% endif %}
+  {% if row.acceptance_note %}<dt>Acceptance note</dt><dd>{{ row.acceptance_note }}</dd>{% endif %}
+</dl>
+<form method="post" action="{{ url_for('reconciliation_confirm') }}">
+  <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+  <input type="hidden" name="preview" value="{{ token }}">
+  {% if proof.action == 'accept' %}
+  {% if proof.stale %}
+  <p role="status">The observation is stale. This difference comes from the last successful capture.</p>
+  <label><input type="checkbox" name="confirm_stale" value="yes" required> I reviewed the stale observation warning</label>
+  {% endif %}
+  <label>Private note (optional) <textarea name="note" maxlength="2000"></textarea></label>
+  <button>Accept difference</button>
+  {% else %}
+  <button>Withdraw acceptance</button>
+  {% endif %}
+</form>
+{% endif %}
+<a href="{{ url_for('reconciliation_index') }}">Back to Reconciliation</a>
+{% endblock %}

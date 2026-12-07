@@ -88,7 +88,7 @@ def _current_attempt(db, control):
 
 def recover_on_startup(path=DATABASE_PATH):
     """Fence a capture left by a previous worker before accepting a new request."""
-    with connect(path, write=True) as db:
+    with connect(path, write=True, revalidate=False) as db:
         attempt, _ = _current_attempt(db, _control(db))
         if attempt is not None:
             _finish(db, attempt, "abandoned", "worker_restarted")
@@ -96,7 +96,7 @@ def recover_on_startup(path=DATABASE_PATH):
 
 def begin_refresh(path=DATABASE_PATH):
     """Reserve the one current attempt. The caller may then collect outside SQLite."""
-    with connect(path, write=True) as db:
+    with connect(path, write=True, revalidate=False) as db:
         control = _control(db)
         active, started = _current_attempt(db, control)
         now = _now()
@@ -117,7 +117,7 @@ def begin_refresh(path=DATABASE_PATH):
 
 
 def fail_refresh(attempt, code, version, path=DATABASE_PATH, *, summary=None):
-    with connect(path, write=True) as db:
+    with connect(path, write=True, revalidate=False) as db:
         if not _matches(_control(db), attempt):
             return False
         _finish(db, attempt, "failed", code, version, summary=summary)
@@ -309,7 +309,9 @@ def _publish_auxiliary(db, epoch, generation, previous, ids, projection):
 
 def publish_refresh(attempt, capture, version, path=DATABASE_PATH):
     """Publish only while the reserved attempt still owns the newest fencing token."""
-    with connect(path, write=True) as db:
+    from .reconciliation_revalidation import revalidate_acceptances
+
+    with connect(path, write=True, revalidate=False) as db:
         control = _control(db)
         if not _matches(control, attempt):
             return False
@@ -341,6 +343,7 @@ def publish_refresh(attempt, capture, version, path=DATABASE_PATH):
                  observation_revision=observation_revision+1,continuity='current' WHERE id=1""",
             (generation,),
         )
+        revalidate_acceptances(db)
     return True
 
 
@@ -369,7 +372,7 @@ def _collect(attempt, path):
 
 def _expire_lease(attempt, path):
     try:
-        with connect(path, write=True) as db:
+        with connect(path, write=True, revalidate=False) as db:
             if _matches(_control(db), attempt):
                 _finish(db, attempt, "abandoned", "attempt_expired")
     except (DatabaseError, sqlite3.Error):

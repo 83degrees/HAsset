@@ -65,6 +65,7 @@
   <dt>Definition-owning Model</dt><dd><a href="{{ url_for('model_detail',model_id=entity.model_id,_anchor='expected-definitions') }}">{{ entity.model_identifier }}</a></dd>
 </dl>
 {% include "ha_catalogue_links.html" %}
+<p><a href="{{ url_for('reconciliation_index', expected_kind='entity', expected_id=entity.id, status='all') }}">Reconciliation findings for this Entity</a></p>
 {% if evidence and evidence.warnings %}{{ group_impact({"observation_evidence": evidence}) }}{% endif %}
 <h2>Identifier and lifecycle history</h2>
 <ul>{% for event in entity.history %}<li>
