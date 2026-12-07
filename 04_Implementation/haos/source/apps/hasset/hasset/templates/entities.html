@@ -4,8 +4,9 @@
 {% from "entity_changes.html" import entity_impact %}
 {% from "group_changes.html" import collision_links, containing_groups %}
 {% block document_policy %}{% if active in ['models','settings'] %}<meta name="referrer" content="same-origin">{% endif %}{% endblock %}
+{% from 'register_controls.html' import heading, filters_open, filters_close, actions_open, actions_close with context %}
 {% block content %}
-{% if notice %}<p role="status">{{ notice }}</p>{% endif %}
+{% if notice %}<p role="status" data-command-notice>{{ notice }}</p>{% endif %}
 {% if error %}<div class="error" role="alert">
   {% if error.field and view == 'editor' %}<a href="#{{ error.field }}">{{ error }}</a>
   {% else %}<p>{{ error }}</p>{% endif %}
@@ -13,8 +14,10 @@
 </div>{% endif %}
 
 {% if view == 'index' %}
-<form class="tools" method="get" action="{{ url_for('entity_index') }}">
+<form data-register-form="entities" class="tools" method="get" action="{{ url_for('entity_index') }}">
   <label>Search <input name="q" value="{{ filters.get('q','') }}"></label>
+{{ filters_open() }}
+
   <label>Source type <select name="source_type">
     {% for value, label in [('all','All'),('asset','Asset'),('group','Group')] %}
     <option value="{{ value }}"{% if filters.get('source_type','all') == value %} selected{% endif %}>{{ label }}</option>
@@ -37,10 +40,11 @@
   <label>Direction <select name="direction">
     <option value="asc">Ascending</option><option value="desc"{% if filters.get('direction') == 'desc' %} selected{% endif %}>Descending</option>
   </select></label>
-  <button>Apply filters</button>
+  {{ filters_close() }}
 </form>
-<div class="table-wrap"><table>
-  <thead><tr><th scope="col">Expected entity ID</th><th scope="col">Source type</th><th scope="col">Source</th><th scope="col">Name</th><th scope="col">Status</th></tr></thead>
+<p role="status">{{ filtered_count }} of {{ base_count }} records</p>
+<div class="table-wrap"><table data-register-table="entities">
+  <thead><tr>{{ heading('Expected entity ID', 'id', 'id', essential=true) }}{{ heading('Source type', 'source_type', 'id') }}{{ heading('Source', 'source', 'id') }}{{ heading('Name', 'name', 'id') }}{{ heading('Status', 'status', 'id') }}</tr></thead>
   <tbody>{% for row in rows %}<tr>
     {% set detail = url_for('group_detail',group_id=row.id) if row.source_type == 'group' else url_for('entity_detail',entity_id=row.id) %}
     <td data-label="Expected entity ID"><a href="{{ detail }}">{{ row.expected_entity_id }}</a></td>
@@ -56,6 +60,9 @@
 </nav>{% endif %}
 
 {% elif view == 'detail' %}
+<div class="record-content" data-record-tabs>
+<section data-record-panel="Details">
+
 <p><a href="{{ url_for('entity_index') }}">Expected Entities</a></p>
 <dl>
   <dt>Name</dt><dd>{{ entity.name }}</dd>
@@ -67,14 +74,22 @@
 {% include "ha_catalogue_links.html" %}
 <p><a href="{{ url_for('reconciliation_index', expected_kind='entity', expected_id=entity.id, status='all') }}">Reconciliation findings for this Entity</a></p>
 {% if evidence and evidence.warnings %}{{ group_impact({"observation_evidence": evidence}) }}{% endif %}
+{{ containing_groups(entity.containing) }}
+</section>
+{% if entity.history %}
+<section data-record-panel="History">
 <h2>Identifier and lifecycle history</h2>
 <ul>{% for event in entity.history %}<li>
   {{ event.event_kind|replace('_',' ')|capitalize }} · {{ event.cause|replace('_',' ') }} · <time>{{ event.occurred_at }}</time>
   {% if event.prior_identifier %} · Previous {{ event.prior_identifier }}{% endif %}
   {% if event.resulting_identifier %} · Result {{ event.resulting_identifier }}{% endif %}
 </li>{% endfor %}</ul>
-{{ containing_groups(entity.containing) }}
 
+
+
+</section>
+{% endif %}
+</div>
 {% elif view == 'editor' %}
 <p><a href="{{ url_for('model_detail',model_id=model.id,_anchor='expected-definitions') }}">Back to {{ model.generated_identifier }}</a></p>
 {% if action == 'retire' %}<p>Retiring {{ definition.name }} freezes its current entity IDs and reserves its Domain and suffix.</p>

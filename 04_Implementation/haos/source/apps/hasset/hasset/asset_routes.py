@@ -1,6 +1,10 @@
 """Ingress views for the Physical Assets register and sequence suffix editor."""
 
-from flask import abort, render_template, request, url_for
+from .register_ui import contextual_url_for as url_for
+
+from .database import read_snapshot
+
+from flask import abort, render_template, request
 from itsdangerous import BadSignature, URLSafeTimedSerializer
 
 from .assets import AssetCatalogue, DETAIL_FIELDS
@@ -39,11 +43,14 @@ def register_asset_routes(app, path, page_context, completed, bind_preview, load
         filters = request.args.to_dict()
         error = None
         try:
-            rows, page, pages = assets.list_assets(filters)
+            with read_snapshot(path) as db:
+                rows, page, pages, filtered_count = assets.list_assets(filters, db=db, with_count=True)
+                base_count = assets.list_assets({"status": "all"}, db=db, count_only=True)
         except ValidationError as exc:
+            filtered_count, base_count = 0, 0
             rows, page, pages, error = [], 1, 1, exc
         filters.pop("page", None)
-        return screen("Physical Assets", view="index", rows=rows, page=page, pages=pages,
+        return screen("Physical Assets", view="index", rows=rows, page=page, pages=pages, filtered_count=filtered_count, base_count=base_count,
                       filters=filters, options=assets.options(), error=error, code=400 if error else 200)
 
     @app.get("/assets/<asset_id>")
@@ -96,6 +103,33 @@ def register_asset_routes(app, path, page_context, completed, bind_preview, load
                       view="preview", active="settings" if format_change else "assets",
                       code=409 if error else 200, preview=preview, token=token, back=back,
                       command=command, error=error, format_change=format_change)
+
+    @app.post("/assets/editor-identifier")
+    def asset_editor_identifier():
+        values = request.form.to_dict()
+        event = values.get("event")
+        if event not in ("created", "model_reassigned", "sequence_amended"):
+            abort(400)
+        asset_id = values.get("asset_id") or None
+        if event != "created" and not asset_id:
+            abort(400)
+        if event == "sequence_amended":
+            values["model_id"] = get_asset(asset_id)["model_id"]
+        model_id = values.get("model_id", "")
+        if not model_id or len(model_id) > 64:
+            return {"message": "Choose a current model to calculate the identifier."}, 422
+        suggested = assets.suggestion(model_id)
+        sequence = values.get("sequence", "")
+        if not sequence.strip():
+            if suggested is None:
+                return {"message": "Automatic suggestion unavailable. Enter an unallocated sequence."}, 422
+            values["sequence"] = str(suggested)
+        try:
+            preview = assets.preview(values, asset_id)
+        except ValidationError as error:
+            return {"message": str(error)}, 422
+        return {"identifier": preview["asset_changes"][0]["new"],
+                "sequence": values["sequence"] if not sequence.strip() else None}
 
     @app.post("/assets/preview")
     def asset_preview():

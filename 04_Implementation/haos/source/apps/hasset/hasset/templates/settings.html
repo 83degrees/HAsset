@@ -9,8 +9,10 @@
 <input type="hidden" name="revision" value="{{ values.get('revision', '') }}">
 {% if error %}<p><a href="{{ reload_url }}">Reload latest saved values (discard this draft)</a></p>{% endif %}
 {% endmacro %}
+{% from 'register_controls.html' import heading, filters_open, filters_close, actions_open, actions_close with context %}
+{% block title_actions %}{% if view == 'register' %}<a class="title-action" href="{{ url_for('reference_editor',name=register) }}">Add record</a>{% endif %}{% endblock %}
 {% block content %}
-{% if notice %}<p role="status">{{ notice }}</p>{% endif %}
+{% if notice %}<p role="status" data-command-notice>{{ notice }}</p>{% endif %}
 {% if error %}<div class="errors" role="alert"><h2>There is a problem</h2><a href="#{{ error.field or 'form' }}">{{ error }}</a>{{ collision_links(error) }}</div>{% endif %}
 {% if view=='confirm' %}
 <p>Delete “{{ label }}”? Records with dependencies must be removed from those dependencies first.</p>
@@ -22,27 +24,92 @@
   <a href="{{ back }}">Cancel</a>
 </form>
 
-{% elif view=='index' %}<p>Manage the coded reference data used by HAsset.</p><ul class="cards">{% for key,label in registers.items() %}<li><a href="{{ url_for('register',name=key) }}">{{ label }}</a></li>{% endfor %}<li><a href='{{ url_for("excel_interchange") }}'>Excel interchange</a></li></ul>
-{% elif view=='register' %}<p><a href="{{ url_for('page',section='settings') }}">Settings</a></p><form class="tools" method="get" action="{{ url_for('register',name=register) }}"><label>Search <input name="q" value="{{ request.args.get('q','') }}" placeholder="Code, name or description"></label>
+{% elif view=='index' %}
+<section aria-labelledby="reference-data">
+  <h2 id="reference-data">Reference Data</h2>
+  <ul class="cards">
+    {% for key,label in registers.items() %}
+    <li><a href="{{ url_for('register',name=key) }}">{{ label }}</a></li>
+    {% endfor %}
+  </ul>
+</section>
+<section aria-labelledby="data-management">
+  <h2 id="data-management">Data Management</h2>
+  <ul class="cards"><li><a href="{{ url_for('excel_interchange') }}">Excel interchange</a></li></ul>
+</section>
+<section aria-labelledby="application">
+  <h2 id="application">Application</h2>
+  <h3>Appearance</h3>
+  <label class="theme" hidden>Theme
+    <select id="theme">
+      <option value="system">System</option>
+      <option value="light">Light</option>
+      <option value="dark">Dark</option>
+    </select>
+  </label>
+  <ul class="cards"><li><a href="{{ url_for('settings_diagnostics') }}">Diagnostics</a></li></ul>
+</section>
+{% elif view=='register' %}
+
+<p><a href="{{ url_for('page',section='settings') }}">Settings</a></p><form data-register-form="settings-{{ register }}" class="tools" method="get" action="{{ url_for('register',name=register) }}"><label>Search <input name="q" value="{{ request.args.get('q','') }}" placeholder="Code, name or description"></label>
+{{ filters_open() }}
+
 <label>Search field <select name="field">
 {% for field,label in [('all','All fields'),('code','Code'),('display_name','Name'),('description','Description')] %}
 <option value="{{ field }}"{% if request.args.get('field')==field %} selected{% endif %}>{{ label }}</option>
 {% endfor %}</select></label>
 <label>Sort <select name="sort"><option value="display_name">Name</option><option value="code"{% if request.args.get('sort')=='code' %} selected{% endif %}>Code</option>{% if register=='manufacturers' %}<option value="model_number_min"{% if request.args.get('sort')=='model_number_min' %} selected{% endif %}>Range minimum</option>{% endif %}</select></label>
 <label>Direction <select name="direction"><option value="asc">Ascending</option><option value="desc"{% if request.args.get('direction')=='desc' %} selected{% endif %}>Descending</option></select></label>
-<button>Apply</button></form>
+{{ filters_close() }}</form>
 
-<div class="table-wrap"><table><thead><tr><th>Code</th><th>Name</th><th>Description</th>{% if register=='manufacturers' %}<th>Range</th>{% endif %}<th>Revision</th><th>Actions</th></tr>
-</thead><tbody>{% for row in rows %}<tr><td data-label="Code">{{ row.code }}</td><td data-label="Name">{{ row.display_name }}</td><td data-label="Description">{{ row.description or '—' }}</td>{% if register=='manufacturers' %}<td data-label="Range">{{ row.model_number_min }}–{{ row.model_number_max }}</td>{% endif %}<td data-label="Revision">{{ row.revision }}</td><td data-label="Actions"><a href="{{ url_for('register',name=register,edit=row.id) }}">Edit</a>{% if register=='device_classes' %} · <a href="{{ url_for('attributes',owner=row.id) }}">Attributes</a> · <a href="{{ url_for('model_mask',owner=row.id) }}">Model mask</a> · <a href="{{ url_for('asset_suffix',owner=row.id) }}">Asset sequence suffix</a>{% endif %}<form class="inline" method="post" action="{{ url_for('delete_register',name=register) }}"><input type="hidden" name="_csrf" value="{{ csrf_token() }}"><input type="hidden" name="id" value="{{ row.id }}"><input type="hidden" name="revision" value="{{ row.revision }}"><button class="danger" aria-label="Delete {{ row.display_name }}">Delete</button></form>
+<p role="status">{{ total }} of {{ base_count }} records</p>
+<div class="table-wrap"><table data-register-table="settings-{{ register }}"><thead><tr>{{ heading('Code', 'code', 'display_name', essential=true) }}{{ heading('Name', 'display_name', 'display_name') }}{{ heading('Description', none, 'display_name') }}{% if register=='manufacturers' %}{{ heading('Range','model_number_min','display_name') }}{% endif %}<th>Revision</th>{{ heading('Actions',essential=true) }}</tr>
+</thead><tbody>{% for row in rows %}<tr><td data-label="Code"><a href="{{ url_for('reference_detail',name=register,record_id=row.id) }}">{{ row.code }}</a></td><td data-label="Name">{{ row.display_name }}</td><td data-label="Description">{{ row.description or '—' }}</td>{% if register=='manufacturers' %}<td data-label="Range">{{ row.model_number_min }}–{{ row.model_number_max }}</td>{% endif %}<td data-label="Revision">{{ row.revision }}</td><td data-label="Actions"><a href="{{ url_for('reference_editor',name=register,record_id=row.id) }}">Edit</a>{% if register=='device_classes' %} · <a href="{{ url_for('attributes',owner=row.id) }}">Attributes</a> · <a href="{{ url_for('model_mask',owner=row.id) }}">Model mask</a> · <a href="{{ url_for('asset_suffix',owner=row.id) }}">Asset sequence suffix</a>{% endif %}<form class="inline" method="post" action="{{ url_for('delete_register',name=register) }}"><input type="hidden" name="_csrf" value="{{ csrf_token() }}"><input type="hidden" name="id" value="{{ row.id }}"><input type="hidden" name="revision" value="{{ row.revision }}"><button class="danger" aria-label="Delete {{ row.display_name }}">Delete</button></form>
 </td></tr>
 {% else %}<tr><td colspan="7">No records match this view.</td></tr>
 {% endfor %}</tbody></table></div>
+{% if pages > 1 %}
+<nav aria-label="Reference pages">
+  {% if page > 1 %}<a href="{{ register_query(page=page-1) }}">Previous</a>{% endif %}
+  <span>Page {{ page }} of {{ pages }}</span>
+  {% if page < pages %}<a href="{{ register_query(page=page+1) }}">Next</a>{% endif %}
+</nav>
+{% endif %}
+
+{% elif view=='reference_detail' %}
+<p><a href="{{ url_for('register',name=register) }}">Back to register</a></p>
+<dl>
+  <dt>Code</dt><dd>{{ record.code }}</dd>
+  <dt>Description</dt><dd>{{ record.description or '—' }}</dd>
+  {% if register == 'manufacturers' %}
+  <dt>Model number range</dt><dd>{{ record.model_number_min }}–{{ record.model_number_max }}</dd>
+  {% endif %}
+</dl>
+<p><a class="title-action" href="{{ url_for('reference_editor',name=register,record_id=record.id) }}">Edit</a></p>
+{% if register == 'device_classes' %}
+<h2>Class configuration</h2>
+<ul>
+  <li><a href="{{ url_for('attributes',owner=record.id) }}">Attributes</a></li>
+  <li><a href="{{ url_for('model_mask',owner=record.id) }}">Model mask</a></li>
+  <li><a href="{{ url_for('asset_suffix',owner=record.id) }}">Asset sequence suffix</a></li>
+</ul>
+{% endif %}
+{{ actions_open("Record actions") }}
+<form method="post" action="{{ url_for('delete_register',name=register) }}">
+  <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+  <input type="hidden" name="id" value="{{ record.id }}">
+  <input type="hidden" name="revision" value="{{ record.revision }}">
+  <button class="danger">Delete {{ record.display_name }}</button>
+</form>
+{{ actions_close() }}
+
+{% elif view=='reference_editor' %}
 <h2>{{ 'Edit' if record else 'Add' }} record</h2><form id="form" class="editor" method="post" action="{{ url_for('save_register',name=register) }}"><input type="hidden" name="_csrf" value="{{ csrf_token() }}">{% if record %}{{ edit_identity(record.id, values, error, url_for('register', name=register, edit=record.id)) }}{% endif %}<label id="code">Code <span>{{ 'Up to 64 lowercase letters, digits and single internal underscores.' if register == 'domains' else 'Lowercase letters and numbers.' }}</span><input name="code" required{% if register == 'domains' %} maxlength="64" pattern="[a-z0-9]+(?:_[a-z0-9]+)*"{% else %} pattern="[a-z0-9]+"{% endif %} value="{{ values.get('code','') }}"></label>
 <label id="display_name">Display name <input name="display_name" required value="{{ values.get('display_name','') }}"></label>
 <label id="description">Description <textarea name="description">{{ values.get('description','') or '' }}</textarea></label>
 {% if register=='manufacturers' %}<label id="model_number_min">Model number minimum <input type="number" name="model_number_min" required value="{{ values.get('model_number_min','') }}"></label>
 <label id="model_number_max">Model number maximum <input type="number" name="model_number_max" required value="{{ values.get('model_number_max','') }}"></label>
-{% endif %}<button>Save</button>{% if record %}<a href="{{ url_for('register',name=register) }}">Cancel</a>{% endif %}</form>
+{% endif %}<a href="{{ url_for('register',name=register) }}">Cancel</a><button class="primary">Save</button></form>
 
 {% elif view=='attributes' %}<p><a href="{{ url_for('register',name='device_classes') }}">Device classes</a></p><div class="table-wrap"><table><thead><tr><th>Order</th><th>Code</th><th>Name</th><th>Type</th><th>Class</th><th>Required</th><th>Actions</th></tr>
 </thead><tbody>{% for row in rows %}<tr><td data-label="Order">{{ row.display_order }}</td><td data-label="Code">{{ row.code }}</td><td data-label="Name">{{ row.display_name }}</td><td data-label="Type">{{ row.value_type }}</td><td data-label="Class">{{ row.classification }}</td><td data-label="Required">{{ 'Yes' if row.is_required else 'No' }}</td><td data-label="Actions"><a href="{{ url_for('attributes',owner=owner.id,edit=row.id) }}">Edit</a>{% if row.value_type=='choice' %} · <a href="{{ url_for('choices',owner=row.id) }}">Choices</a>{% endif %}<form class="inline" method="post" action="{{ url_for('delete_attribute',owner=owner.id) }}"><input type="hidden" name="_csrf" value="{{ csrf_token() }}"><input type="hidden" name="id" value="{{ row.id }}"><input type="hidden" name="revision" value="{{ row.revision }}"><button class="danger">Delete</button></form>

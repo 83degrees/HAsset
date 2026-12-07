@@ -17,12 +17,14 @@ from .entity_routes import register_entity_routes
 from .excel_routes import register_excel_routes
 from .group_routes import register_group_routes
 from .catalogue import Catalogue, REGISTER_LABELS, ValidationError
-from .database import DATABASE_PATH, SCHEMA_VERSION, DatabaseError, connect, read_initialized_at
+from .database import DATABASE_PATH, SCHEMA_VERSION, DatabaseError, connect, read_initialized_at, read_snapshot
 from .ha_catalogue_impact import CatalogueResult, catalogue_result
 from .ha_refresh import capture_status, recover_on_startup, start_manual_refresh
 from .ha_routes import register_ha_routes
 from .models import ModelCatalogue, PAGE_SIZE
 from .observation_continuity import ContinuityImpact, ContinuityPreviewChanged, declare_break, preview_break
+from .overview import overview
+from .register_ui import configure_register_ui
 from .startup import read_build
 
 SUPERVISOR_PEER = "172.30.32.2"
@@ -160,7 +162,7 @@ def create_app(build=None, *, database_path: Path = DATABASE_PATH):
         response.headers["Cache-Control"] = "no-store"
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Content-Security-Policy"] = (
-            "default-src 'none'; style-src 'self'; script-src 'self'; base-uri 'none'; "
+            "default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; base-uri 'none'; "
             "frame-ancestors 'self'; form-action 'self'"
         )
         return response
@@ -174,6 +176,8 @@ def create_app(build=None, *, database_path: Path = DATABASE_PATH):
             **extra,
         }
 
+    record_url = configure_register_ui(app, REGISTER_LABELS)
+
     def completed(endpoint, message, **params):
         if isinstance(message, CatalogueResult):
             return render_template(
@@ -181,7 +185,7 @@ def create_app(build=None, *, database_path: Path = DATABASE_PATH):
                 **page_context("Catalogue change saved", message=message, destination=url_for(endpoint, **params)),
             )
         session["_status"] = message
-        return redirect(url_for(endpoint, **params), code=303)
+        return redirect(record_url(endpoint, **params), code=303)
 
     def sign_context(preview):
         return {
@@ -226,20 +230,30 @@ def create_app(build=None, *, database_path: Path = DATABASE_PATH):
         # Redisplay the submitted fields and their original revision together.
         if values is None:
             values = dict(record) if record else {}
-        rows = store.list_register(
-            name,
-            request.args.get("q", ""),
-            request.args.get("sort", "display_name"),
-            request.args.get("direction", "asc"),
-            request.args.get("field", "all"),
-        )
+        editor = edit_id or error is not None or request.endpoint == "reference_editor"
+        rows, total, base_count, page_number, pages = [], 0, 0, 1, 1
+        if not editor:
+            rows = store.list_register(
+                name, request.args.get("q", ""), request.args.get("sort", "display_name"),
+                request.args.get("direction", "asc"), request.args.get("field", "all"),
+            )
+            total = len(rows)
+            base_count = len(store.list_register(name))
+            pages = max(1, (total + PAGE_SIZE - 1) // PAGE_SIZE)
+            requested = request.args.get("page", 1, type=int)
+            page_number = max(1, min(pages, requested))
+            rows = rows[(page_number - 1) * PAGE_SIZE:page_number * PAGE_SIZE]
         return (
             render_template(
                 "settings.html",
                 **page_context(
                     REGISTER_LABELS[name],
-                    view="register",
+                    view="reference_editor" if editor else "register",
                     register=name,
+                    total=total,
+                    base_count=base_count,
+                    page=page_number,
+                    pages=pages,
                     registers=REGISTER_LABELS,
                     rows=rows,
                     record=record,
@@ -278,6 +292,8 @@ def create_app(build=None, *, database_path: Path = DATABASE_PATH):
             "Home Assistant refresh started." if start_manual_refresh(database_path)
             else "A Home Assistant refresh is already running or could not start."
         )
+        if request.form.get("return_to") == "overview":
+            return completed("page", message)
         return completed("page", message, section="home-assistant")
 
     @app.get("/home-assistant/continuity")
@@ -362,7 +378,9 @@ def create_app(build=None, *, database_path: Path = DATABASE_PATH):
         message = "Difference accepted." if accepting else "Acceptance withdrawn."
         if not changed:
             message = "The action was already completed."
-        return completed("reconciliation_index", message, status="accepted" if accepting else "open")
+        return completed(
+            "reconciliation_index", message, status="accepted" if accepting else "open", classification=None, page=None,
+        )
 
     @app.get("/")
     @app.get("/<section>")
@@ -386,6 +404,11 @@ def create_app(build=None, *, database_path: Path = DATABASE_PATH):
                 "settings.html",
                 **page_context("Settings", view="index", registers=REGISTER_LABELS),
             )
+        if section == "overview":
+            return render_template(
+                "overview.html",
+                **page_context("Overview", active=section, summary=overview(database_path)),
+            )
         return render_template(
             "shell.html", sections=SECTIONS, active=section, title=SECTIONS[section]
         )
@@ -393,6 +416,22 @@ def create_app(build=None, *, database_path: Path = DATABASE_PATH):
     @app.get("/settings/<name>")
     def register(name):
         return render_register(name)
+
+    @app.get("/settings/<name>/new", defaults={"record_id": None})
+    @app.get("/settings/<name>/<record_id>/edit")
+    def reference_editor(name, record_id):
+        return render_register(name, edit_id=record_id)
+
+    @app.get("/settings/<name>/<record_id>")
+    def reference_detail(name, record_id):
+        name = register_or_404(name)
+        record = store.get(name, record_id)
+        if record is None:
+            abort(404)
+        return render_template(
+            "settings.html",
+            **page_context(record["display_name"], view="reference_detail", register=name, record=record),
+        )
 
     @app.post("/settings/<name>/save")
     def save_register(name):
@@ -481,7 +520,7 @@ def create_app(build=None, *, database_path: Path = DATABASE_PATH):
         record = store.get(name, request.form.get("id"))
         if not record:
             abort(409, description="Reload the register before deleting.")
-        back = url_for("register", name=name)
+        back = record_url("register", name=name)
         if request.form.get("confirm") != "yes":
             return confirmation(record["display_name"], back)
         try:
@@ -575,9 +614,11 @@ def create_app(build=None, *, database_path: Path = DATABASE_PATH):
         selected_class = request.args.get("device_class_id")
         definitions, choices, _ = models.form_schema(selected_class) if selected_class else ([], {}, set())
         try:
-            rows, total, page_number = models.list_models(request.args, request.args.get("page", 1))
+            with read_snapshot(database_path) as db:
+                rows, total, page_number = models.list_models(request.args, request.args.get("page", 1), db=db)
+                base_count = models.list_models({}, db=db, count_only=True)
         except ValidationError as error:
-            rows, total, page_number = [], 0, 1
+            rows, total, page_number, base_count = [], 0, 1, 0
             status = 400
             problem = error
         else:
@@ -586,7 +627,7 @@ def create_app(build=None, *, database_path: Path = DATABASE_PATH):
         return render_template(
             "models.html",
             **page_context(
-                "Models", active="models", view="index", rows=rows, total=total,
+                "Models", active="models", view="index", rows=rows, total=total, base_count=base_count,
                 page=page_number, page_size=PAGE_SIZE, pagination=pagination,
                 options=models.options(), definitions=definitions, choices=choices, error=problem,
             ),
@@ -604,7 +645,7 @@ def create_app(build=None, *, database_path: Path = DATABASE_PATH):
         definitions, choices, mask_ids = models.form_schema(model["device_class_id"])
         return render_template(
             "models.html",
-            **page_context("Model detail", active="models", view="detail", model=model, stored=stored, history=history, definitions=definitions, choices=choices, mask_ids=mask_ids, entity_definitions=entities.definitions(model_id)),
+            **page_context(model["generated_identifier"], active="models", view="detail", model=model, stored=stored, history=history, definitions=definitions, choices=choices, mask_ids=mask_ids, entity_definitions=entities.definitions(model_id)),
         )
 
     @app.get("/models/<model_id>/edit")
@@ -625,6 +666,26 @@ def create_app(build=None, *, database_path: Path = DATABASE_PATH):
             "revision": request.form.get("revision"),
             "attributes": attributes,
         }
+
+    @app.get("/models/editor-fields")
+    def model_editor_schema():
+        device_class = request.args.get("device_class_id", "")
+        if len(device_class) > 64:
+            abort(400)
+        definitions, choices, mask_ids = models.form_schema(device_class) if device_class else ([], {}, set())
+        return {
+            "fields": render_template(
+                "model_fields.html", definitions=definitions, choices=choices, mask_ids=mask_ids, values={},
+            )
+        }
+
+    @app.post("/models/editor-identifier")
+    def model_editor_identifier():
+        values = submitted_model()
+        try:
+            return {"identifier": models.editor_identifier(values)}
+        except ValidationError as error:
+            return {"message": str(error)}, 422
 
     @app.post("/models/preview")
     def model_preview():
@@ -874,6 +935,14 @@ def create_app(build=None, *, database_path: Path = DATABASE_PATH):
         except ValidationError as error:
             return confirmation(record["display_label"], back, error=error)
         return completed("choices", "Choice deleted.", owner=owner)
+
+    @app.get("/settings/diagnostics")
+    def settings_diagnostics():
+        with read_snapshot(database_path) as db:
+            capture = capture_status(db)
+        return render_template(
+            "diagnostics.html", **page_context("Diagnostics", capture=capture),
+        )
 
     @app.get("/diagnostics")
     def diagnostics():

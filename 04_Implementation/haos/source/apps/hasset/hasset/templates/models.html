@@ -3,14 +3,18 @@
 {% from "entity_changes.html" import entity_impact %}
 {% from "group_changes.html" import collision_links %}
 {% block document_policy %}<meta name="referrer" content="same-origin">{% endblock %}
+{% from 'register_controls.html' import heading, filters_open, filters_close, actions_open, actions_close with context %}
+{% block title_actions %}{% if view == 'index' %}<a class="title-action" href="{{ url_for('model_new') }}">Add model</a>{% endif %}{% endblock %}
 {% block content %}
-{% if notice %}<p role="status">{{ notice }}</p>{% endif %}
+{% if notice %}<p role="status" data-command-notice>{{ notice }}</p>{% endif %}
 {% if error %}<div class="errors" role="alert"><h2>There is a problem</h2><a href="#{{ error.field or 'form' }}">{{ error }}</a>{{ collision_links(error) }}</div>{% endif %}
 
 {% if view == 'index' %}
-<p><a class="button" href="{{ url_for('model_new') }}">Add model</a></p>
-<form id="form" class="tools" method="get" action="{{ url_for('model_index') }}">
+
+<form data-register-form="models" id="form" class="tools" method="get" action="{{ url_for('model_index') }}">
   <label>Search <input name="q" value="{{ request.args.get('q','') }}" placeholder="Identifier, name or description"></label>
+{{ filters_open() }}
+
   <label>Manufacturer <select name="manufacturer_id"><option value="">All</option>{% for row in options.manufacturers %}<option value="{{ row.id }}"{% if request.args.get('manufacturer_id')==row.id %} selected{% endif %}>{{ row.display_name }}</option>{% endfor %}</select></label>
   <label>Device class <select name="device_class_id"><option value="">All</option>{% for row in options.device_classes %}<option value="{{ row.id }}"{% if request.args.get('device_class_id')==row.id %} selected{% endif %}>{{ row.display_name }}</option>{% endfor %}</select></label>
   <label>Model number exact <input type="number" name="model_number_exact" value="{{ request.args.get('model_number_exact','') }}"></label>
@@ -35,34 +39,28 @@
     {% endif %}
     </fieldset>
   {% endfor %}
-  <button>Apply</button>
+  {{ filters_close() }}
 </form>
-<p role="status">{{ total }} model{{ '' if total==1 else 's' }}</p>
-<div class="table-wrap"><table><thead><tr><th>Identifier</th><th>Name</th><th>Manufacturer</th><th>Device class</th><th>Number</th><th>Actions</th></tr></thead><tbody>
+<p role="status">{{ total }} of {{ base_count }} models</p>
+<div class="table-wrap"><table data-register-table="models"><thead><tr>{{ heading('Identifier', 'generated_identifier', 'generated_identifier', essential=true) }}{{ heading('Name', 'display_name', 'generated_identifier') }}{{ heading('Manufacturer', 'manufacturer', 'generated_identifier') }}{{ heading('Device class', 'device_class', 'generated_identifier') }}{{ heading('Number', 'model_number', 'generated_identifier') }}{{ heading('Actions', none, 'generated_identifier', essential=true) }}</tr></thead><tbody>
 {% for row in rows %}<tr><td data-label="Identifier"><a href="{{ url_for('model_detail',model_id=row.id) }}">{{ row.generated_identifier }}</a></td><td data-label="Name">{{ row.display_name }}</td><td data-label="Manufacturer">{{ row.manufacturer_name }}</td><td data-label="Device class">{{ row.device_class_name }}</td><td data-label="Number">{{ row.model_number }}</td><td data-label="Actions"><a href="{{ url_for('model_edit',model_id=row.id) }}">Edit</a></td></tr>{% else %}<tr><td colspan="6">No models match this view.</td></tr>{% endfor %}
 </tbody></table></div>
 {% if page > 1 %}<a href="{{ url_for('model_index',page=page-1,**pagination) }}">Previous</a>{% endif %}
 {% if page*page_size < total %}<a href="{{ url_for('model_index',page=page+1,**pagination) }}">Next</a>{% endif %}
 
 {% elif view == 'form' %}
-<form id="form" class="editor" method="post" action="{{ url_for('model_preview') }}">
+<form id="form" class="editor" method="post" action="{{ url_for('model_preview') }}"
+  data-model-schema="{{ url_for('model_editor_schema') }}" data-live-preview="{{ url_for('model_editor_identifier') }}">
   <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
   {% if model %}<input type="hidden" name="id" value="{{ model.id }}"><input type="hidden" name="revision" value="{{ values.get('revision','') }}">{% endif %}
-  <label id="manufacturer_id">Manufacturer <select required name="manufacturer_id"><option value="">Choose</option>{% for row in options.manufacturers %}<option value="{{ row.id }}"{% if values.get('manufacturer_id')==row.id %} selected{% endif %}>{{ row.display_name }} ({{ row.model_number_min }}–{{ row.model_number_max }})</option>{% endfor %}</select></label>
-  <label id="device_class_id">Device class <select required name="device_class_id"><option value="">Choose</option>{% for row in options.device_classes %}<option value="{{ row.id }}"{% if values.get('device_class_id')==row.id %} selected{% endif %}>{{ row.display_name }}</option>{% endfor %}</select> <span>Select a class and use “Load fields” if its attributes are not shown.</span></label>
+  <label id="manufacturer_id">Manufacturer <select data-record-picker required name="manufacturer_id"><option value="">Choose</option>{% for row in options.manufacturers %}<option value="{{ row.id }}"{% if values.get('manufacturer_id')==row.id %} selected{% endif %}>{{ row.code }} · {{ row.display_name }} ({{ row.model_number_min }}–{{ row.model_number_max }})</option>{% endfor %}</select></label>
+  <label id="device_class_id">Device class <select data-record-picker required name="device_class_id"><option value="">Choose</option>{% for row in options.device_classes %}<option value="{{ row.id }}"{% if values.get('device_class_id')==row.id %} selected{% endif %}>{{ row.code }} · {{ row.display_name }}</option>{% endfor %}</select> <span>Select a class and use “Load fields” if its attributes are not shown.</span></label>
   <button name="action" value="load_fields" formnovalidate>Load fields</button>
   <label id="model_number">Model number <input type="number" required name="model_number" value="{{ values.get('model_number','') }}"></label>
   <label id="display_name">Display name <input required name="display_name" value="{{ values.get('display_name','') }}"></label>
   <label id="description">Description <textarea name="description">{{ values.get('description','') or '' }}</textarea></label>
-  {% for definition in definitions %}
-    {% set current=values.get('attributes',{}).get(definition.id,'') %}
-    <label id="value_{{ definition.id }}">{{ definition.display_name }}{% if definition.is_required or definition.id in mask_ids %} (required){% endif %}
-    {% if definition.value_type == 'boolean' %}<select name="value_{{ definition.id }}"><option value="">Choose</option><option value="1"{% if current|string=='1' %} selected{% endif %}>True</option><option value="0"{% if current|string=='0' %} selected{% endif %}>False</option></select>
-    {% elif definition.value_type == 'choice' %}<select name="value_{{ definition.id }}"><option value="">Choose</option>{% for choice in choices.get(definition.id,[]) %}<option value="{{ choice.id }}"{% if current==choice.id %} selected{% endif %}>{{ choice.display_label }}</option>{% endfor %}</select>
-    {% elif definition.value_type == 'number' %}<input inputmode="decimal" name="value_{{ definition.id }}" value="{{ current }}">{% if definition.numeric_unit %}<span>{{ definition.numeric_unit }}</span>{% endif %}
-    {% else %}<input name="value_{{ definition.id }}" value="{{ current }}">{% endif %}
-    </label>
-  {% endfor %}
+  <div data-model-fields>{% include "model_fields.html" %}</div>
+  <p data-editor-preview role="status"></p>
   <button>Review generated identifier</button>
   {% if model %}<a href="{{ url_for('model_detail',model_id=model.id) }}">Cancel</a>{% else %}<a href="{{ url_for('model_index') }}">Cancel</a>{% endif %}
 </form>
@@ -73,14 +71,22 @@
 <div class="table-wrap"><table><thead><tr><th>Current</th><th>Proposed</th></tr></thead><tbody>{% for change in preview.changes %}<tr><td>{{ change.old or 'New model' }}</td><td>{{ change.new }}</td></tr>{% endfor %}</tbody></table></div>
 {{ asset_impact(preview.asset_changes) }}
 {{ entity_impact(preview.entity_plan|default(none)) }}
-<form id="form" method="post" action="{{ url_for('model_confirm') }}"><input type="hidden" name="_csrf" value="{{ csrf_token() }}"><input type="hidden" name="preview" value="{{ token }}"><button>Confirm model</button></form>
+<form id="form" method="post" action="{{ url_for('model_confirm') }}"><input type="hidden" name="_csrf" value="{{ csrf_token() }}"><input type="hidden" name="preview" value="{{ token }}">
+<a href="{{ url_for('model_detail',model_id=preview.command.model_id) if preview.command.model_id else url_for('model_index') }}">Cancel</a>
+<button class="primary">Confirm model</button></form>
 
 {% elif view == 'detail' %}
+<div class="record-content" data-record-tabs>
+<section data-record-panel="Details">
+
 <p><strong>Identifier:</strong> {{ model.generated_identifier }}</p><p><strong>Name:</strong> {{ model.display_name }}</p><p><strong>Manufacturer:</strong> {{ model.manufacturer_name }}</p><p><strong>Device class:</strong> {{ model.device_class_name }}</p><p><strong>Model number:</strong> {{ model.model_number }}</p><p>{{ model.description or 'No description.' }}</p>
-<h2>Attributes</h2><dl>{% for definition in definitions %}{% set value=stored.get(definition.id) %}<dt>{{ definition.display_name }}</dt><dd>{% if not value %}—{% elif value.text_value is not none %}{{ value.text_value }}{% elif value.number_value is not none %}{{ value.number_value }}{% elif value.boolean_value is not none %}{{ 'True' if value.boolean_value else 'False' }}{% else %}{% for choice in choices.get(definition.id,[]) %}{% if choice.id==value.choice_id %}{{ choice.display_label }}{% endif %}{% endfor %}{% endif %}</dd>{% endfor %}</dl>
+<h2>{{ model.display_name }}</h2>
+<h3>Attributes</h3><dl>{% for definition in definitions %}{% set value=stored.get(definition.id) %}<dt>{{ definition.display_name }}</dt><dd>{% if not value %}—{% elif value.text_value is not none %}{{ value.text_value }}{% elif value.number_value is not none %}{{ value.number_value }}{% elif value.boolean_value is not none %}{{ 'True' if value.boolean_value else 'False' }}{% else %}{% for choice in choices.get(definition.id,[]) %}{% if choice.id==value.choice_id %}{{ choice.display_label }}{% endif %}{% endfor %}{% endif %}</dd>{% endfor %}</dl>
 <p><a href="{{ url_for('model_edit',model_id=model.id) }}">Edit model</a></p>
+{{ actions_open("Model actions") }}
 <form class="inline" method="post" action="{{ url_for('model_delete',model_id=model.id) }}"><input type="hidden" name="_csrf" value="{{ csrf_token() }}"><input type="hidden" name="revision" value="{{ model.revision }}"><button class="danger">Delete model</button></form>
-<h2>Identifier history</h2><ul>{% for item in history %}<li>{{ item.prior_identifier }} — {{ item.replaced_at }}</li>{% else %}<li>No prior identifiers.</li>{% endfor %}</ul>
+{{ actions_close() }}
+
 
 {% if entity_definitions is defined %}
 <section aria-labelledby="expected-definitions">
@@ -103,6 +109,14 @@
 {% else %}<p>This Model has no Expected Entity Definitions.</p>{% endif %}
 </section>
 {% endif %}
+
+</section>
+{% if history %}
+<section data-record-panel="History">
+<h2>Identifier history</h2><ul>{% for item in history %}<li>{{ item.prior_identifier }} — {{ item.replaced_at }}</li>{% else %}<li>No prior identifiers.</li>{% endfor %}</ul>
+</section>
+{% endif %}
+</div>
 {% elif view == 'delete' %}
 <p>Delete “{{ model.display_name }}”? Models with identifier history or other dependencies cannot be deleted.</p>
 <form id="form" method="post" action="{{ url_for('model_delete',model_id=model.id) }}"><input type="hidden" name="_csrf" value="{{ csrf_token() }}"><input type="hidden" name="revision" value="{{ revision }}"><button class="danger" name="confirm" value="yes">Confirm deletion</button><a href="{{ url_for('model_detail',model_id=model.id) }}">Cancel</a></form>

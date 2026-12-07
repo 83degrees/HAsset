@@ -72,7 +72,7 @@ class AssetCatalogue:
                 ).fetchall(),
             }
 
-    def list_assets(self, filters):
+    def list_assets(self, filters, *, db=None, count_only=False, with_count=False):
         conditions, values = [], []
         status = filters.get("status", "active")
         if status in ("active", "retired"):
@@ -105,9 +105,10 @@ class AssetCatalogue:
             "status": "a.status",
         }.get(filters.get("sort"), "a.generated_identifier")
         direction = "DESC" if filters.get("direction") == "desc" else "ASC"
-        with connect(self.path) as db:
-            db.execute("BEGIN")
+        with read_snapshot(self.path, db=db) as db:
             count = db.execute(f"SELECT count(*) {ASSET_COLUMNS} {where}", values).fetchone()[0]
+            if count_only:
+                return count
             pages = max(1, (count + PAGE_SIZE - 1) // PAGE_SIZE)
             page = min(pages, integer(filters.get("page", "1"), "page", 1))
             rows = db.execute(
@@ -115,7 +116,7 @@ class AssetCatalogue:
                     {ASSET_COLUMNS} {where} ORDER BY {order} {direction}, a.id
                     LIMIT ? OFFSET ?""", (*values, PAGE_SIZE, (page - 1) * PAGE_SIZE),
             ).fetchall()
-        return rows, page, pages
+        return (rows, page, pages, count) if with_count else (rows, page, pages)
 
     def get(self, asset_id):
         with connect(self.path) as db:

@@ -1,0 +1,33 @@
+{% macro heading(label, key=none, default_sort=none, essential=false) -%}
+{% set selected = request.args.get('sort') or default_sort %}
+{% set desc = request.args.get('direction') == 'desc' %}
+<th scope="col"{% if essential %} data-essential{% endif %}{% if key and selected == key %} aria-sort="{{ 'descending' if desc else 'ascending' }}"{% endif %}>
+{% if key %}
+<a data-sort-key="{{ key }}" href="{{ register_query(sort=key,direction='desc' if selected == key and not desc else 'asc',page=none) }}">{{ label }}{% if selected == key %} <span aria-hidden="true">{{ '↓' if desc else '↑' }}</span>{% endif %}</a>
+{% else %}{{ label }}{% endif %}
+</th>
+{%- endmacro %}
+
+{% macro filters_open() -%}
+<details class="surface-disclosure" data-overlay><summary>Filters</summary>
+  <div class="surface-panel filter-fields">
+{%- endmacro %}
+
+{% macro filters_close() -%}
+  <button type="submit" class="primary">Apply filters</button>
+  <a href="{{ register_query(clear=true) }}">Clear filters</a>
+  </div>
+</details>
+<button type="submit" class="secondary">Search</button>
+{%- endmacro %}
+
+{% macro actions_open(label='Actions') -%}
+<details class="surface-disclosure contextual-actions" data-overlay>
+  <summary aria-label="{{ label }}"><span aria-hidden="true">⋯</span></summary>
+  <div class="surface-panel">
+{%- endmacro %}
+
+{% macro actions_close() -%}
+  </div>
+</details>
+{%- endmacro %}

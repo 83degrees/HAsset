@@ -37,10 +37,7 @@
     {% if capture.running %}<p role="status">Refresh in progress. Reload this page to check its status.</p>{% endif %}
     {% if capture.expired %}<p role="status">The previous refresh expired. Start another refresh to retry.</p>{% endif %}
     {% if capture.terminal and capture.terminal.failure_code %}
-      <p>Last attempt: {{ capture.terminal.failure_code|replace('_', ' ') }}.</p>
-      {% if capture.terminal.failure_summary %}
-        <p>Projection diagnostic <code>{{ capture.terminal.failure_summary }}</code></p>
-      {% endif %}
+      <p>The last refresh was unsuccessful. <a href="{{ url_for('settings_diagnostics') }}">View diagnostics</a>.</p>
     {% endif %}
     {% if capture.last_failed_at %}
       <p>Last unsuccessful refresh: <time datetime="{{ capture.last_failed_at }}">{{ capture.last_failed_at }}</time>.</p>

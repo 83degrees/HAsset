@@ -32,7 +32,10 @@ SELECT d.*, coalesce(d.name_by_user,d.name,d.native_key) AS display_name, d.nati
        CASE WHEN d.native_area_id IS NOT NULL THEN 'Device area'
             WHEN pa.native_area_id IS NOT NULL THEN 'Parent area' END AS effective_area_source,
        a.display_name AS linked_asset_name,
-       i.name AS integration_name, entry.title AS entry_title,
+       i.name AS integration_name, i.native_key AS integration_key, entry.title AS entry_title,
+       (i.id IS NULL
+        OR (d.entry_key IS NOT NULL AND entry.id IS NULL)
+        OR (d.parent_device_key IS NOT NULL AND pa.id IS NULL)) AS unresolved_link,
        pa.name AS parent_name, link.id AS association_id, link.asset_id,
        a.generated_identifier AS expected_identifier, a.display_name AS expected_name,
        CASE WHEN d.epoch<>c.epoch THEN 'Historical'
@@ -70,7 +73,12 @@ SELECT e.*, coalesce(e.name,e.original_name,e.entity_id) AS display_name, e.enti
        d.presence AS attached_device_presence, d.asset_id AS device_asset_id,
        d.association_id AS device_association_id,
        coalesce(d.linked_asset_name,d.expected_identifier) AS device_asset_name,
-       i.name AS integration_name, entry.title AS entry_title,
+       i.name AS integration_name, i.native_key AS integration_key, entry.title AS entry_title,
+       coalesce(e.native_area_id,d.effective_area_key) AS effective_area_key,
+       (i.id IS NULL
+        OR (e.entry_key IS NOT NULL AND entry.id IS NULL)
+        OR (e.device_key IS NOT NULL AND (d.id IS NULL OR d.last_generation_id IS NOT e.last_generation_id)))
+          AS unresolved_link,
        d.display_name AS device_name,
        link.id AS association_id,link.expected_entity_id AS expected_uuid,link.group_id,
        coalesce(expected.expected_entity_id,g.expected_entity_id) AS expected_identifier,
@@ -136,7 +144,45 @@ def export_observations(db, kind):
     return db.execute(_register(kind) + " SELECT * FROM records WHERE presence<>'Historical' ORDER BY id")
 
 
-def list_observed(db, kind, args):
+_PRESENT = "presence='Present'"
+_IN_SCOPE = "scope_reason='In scope'"
+_FILTERS = {
+    "integration": ("Integration key", "integration_key", ()),
+    "area": ("Area key", "effective_area_key", ()),
+    "association": ("Association", "association_id IS NOT NULL", ("Unassociated", "Associated")),
+    "disabled": ("Registry disabled", "disabled_by IS NOT NULL", ("No", "Yes")),
+    "hidden": ("Registry hidden", "hidden_by IS NOT NULL", ("No", "Yes")),
+    "unresolved": (
+        "Unresolved relations",
+        "(unresolved_link OR coalesce(area_source LIKE 'Unresolved %',0))",
+        ("No", "Yes"),
+    ),
+}
+
+
+def observed_filters(kind):
+    if kind == "integrations":
+        return {}
+    return {key: field for key, field in _FILTERS.items() if key != "hidden" or kind == "entities"}
+
+
+def observed_filter_suggestions(db, kind):
+    return {
+        key: db.execute(
+            _register(kind) + f" SELECT DISTINCT {column} FROM records WHERE {column} IS NOT NULL "
+            f"ORDER BY {column} LIMIT 100"
+        ).fetchall()
+        for key, (_, column, choices) in observed_filters(kind).items() if not choices
+    }
+
+
+def present_scope_counts(db, kind):
+    return db.execute(
+        _register(kind) + f" SELECT count(*) FILTER (WHERE {_IN_SCOPE}), count(*) FROM records WHERE {_PRESENT}"
+    ).fetchone()
+
+
+def list_observed(db, kind, args, *, count_only=False):
     preset = args.get("preset", "current")
     if preset == "discovery" and kind != "integrations":
         filters = ["scope_reason='In scope'", "association_id IS NULL"]
@@ -145,16 +191,33 @@ def list_observed(db, kind, args):
     elif preset == "missing":
         filters = ["presence='Missing'"]
     else:
-        filters = ["presence='Present'"]
+        filters = [_PRESENT]
     if (scope := args.get("scope")) in ("in", "out"):
-        filters.append("scope_reason='In scope'" if scope == "in" else "scope_reason<>'In scope'")
+        filters.append(_IN_SCOPE if scope == "in" else f"NOT ({_IN_SCOPE})")
     params = []
+    for key, (_, column, choices) in observed_filters(kind).items():
+        value = args.get(key, "").strip()
+        if choices and value in ("0", "1"):
+            filters.append(f"({column})=?")
+            params.append(int(value))
+        elif not choices and value and len(value) <= 255:
+            filters.append(f"{column}=?")
+            params.append(value)
     if (query := args.get("q", "").strip()[:128]):
-        filters.append("(instr(casefold(display_name),casefold(?))>0 OR instr(casefold(identifier),casefold(?))>0)")
-        params.extend((query, query))
+        columns = ("display_name", "identifier")
+        if kind == "devices":
+            columns += ("manufacturer", "model", "integration_name", "area_display")
+        elif kind == "entities":
+            columns += ("original_name", "integration_name", "device_name", "area_display")
+        filters.append("(" + " OR ".join(
+            f"instr(casefold(coalesce({column},'')),casefold(?))>0" for column in columns
+        ) + ")")
+        params.extend([query] * len(columns))
     where = " WHERE " + " AND ".join(filters)
     prefix = _register(kind)
     count = db.execute(prefix + " SELECT count(*) FROM records" + where, params).fetchone()[0]
+    if count_only:
+        return count
     try:
         page = max(1, int(args.get("page", 1)))
     except (TypeError, ValueError):
@@ -208,6 +271,23 @@ def edit_scope(kind, selected, flag, path=DATABASE_PATH):
             )
         deltas = tuple(after - before for before, after in zip(counts, _scope_counts(db), strict=True))
     return len(rows), deltas
+
+
+def observation_history(db, kind, identifier):
+    column = _FLAGS[kind][2]
+    association = f"""
+        UNION ALL SELECT id,occurred_at,'Association ' || action,generation_id
+        FROM ha_association_events WHERE {column}=?
+    """ if kind != "integrations" else ""
+    args = (identifier,) * (3 if association else 2)
+    return db.execute(
+        f"""SELECT id,occurred_at,kind AS event,generation_id
+            FROM ha_observation_events WHERE {column}=?
+            UNION ALL SELECT id,occurred_at,'Scope changed',NULL
+            FROM ha_scope_events WHERE {column}=? {association}
+            ORDER BY occurred_at DESC,id LIMIT 100""",
+        args,
+    ).fetchall()
 
 
 def observation_details(db, kind, row):

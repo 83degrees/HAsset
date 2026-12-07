@@ -624,6 +624,13 @@ class ModelWebTests(unittest.TestCase):
         protected(invalid)
         self.assertIn('value="21"', invalid.get_data(as_text=True))
         form["model_number"] = 1
+        self.assertIn("connect-src 'self'", initial.headers["Content-Security-Policy"])
+        self.assertEqual(request("GET", f"/models/editor-fields?device_class_id={device_class}").status_code, 200)
+        denied = request("POST", "/models/editor-identifier", {**form, "_csrf": "invalid"})
+        self.assertEqual(denied.status_code, 403)
+        live = request("POST", "/models/editor-identifier", form)
+        self.assertEqual(live.json, {"identifier": "classmf1"})
+        self.assertEqual(models.list_models({}, 1)[1], 0)
         preview = request("POST", "/models/preview", form)
         self.assertEqual(preview.status_code, 200)
         protected(preview)

@@ -1,0 +1,13 @@
+{% extends "shell.html" %}
+{% block content %}
+<h2>Home Assistant refresh</h2>
+{% if capture.terminal and capture.terminal.failure_code %}
+<p>Last attempt: {{ capture.terminal.failure_code | replace('_', ' ') }}.</p>
+{% if capture.terminal.failure_summary %}
+<p>Projection diagnostic <code>{{ capture.terminal.failure_summary }}</code></p>
+{% endif %}
+{% else %}
+<p>No failed refresh details are available for the latest attempt.</p>
+{% endif %}
+<p><a href="{{ url_for('diagnostics') }}">App and schema identity</a></p>
+{% endblock %}
