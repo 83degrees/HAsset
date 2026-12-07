@@ -1,5 +1,6 @@
 """Synthetic tagged-contract fixtures for discovery and association."""
 
+from concurrent.futures import ThreadPoolExecutor
 import json
 import re
 import shutil
@@ -714,6 +715,59 @@ class DiscoveryTests(unittest.TestCase):
         self.publish()
         self.assertEqual(findings_view(filters, self.path)["counts"]["matched"], 1)
         self.assertEqual(findings_view(filters, self.path)["counts"]["accepted"], 0)
+
+    def test_entity_device_consistency_is_a_discrepancy_and_reassignment_resolves_it(self):
+        expected, _ = self.reconciliation_entity()
+        owner = self.fixture.rows()[0]["asset_id"]
+        other = self.fixture.fixture.create(sequence=2, display_name="Other Asset")
+        self.include("bridge")
+        child = self.row("devices", "child")
+        command = dict(kind="devices", observation_id=child["id"], action="create", target_kind="asset", target_id=other)
+        commit_association(preview_association(command, self.path), self.path)
+        criteria = {"expected_id": expected, "classification": "discrepancy", "status": "all"}
+        differences = findings_view(criteria, self.path)
+        self.assertEqual(differences["counts"]["discrepancy"], 2)
+        self.assertEqual(differences["counts"]["affected"], 1)
+        row = next(row for row in differences["rows"] if row.kind == "entity_device_consistency")
+        self.assertEqual(row.observed_value, "Other Asset")
+        _, proof = action_preview("accept", row.acceptance_key, self.path)
+        self.assertTrue(commit_action(proof, path=self.path))
+        command.update(action="remove", target_kind=None, target_id=None)
+        commit_association(preview_association(command, self.path), self.path)
+        command.update(action="create", target_kind="asset", target_id=owner)
+        commit_association(preview_association(command, self.path), self.path)
+        self.assertEqual(findings_view(criteria, self.path)["counts"]["accepted"], 0)
+        self.assertEqual(findings_view(criteria, self.path)["counts"]["discrepancy"], 1)
+
+    def test_reconciliation_summary_precedes_pagination_and_search_uses_identifiers(self):
+        assets = [
+            self.fixture.fixture.create(sequence=index, display_name=f"Synthetic Asset {index:02}")
+            for index in range(1, 32)
+        ]
+        default = {"category": "devices", "sort": "expected"}
+        first = findings_view(default, self.path)
+        last = findings_view({**default, "page": "2"}, self.path)
+        self.assertEqual(first["counts"], last["counts"])
+        self.assertEqual(first["counts"]["affected"], 31)
+        self.assertEqual(first["counts"]["incomplete"], 31)
+        self.assertEqual([len(first["rows"]), len(last["rows"])], [30, 1])
+        self.assertEqual(last["rows"][0].expected_id, assets[-1])
+        identifier = self.fixture.assets.get(assets[-1])["generated_identifier"]
+        filtered = findings_view({**default, "q": identifier, "page": "2"}, self.path)
+        self.assertEqual(filtered["counts"]["affected"], 1)
+        self.assertEqual(filtered["page"], 1)
+        self.assertEqual(filtered["rows"][0].observed_id, None)
+
+    def test_concurrent_accept_keeps_first_note_with_unchanged_new_generation(self):
+        _, key = self.reconciliation_entity()
+        _, proof = action_preview("accept", key, self.path)
+        self.publish()
+        notes = ["First synthetic actor", "Second synthetic actor"]
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(lambda note: commit_action(proof, note=note, path=self.path), notes))
+        self.assertEqual(results.count(True), 1)
+        saved = findings_view({"status": "accepted"}, self.path)["rows"][0]
+        self.assertEqual(saved.acceptance_note, notes[results.index(True)])
 
     def test_reconciliation_confirmation_uses_ingress_and_csrf(self):
         _, key = self.reconciliation_entity()

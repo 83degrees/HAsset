@@ -78,6 +78,7 @@ def _direct(snapshot, base, owner, edges, actual_edges):
         result = replace(
             base, comparison="Expected direct member", detail_id=edge["id"], expected_value=expected["label"],
             observed_id=actual_id, observed_label=actual["display_name"] if actual else None,
+            observed_identifier=actual["identifier"] if actual else None,
             observed_value=actual["identifier"] if actual else None,
         )
         if actual_id is not None:
@@ -113,7 +114,8 @@ def _direct(snapshot, base, owner, edges, actual_edges):
         observed_link = actual["association_id"]
         result = replace(
             base, comparison="Observed direct member", detail_id=identity, expected_value="Absent",
-            observed_id=identity, observed_label=actual["display_name"], observed_value=actual["entity_id"],
+            observed_id=identity, observed_label=actual["display_name"],
+            observed_identifier=actual["entity_id"], observed_value=actual["entity_id"],
         )
         if actual["flag"] or actual["integration_included"] == 0 or actual["attached_device_excluded"]:
             yield replace(result, status="suspended", reason="Observed member excluded")
@@ -142,5 +144,5 @@ def _direct(snapshot, base, owner, edges, actual_edges):
     for name in unresolved.keys() - used_evidence:
         yield replace(
             base, comparison="Observed direct member", detail_id=name, observed_id=None, observed_label=None,
-            observed_value=name, reason=unresolved[name],
+            observed_identifier=name, observed_value=name, reason=unresolved[name],
         )

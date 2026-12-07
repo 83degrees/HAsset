@@ -55,11 +55,14 @@
       {% if row.expected_kind == 'asset' %}<a href="{{ url_for('asset_detail', asset_id=row.expected_id) }}">{{ row.expected_label }}</a>
       {% elif row.expected_kind == 'entity' %}<a href="{{ url_for('entity_detail', entity_id=row.expected_id) }}">{{ row.expected_label }}</a>
       {% else %}<a href="{{ url_for('group_detail', group_id=row.expected_id) }}">{{ row.expected_label }}</a>{% endif %}
+      {% if row.expected_identifier != row.expected_label %}<br>{{ row.expected_identifier }}{% endif %}
     </td>
     <td>
       {% if row.observed_id %}
       <a href="{{ url_for('ha_detail', kind='devices' if row.category == 'devices' else 'entities', identifier=row.observed_id) }}">{{ row.observed_label }}</a>
       {% else %}{{ row.observed_label or '—' }}{% endif %}
+      {% if row.observed_id and row.observed_identifier != row.observed_label %}<br>{{ row.observed_identifier }}{% endif %}
+      {% if row.observed_area %}<br>Observed area {{ row.observed_area }}{% endif %}
     </td>
     <td>{{ row.comparison }}{% if row.reason %}<br>{{ row.reason }}{% endif %}
       {% if row.category == 'membership' and row.status == 'context' %}

@@ -20,6 +20,9 @@ class Finding:
     comparison: str
     classification: str
     status: str
+    expected_identifier: str | None = None
+    observed_identifier: str | None = None
+    observed_area: str | None = None
     expected_value: str | None = None
     observed_value: str | None = None
     reason: str | None = None
@@ -94,6 +97,9 @@ def _status(expected, observation, capture, *, device=False):
 
 
 def _base(category, expected_kind, expected, observation):
+    actual_area = None
+    if category == "entities" and observation and observation["area_source"] in ("Entity area", "Device area", "Parent area"):
+        actual_area = observation["area_display"]
     return Finding(
         category=category,
         expected_kind=expected_kind,
@@ -104,6 +110,9 @@ def _base(category, expected_kind, expected, observation):
         comparison="Eligibility",
         classification="incomplete",
         status="open",
+        expected_identifier=expected["generated_identifier" if expected_kind == "asset" else "expected_entity_id"],
+        observed_identifier=observation["identifier"] if observation else None,
+        observed_area=actual_area,
     )
 
 
@@ -297,7 +306,8 @@ def findings_view(args, path=DATABASE_PATH):
         and (status == "all" or row.status == status)
         and (not query or any(query in value.casefold() for value in (
             row.expected_label, row.observed_label, row.comparison, row.expected_value,
-            row.observed_value, row.expected_id, row.observed_id, row.reason,
+            row.observed_value, row.expected_identifier, row.observed_identifier,
+            row.expected_id, row.observed_id, row.reason,
         ) if value))
     ]
     counts = Counter(

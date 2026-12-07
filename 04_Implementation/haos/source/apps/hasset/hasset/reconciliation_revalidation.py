@@ -60,7 +60,7 @@ def _device_valid(db, entry, epoch, generation, old):
     return asset["manufacturer_id"] == old[3][1] and _same_text(asset["manufacturer"], row["manufacturer"], old)
 
 
-def _entity_valid(target, row, kind, epoch, generation, old):
+def _entity_valid(db, target, row, kind, epoch, generation, old):
     if row["epoch"] != epoch or _domain_conflict(target, row):
         return False
     present = row["last_generation_id"] == generation
@@ -75,7 +75,8 @@ def _entity_valid(target, row, kind, epoch, generation, old):
     if target["asset_id"] != old[2][1] or row["device_key"] is None:
         return False
     if row["device_id"] is None:
-        return True
+        prior_device = db.execute("SELECT native_key FROM ha_devices WHERE id=? AND epoch=?", (old[3][1], epoch)).fetchone()
+        return prior_device is not None and row["device_key"] == prior_device["native_key"]
     return (
         row["device_id"] == old[3][1]
         and row["device_association_id"] == old[4][1]
@@ -160,7 +161,7 @@ def revalidate_acceptances(db):
         elif entry["entity_association_id"] is not None:
             link = _entity_link(db, entry["entity_association_id"])
             row = observed(db, "entities", link["entity_id"])
-            valid = _entity_valid(_entity_target(db, link), row, entry["kind"], epoch, generation, operands)
+            valid = _entity_valid(db, _entity_target(db, link), row, entry["kind"], epoch, generation, operands)
         else:
             valid = _edge_valid(db, entry, epoch, generation, operands)
         if not valid:
