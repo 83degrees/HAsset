@@ -262,7 +262,7 @@ def fingerprint_catalogue():
     with connect() as db:
         for (table,) in db.execute(
             "SELECT name FROM sqlite_schema WHERE type='table' AND name NOT GLOB 'sqlite_*' "
-            "AND name NOT GLOB 'ha_*' AND name<>'reconciliation_acceptances' ORDER BY name"
+            "AND name NOT GLOB 'ha_*' AND name NOT IN ('reconciliation_acceptances','excel_imports') ORDER BY name"
         ):
             digest.update(table.encode() + b"\0")
             for row in db.execute(f'SELECT * FROM "{table}" ORDER BY rowid'):
