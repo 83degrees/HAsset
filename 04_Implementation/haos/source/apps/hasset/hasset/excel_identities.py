@@ -65,8 +65,11 @@ class IdentityResolver:
             if kind in _CODE_REGISTERS:
                 self.codes[kind, command.fields["Code"]].append((command, new_id))
 
+    def derived_identity(self, kind, *parts):
+        return str(uuid5(self.stage_id, ":".join((kind, *parts))))
+
     def candidate_identity(self, command):
-        return str(uuid5(self.stage_id, f"{command.worksheet}:{command.row}"))
+        return self.derived_identity("row", command.worksheet, str(command.row))
 
     def _lookup(self, kind, columns, values):
         key = (kind, columns, values)

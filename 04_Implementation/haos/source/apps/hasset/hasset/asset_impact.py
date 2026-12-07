@@ -120,7 +120,7 @@ def record_identifier(db, row, revision, now):
         )
 
 
-def finish_asset_impact(db, plan):
+def finish_asset_impact(db, plan, *, entity_id_for=None):
     now = datetime.now(UTC).isoformat()
     for row in plan["changes"]:
         if row["old"] != row["new"]:
@@ -130,7 +130,7 @@ def finish_asset_impact(db, plan):
             )
             record_identifier(db, row, row["revision"] + 1, now)
     if "entities" in plan:
-        finish_entities(db, plan["entities"], now=now)
+        finish_entities(db, plan["entities"], now=now, entity_id_for=entity_id_for)
     verify_impact(db)
 
 

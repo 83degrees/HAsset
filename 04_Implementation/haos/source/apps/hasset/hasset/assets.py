@@ -11,7 +11,7 @@ from .asset_impact import (
 )
 from .entity_impact import finish_entities
 from .catalogue import ValidationError, integer, text, translated
-from .database import DATABASE_PATH, connect
+from .database import DATABASE_PATH, connect, read_snapshot
 
 MAX_SEQUENCE = 2**63 - 1
 PAGE_SIZE = 25
@@ -202,11 +202,10 @@ class AssetCatalogue:
         plan = plan_assets(db, action={"event": event, "row": proposed})
         return command, plan
 
-    def preview(self, values, asset_id=None, *, new_id=None):
+    def preview(self, values, asset_id=None, *, new_id=None, db=None):
         if asset_id is None:
             new_id = new_id or str(uuid4())
-        with connect(self.path) as db:
-            db.execute("BEGIN")
+        with read_snapshot(self.path, db=db) as db:
             command, plan = self._build(db, values, asset_id=asset_id, new_id=new_id)
         previous, intended, _ = plan["dependencies"][0]
         return {
@@ -215,7 +214,7 @@ class AssetCatalogue:
             "assignment": {"previous": previous if asset_id else None, "intended": intended},
         }
 
-    def commit_preview(self, preview, *, db=None):
+    def commit_preview(self, preview, *, db=None, entity_id_for=None):
         submitted = preview["command"]
         try:
             with (connect(self.path, write=True) if db is None else nullcontext(db)) as db:
@@ -264,7 +263,7 @@ class AssetCatalogue:
                     )
                     record_identifier(db, change, revision, now)
                 _event(db, asset_id, revision, event, now, prior, pair)
-                finish_entities(db, plan["entities"], now=now)
+                finish_entities(db, plan["entities"], now=now, entity_id_for=entity_id_for)
                 verify_impact(db)
                 return asset_id
         except sqlite3.IntegrityError as error:
@@ -283,12 +282,12 @@ class AssetCatalogue:
             _event(db, asset_id, revision, event, now, pair, pair)
         verify_impact(db)
 
-    def apply(self, asset_id, values):
+    def apply(self, asset_id, values, *, db=None):
         action = values.get("action")
         if action not in ("edit", "retire", "delete"):
             raise ValidationError("Choose a supported asset action.")
         try:
-            with connect(self.path, write=True) as db:
+            with (connect(self.path, write=True) if db is None else nullcontext(db)) as db:
                 row = _current(db, asset_id, values.get("revision"))
                 if action != "delete" and row["status"] != "active":
                     raise ValidationError("Retired assets are read-only until reactivated.")
@@ -343,20 +342,19 @@ class AssetCatalogue:
         }
         return command, plan_assets(db, suffix=command)
 
-    def preview_format(self, class_id, values):
-        with connect(self.path) as db:
-            db.execute("BEGIN")
+    def preview_format(self, class_id, values, *, db=None):
+        with read_snapshot(self.path, db=db) as db:
             command, plan = self._format_plan(db, class_id, values)
         return {
             "command": command, "asset_changes": plan["changes"], "entity_plan": plan["entities"],
             "digest": snapshot_digest(command, plan),
         }
 
-    def commit_format(self, preview):
+    def commit_format(self, preview, *, db=None, entity_id_for=None):
         submitted = preview["command"]
         class_id = submitted["device_class_id"]
         try:
-            with connect(self.path, write=True) as db:
+            with (connect(self.path, write=True) if db is None else nullcontext(db)) as db:
                 command, plan = self._format_plan(db, class_id, submitted)
                 if snapshot_digest(command, plan) != preview["digest"]:
                     raise ValidationError("This preview is stale. Review the recalculated suffix impact.")
@@ -374,6 +372,6 @@ class AssetCatalogue:
                         (class_id, command["separator"], command["minimum_width"]),
                     )
                 preview["observation_evidence"] = plan["entities"]["groups"].get("observation_evidence")
-                finish_asset_impact(db, plan)
+                finish_asset_impact(db, plan, entity_id_for=entity_id_for)
         except sqlite3.IntegrityError as error:
             raise translated(error) from None

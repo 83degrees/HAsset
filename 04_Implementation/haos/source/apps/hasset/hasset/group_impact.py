@@ -58,7 +58,7 @@ def _collision(message, field, *claimants):
     return error
 
 
-def plan_group_impact(db, *, reference=None, change=None, entity_changes=()):
+def plan_group_impact(db, *, reference=None, change=None, changes=(), entity_changes=()):
     current = {row["id"]: dict(row) for row in db.execute(GROUP_ROWS + " ORDER BY g.id")}
     final = current.copy()
     events = []
@@ -72,7 +72,7 @@ def plan_group_impact(db, *, reference=None, change=None, entity_changes=()):
                 if proposed["expected_entity_id"] != row["expected_entity_id"]:
                     final[key] = proposed
                     events.append({"old": row, "new": proposed, "event": "edited", "cause": table})
-    if change:
+    for change in (*changes, *((change,) if change else ())):
         if change["event"] in {"created", "edited"}:
             field = "technical_id"
         key = change["key"]
@@ -81,7 +81,7 @@ def plan_group_impact(db, *, reference=None, change=None, entity_changes=()):
             final[key] = proposed
         else:
             del final[key]
-        events.append({name: change[name] for name in ("old", "new", "event", "cause")})
+        events.append({name: change[name] for name in ("old", "new", "event", "cause", "key")})
 
     by_group_id = {}
     for row in final.values():
@@ -191,13 +191,13 @@ def stage_groups(db, plan):
                        (staged, old["id"]))
 
 
-def finish_groups(db, plan, now):
+def finish_groups(db, plan, now, *, new_id=None):
     group_id = None
     fields = ("group_class_id", "controller_id", "domain_id", "technical_id",
               "group_identifier", "expected_entity_id", "display_name", "description", "status")
     for change in plan["changes"]:
         old, new, event = change["old"], change["new"], change["event"]
-        group_id = old["id"] if old else str(uuid4())
+        group_id = old["id"] if old else new_id or new.get("id") or str(uuid4())
         revision = old["revision"] + 1 if old else 1
         if new is None:
             db.execute("DELETE FROM groups WHERE id=?", (group_id,))

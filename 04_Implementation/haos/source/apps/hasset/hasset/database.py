@@ -484,6 +484,17 @@ def connect(path=DATABASE_PATH, *, write=False, revalidate=True):
         db.close()
 
 
+@contextmanager
+def read_snapshot(path=DATABASE_PATH, *, db=None):
+    """Use an existing transaction or open a standalone consistent snapshot."""
+    if db is not None:
+        yield db
+        return
+    with connect(path) as connection:
+        connection.execute("BEGIN")
+        yield connection
+
+
 def read_initialized_at(path=DATABASE_PATH):
     try:
         with connect(path) as db:

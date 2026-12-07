@@ -147,7 +147,7 @@ def _edge_valid(db, entry, epoch, generation, old):
     )
 
 
-def revalidate_acceptances(db):
+def invalid_acceptances(db):
     entries = db.execute("SELECT * FROM reconciliation_acceptances").fetchall()
     if not entries:
         return
@@ -165,4 +165,9 @@ def revalidate_acceptances(db):
         else:
             valid = _edge_valid(db, entry, epoch, generation, operands)
         if not valid:
-            db.execute("DELETE FROM reconciliation_acceptances WHERE id=?", (entry["id"],))
+            yield entry["id"]
+
+
+def revalidate_acceptances(db):
+    for identity in invalid_acceptances(db):
+        db.execute("DELETE FROM reconciliation_acceptances WHERE id=?", (identity,))

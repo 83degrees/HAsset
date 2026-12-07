@@ -8,7 +8,7 @@ from uuid import uuid4
 
 from .asset_impact import snapshot_digest
 from .catalogue import Catalogue, ValidationError, integer, text, translated
-from .database import DATABASE_PATH, connect
+from .database import DATABASE_PATH, connect, read_snapshot
 from .group_impact import DIRECT_EDGES, GROUP_ROWS, REFERENCES, finish_groups, plan_group_impact, render_group, stage_groups
 
 _PAGE_SIZE = 25
@@ -111,7 +111,7 @@ def _finish_memberships(db, result, now):
         ))
         db.execute("DELETE FROM group_memberships WHERE id=?", (row["id"],))
     for row in result["added"]:
-        member_id = str(uuid4())
+        member_id = row.get("new_id") or str(uuid4())
         targets = (row["id"], None) if row["member_type"] == "asset_entity" else (None, row["id"])
         db.execute("INSERT INTO group_membership_identities VALUES (?,?)", (member_id, now))
         db.execute("INSERT INTO group_memberships VALUES (?,?,?,?,?)",
@@ -125,7 +125,7 @@ class GroupCatalogue:
     def __init__(self, path=DATABASE_PATH):
         self.path = path
 
-    def _group_plan(self, db, submitted):
+    def _group_candidate(self, db, submitted, *, new_id=None):
         group_id, action = submitted.get("group_id"), submitted.get("action")
         current = _get_group(db, group_id) if group_id else None
         if current:
@@ -134,12 +134,12 @@ class GroupCatalogue:
             ("edit", "retire", "delete") if current["status"] == "active" else ("reactivate", "delete")
         )
         if action not in allowed:
-            raise ValidationError("Choose an action available for the Group’s current status.")
+            raise ValidationError("Choose an action available for the GroupÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢s current status.")
         proposed = None
         if action in ("create", "edit", "reactivate"):
             values = current if action == "reactivate" else submitted
             proposed = {
-                "id": group_id, "status": "active", "technical_id": values.get("technical_id"),
+                "id": group_id or new_id, "status": "active", "technical_id": values.get("technical_id"),
                 "display_name": text(values.get("display_name"), "display_name"),
                 "description": text(values.get("description"), "description", True),
             }
@@ -158,7 +158,7 @@ class GroupCatalogue:
             if db.execute("SELECT 1 FROM group_memberships WHERE owner_group_id=?", (group_id,)).fetchone():
                 if current["status"] == "retired":
                     raise ValidationError("Reactivate this Group, then remove its outgoing memberships before deleting.")
-                raise ValidationError("Remove this Group’s outgoing memberships before deleting.")
+                raise ValidationError("Remove this GroupÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢s outgoing memberships before deleting.")
             if db.execute("SELECT 1 FROM group_memberships WHERE member_group_id=?", (group_id,)).fetchone():
                 raise ValidationError("Remove incoming memberships from their owning Groups before deleting.")
         event = {"create": "created", "edit": "edited", "retire": "retired",
@@ -168,10 +168,16 @@ class GroupCatalogue:
         if action in ("create", "edit"):
             command.update((key, proposed[key]) for key in _FIELDS)
         if action == "edit" and all(current[key] == proposed[key] for key in _FIELDS):
+            return command, None
+        return command, {
+            "key": group_id or new_id or "new", "old": current, "new": proposed, "event": event, "cause": action,
+        }
+
+    def _group_plan(self, db, submitted):
+        command, change = self._group_candidate(db, submitted)
+        if change is None:
             return command, {"changes": [], "members": [], "holders": []}
-        return command, plan_group_impact(db, change={
-            "key": group_id or "new", "old": current, "new": proposed, "event": event, "cause": action,
-        })
+        return command, plan_group_impact(db, change=change)
 
     def _reference_plan(self, db, submitted):
         table, reference_id = submitted["table"], submitted["reference_id"]
@@ -197,9 +203,8 @@ class GroupCatalogue:
             return self._reference_plan(db, submitted)
         return self._group_plan(db, submitted)
 
-    def preview(self, submitted):
-        with connect(self.path) as db:
-            db.execute("BEGIN")
+    def preview(self, submitted, *, db=None):
+        with read_snapshot(self.path, db=db) as db:
             return _review(*self._plan(db, submitted))
 
     def save_group(self, submitted):
@@ -218,7 +223,7 @@ class GroupCatalogue:
         except sqlite3.IntegrityError as error:
             raise translated(error) from None
 
-    def commit(self, preview, *, db=None):
+    def commit(self, preview, *, db=None, new_id=None):
         try:
             with (connect(self.path, write=True) if db is None else nullcontext(db)) as db:
                 command, result = self._plan(db, preview["command"])
@@ -233,7 +238,7 @@ class GroupCatalogue:
                         command["table"], command["values"], command["reference_id"], impact_db=db,
                     )
                 preview["observation_evidence"] = result.get("observation_evidence")
-                return finish_groups(db, result, now) or command.get("group_id")
+                return finish_groups(db, result, now, new_id=new_id) or command.get("group_id")
         except sqlite3.IntegrityError as error:
             raise translated(error) from None
 

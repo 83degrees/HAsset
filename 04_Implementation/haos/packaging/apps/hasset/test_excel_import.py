@@ -1,0 +1,161 @@
+
+from dataclasses import asdict
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+
+from hasset.database import connect, initialize
+from hasset.excel_format import CATALOGUE_HEADERS, CatalogueRow
+from hasset.excel_import import ImportDiagnostics, commit_stage, preview_import
+from hasset.excel_staging import Stage
+from hasset.excel_transaction import ImportPreviewChanged
+
+
+_STAGE = "ba972edb-ee62-488d-9589-ec3c2d989b2e"
+
+
+def command(sheet, number=2, operation="Create", **values):
+    return CatalogueRow(sheet, number, dict.fromkeys(CATALOGUE_HEADERS[sheet]) | {"Operation": operation} | values)
+
+
+def batch():
+    return [
+        command("Manufacturers", **{
+            "Code": "test", "Display Name": "Test Manufacturer", "Model Number Min": "1", "Model Number Max": "50",
+            "Workbook Reference": "maker",
+        }),
+        command("Device Classes", **{"Code": "switch", "Display Name": "Switch", "Workbook Reference": "class"}),
+        command("Model Attributes", **{
+            "Device Class": "@class", "Code": "colour", "Display Name": "Colour", "Value Type": "choice",
+            "Required": "Yes", "Classification": "identifying", "Display Order": "0", "Workbook Reference": "colour",
+        }),
+        command("Model Attribute Choices", **{
+            "Attribute": "@colour", "Code": "red", "Display Label": "Red", "Display Order": "0", "Workbook Reference": "red",
+        }),
+        *[
+            command("Model Mask Components", position + 2, **{
+                "Device Class": "@class", "Position": str(position), "Component Kind": kind,
+                "Separator Before": "None" if position == 0 else "Underscore",
+                **({"Attribute": "@colour"} if kind == "attribute" else {}),
+            })
+            for position, kind in enumerate(("device_class_code", "manufacturer_code", "model_number", "attribute"))
+        ],
+        command("Asset Sequence Formats", **{"Device Class": "@class", "Separator": "Underscore", "Minimum Width": "2"}),
+        command("Models", **{
+            "Manufacturer": "@maker", "Device Class": "@class", "Model Number": "13", "Display Name": "Test Model",
+            "Workbook Reference": "model",
+        }),
+        command("Model Attribute Values", **{"Model": "@model", "Attribute": "@colour", "Value": "@red"}),
+        command("Domains", **{"Code": "switch", "Display Name": "Switch", "Workbook Reference": "domain"}),
+        command("Expected Entity Definitions", **{
+            "Model": "@model", "Domain": "@domain", "Name": "Switch", "Workbook Reference": "definition",
+        }),
+        command("Physical Assets", **{"Model": "@model", "Display Name": "Auto asset", "Workbook Reference": "first"}),
+        command("Physical Assets", 3, **{"Model": "@model", "Display Name": "Exact asset", "Sequence": "7"}),
+        command("Group Classes", **{"Code": "room", "Display Name": "Room", "Workbook Reference": "kind"}),
+        command("Group Controllers", **{"Code": "ha", "Display Name": "HA", "Workbook Reference": "controller"}),
+        command("Groups", **{
+            "Group Class": "@kind", "Controller": "@controller", "Domain": "@domain",
+            "Technical ID": "lab", "Display Name": "Lab", "Workbook Reference": "group",
+        }),
+        command("Group Memberships", operation="Add", **{
+            "Group": "@group", "Member Type": "Entity", "Member": "entity(@first,@definition)",
+        }),
+    ]
+
+
+class ExcelImportTests(unittest.TestCase):
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.path = Path(directory.name) / "example.sqlite3"
+        initialize(self.path)
+
+    def stage(self, rows, stage_id=_STAGE):
+        review, fingerprint = preview_import(self.path, stage_id, rows)
+        return review, Stage(stage_id, "synthetic", 0, 900, {
+            "rows": [asdict(row) for row in rows], "fingerprint": fingerprint, "filename": "catalogue.xlsx",
+        })
+
+    def test_all_worksheets_preview_and_confirm_atomically_in_any_order(self):
+        rows = batch()
+        review, stage = self.stage(rows)
+        self.assertEqual(self.stage(list(reversed(rows)))[0], review)
+        with connect(self.path) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM physical_asset_sequence_allocations").fetchone()[0], 0)
+            self.assertEqual(db.execute("SELECT count(*) FROM excel_imports").fetchone()[0], 0)
+        receipt = commit_stage(self.path, stage, lambda: None)
+        self.assertEqual(receipt["created_count"], 14)
+        self.assertEqual(receipt["added_count"], 1)
+        self.assertEqual(commit_stage(self.path, stage, lambda: None), receipt)
+        with connect(self.path) as db:
+            self.assertEqual([tuple(row) for row in db.execute(
+                "SELECT sequence,generated_identifier FROM physical_assets ORDER BY sequence",
+            )], [(7, "switch_test_13_red_07"), (8, "switch_test_13_red_08")])
+            self.assertEqual(db.execute("SELECT count(*) FROM expected_entities").fetchone()[0], 2)
+            self.assertEqual(db.execute("SELECT count(*) FROM group_memberships").fetchone()[0], 1)
+            self.assertEqual(db.execute("SELECT count(*) FROM excel_imports").fetchone()[0], 1)
+
+    def test_group_identifier_swap_uses_one_final_namespace_plan(self):
+        initial = batch()
+        initial.insert(-1, command("Groups", 3, **{
+            "Group Class": "@kind", "Controller": "@controller", "Domain": "@domain",
+            "Technical ID": "store", "Display Name": "Store",
+        }))
+        _, stage = self.stage(initial)
+        commit_stage(self.path, stage, lambda: None)
+        with connect(self.path) as db:
+            ids = dict(db.execute("SELECT technical_id,id FROM groups"))
+        updates = [
+            command("Groups", 2, "Update", **{"UUID": ids["lab"], "Technical ID": "store"}),
+            command("Groups", 3, "Update", **{"UUID": ids["store"], "Technical ID": "lab"}),
+        ]
+        review, stage = self.stage(updates, "8a972edb-ee62-488d-9589-ec3c2d989b2e")
+        self.assertEqual(review["counts"]["updated"], 2)
+        commit_stage(self.path, stage, lambda: None)
+        with connect(self.path) as db:
+            self.assertEqual(dict(db.execute("SELECT technical_id,id FROM groups")),
+                             {"lab": ids["store"], "store": ids["lab"]})
+            self.assertEqual(db.execute("SELECT count(*) FROM group_identifier_history").fetchone()[0], 2)
+
+    def test_explicit_asset_retirement_freezes_identifier_before_induced_rekey(self):
+        _, stage = self.stage(batch())
+        commit_stage(self.path, stage, lambda: None)
+        with connect(self.path) as db:
+            asset = db.execute("SELECT id,generated_identifier FROM physical_assets WHERE sequence=7").fetchone()
+            manufacturer, = db.execute("SELECT id FROM manufacturers").fetchone()
+        review, stage = self.stage([
+            command("Manufacturers", 2, "Update", **{"UUID": manufacturer, "Code": "changed"}),
+            command("Physical Assets", 2, "Retire", **{"UUID": asset["id"]}),
+        ], "9a972edb-ee62-488d-9589-ec3c2d989b2e")
+        self.assertEqual(review["counts"]["retired"], 1)
+        commit_stage(self.path, stage, lambda: None)
+        with connect(self.path) as db:
+            frozen = db.execute("SELECT generated_identifier,status FROM physical_assets WHERE id=?", (asset["id"],)).fetchone()
+            self.assertEqual(tuple(frozen), (asset["generated_identifier"], "retired"))
+            active, = db.execute("SELECT generated_identifier FROM physical_assets WHERE status='active'").fetchone()
+            self.assertIn("_changed_", active)
+
+    def test_invalid_membership_rolls_back_all_preview_state(self):
+        rows = batch()
+        rows[-1] = command("Group Memberships", operation="Add", **{
+            "Group": "@group", "Member Type": "Group", "Member": "@group",
+        })
+        with self.assertRaises(ImportDiagnostics):
+            self.stage(rows)
+        with connect(self.path) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM manufacturers").fetchone()[0], 0)
+            self.assertEqual(db.execute("SELECT count(*) FROM physical_asset_sequence_allocations").fetchone()[0], 0)
+
+    def test_contradictory_edit_after_review_rejects_confirm(self):
+        _, stage = self.stage(batch())
+        with connect(self.path, write=True) as db:
+            db.execute(
+                "INSERT INTO manufacturers (id,code,display_name,model_number_min,model_number_max) VALUES(?,?,?,?,?)",
+                ("22dd927e-dd49-4eba-bcc8-2a3676e891e1", "test", "Concurrent Manufacturer", 1, 50),
+            )
+        with self.assertRaises(ImportPreviewChanged):
+            commit_stage(self.path, stage, lambda: None)
+        with connect(self.path) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM physical_assets").fetchone()[0], 0)
+            self.assertEqual(db.execute("SELECT count(*) FROM excel_imports").fetchone()[0], 0)

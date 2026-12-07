@@ -156,7 +156,7 @@ class Catalogue:
     def save_register(self, table, values, record_id=None):
         return self._save_register(table, values, record_id)
 
-    def _save_register(self, table, values, record_id, *, impact_db=None, preview=False):
+    def _save_register(self, table, values, record_id, *, impact_db=None, preview=False, new_id=None):
         if table not in REGISTER_TABLES:
             raise KeyError(table)
         data = [
@@ -233,7 +233,7 @@ class Catalogue:
                         [*data, record_id, revision],
                     )
                     return record_id
-                record_id = str(uuid4())
+                record_id = new_id or str(uuid4())
                 columns = "id,code,display_name,description" + (
                     ",model_number_min,model_number_max"
                     if table == "manufacturers"
@@ -282,7 +282,7 @@ class Catalogue:
     def save_definition(self, owner, values, record_id=None):
         return self._save_definition(owner, values, record_id)
 
-    def _save_definition(self, owner, values, record_id, *, impact_db=None, preview=False):
+    def _save_definition(self, owner, values, record_id, *, impact_db=None, preview=False, new_id=None):
         vt, classification = values.get("value_type"), values.get("classification")
         if vt not in {"text", "number", "boolean", "choice"}:
             raise ValidationError("Select a valid value type.", "value_type")
@@ -373,7 +373,7 @@ class Catalogue:
                     "SELECT 1 FROM models WHERE device_class_id=? LIMIT 1", (owner,)
                 ).fetchone():
                     raise ValidationError("Create an optional attribute, populate it on every model, then make it required.", "is_required")
-                record_id = str(uuid4())
+                record_id = new_id or str(uuid4())
                 db.execute(
                     "INSERT INTO device_class_attribute_definitions (id,device_class_id,code,display_name,description,value_type,is_required,classification,display_order,numeric_unit,numeric_min,numeric_max) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                     [record_id, owner, *data],
@@ -408,7 +408,7 @@ class Catalogue:
     def save_choice(self, owner, values, record_id=None):
         return self._save_choice(owner, values, record_id)
 
-    def _save_choice(self, owner, values, record_id, *, impact_db=None, preview=False):
+    def _save_choice(self, owner, values, record_id, *, impact_db=None, preview=False, new_id=None):
         data = [
             code(values.get("code")),
             text(values.get("display_label"), "display_label"),
@@ -451,7 +451,7 @@ class Catalogue:
                             "This choice changed or no longer exists. Reload before saving."
                         )
                     return record_id
-                record_id = str(uuid4())
+                record_id = new_id or str(uuid4())
                 db.execute(
                     "INSERT INTO device_class_attribute_choices (id,attribute_definition_id,code,display_label,display_order) VALUES (?,?,?,?,?)",
                     [record_id, owner, *data],
