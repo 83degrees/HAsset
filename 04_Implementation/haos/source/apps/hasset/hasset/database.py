@@ -15,9 +15,10 @@ from .entity_schema import SCHEMA_5
 from .group_schema import rebuild_group_schema, verify_group_state
 
 from .observation_schema import create_observation_schema
+from .reconciliation_schema import create_reconciliation_schema, verify_acceptance_roles
 
 DATABASE_PATH = Path("/data/hasset/hasset.sqlite3")
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 METADATA_SCHEMA = (
     "CREATE TABLE app_metadata (key TEXT NOT NULL PRIMARY KEY, value TEXT NOT NULL)"
 )
@@ -163,6 +164,8 @@ def _check_model_schema(db, version):
             rebuild_group_schema(reference)
         if version >= 7:
             create_observation_schema(reference)
+        if version >= 8:
+            create_reconciliation_schema(reference)
         expected = [row[0] for row in reference.execute(query)]
     if [row[0] for row in db.execute(query)] != expected:
         raise DatabaseError(f"Unexpected schema {version} database layout")
@@ -178,6 +181,8 @@ def _check_model_schema(db, version):
         raise DatabaseError("Unexpected reserved expected entity identifier")
     if version >= 6:
         verify_group_state(db)
+    if version >= 8:
+        verify_acceptance_roles(db)
 
 
 def _migrate_one_to_two(db):
@@ -312,6 +317,33 @@ def _migrate_six_to_seven(db):
         db.execute("PRAGMA user_version=7")
 
 
+def _migrate_seven_to_eight(db):
+    if db.execute("PRAGMA user_version").fetchone()[0] != 7:
+        raise DatabaseError("Unexpected schema 7 database version")
+    _check_model_schema(db, 7)
+    _check_integrity(db)
+    marker = _read_marker(db)
+    existing_tables = [
+        row[0] for row in db.execute(
+            "SELECT name FROM sqlite_schema WHERE type='table' "
+            "AND name NOT GLOB 'sqlite_*' ORDER BY name"
+        )
+    ]
+    before = _catalogue_digest(db, existing_tables)
+    with _startup_step("schema 8 creation"):
+        create_reconciliation_schema(db)
+    with _startup_step("schema 8 verification"):
+        _check_model_schema(db, 8)
+        _check_integrity(db)
+        if [tuple(row) for row in db.execute("PRAGMA integrity_check")] != [("ok",)]:
+            raise DatabaseError("Schema 8 failed integrity verification")
+        if _catalogue_digest(db, existing_tables) != before or _read_marker(db) != marker:
+            raise DatabaseError("Existing data changed during schema 8 migration")
+        if db.execute("SELECT 1 FROM reconciliation_acceptances LIMIT 1").fetchone():
+            raise DatabaseError("Unexpected acceptance in schema 8 migration")
+        db.execute("PRAGMA user_version=8")
+
+
 def initialize(path=DATABASE_PATH):
     with _startup_step("database open"):
         connection = sqlite3.connect(path, isolation_level=None, timeout=30)
@@ -323,7 +355,7 @@ def initialize(path=DATABASE_PATH):
         try:
             with _startup_step("existing database inspection"):
                 version = db.execute("PRAGMA user_version").fetchone()[0]
-                if version not in (0, 1, 2, 3, 4, 5, 6, SCHEMA_VERSION):
+                if version not in range(SCHEMA_VERSION + 1):
                     raise DatabaseError("Unsupported database schema version")
                 _check_integrity(db)
                 if db.execute("PRAGMA journal_mode").fetchone()[0] != "delete":
@@ -370,6 +402,11 @@ def initialize(path=DATABASE_PATH):
                     version = db.execute("PRAGMA user_version").fetchone()[0]
                 if version == 6:
                     _migrate_six_to_seven(db)
+                    db.commit()
+                    db.execute("BEGIN IMMEDIATE")
+                    version = db.execute("PRAGMA user_version").fetchone()[0]
+                if version == 7:
+                    _migrate_seven_to_eight(db)
                 else:
                     _check_model_schema(db, SCHEMA_VERSION)
                     _read_marker(db)
@@ -395,7 +432,10 @@ def connect(path=DATABASE_PATH, *, write=False):
             db.execute("BEGIN IMMEDIATE")
         yield db
         if write:
-            if db.execute("PRAGMA user_version").fetchone()[0] >= 6:
+            version = db.execute("PRAGMA user_version").fetchone()[0]
+            if version >= 8:
+                verify_acceptance_roles(db)
+            if version >= 6:
                 verify_group_state(db)
                 _check_integrity(db)
             db.commit()

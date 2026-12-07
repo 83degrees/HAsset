@@ -8,6 +8,7 @@ import unittest
 from unittest.mock import Mock, patch
 import socket
 from threading import Thread
+from uuid import uuid4
 
 from hasset.catalogue import ValidationError
 from hasset.database import SCHEMA_VERSION, connect, initialize
@@ -489,6 +490,43 @@ class DiscoveryTests(unittest.TestCase):
         self.assertIsNone(commit_association(
             dict(preview_association(command, self.path), freshness=None), self.path
         ))
+
+    def test_schema_eight_enforces_acceptance_identity_and_cascades_unlink(self):
+        self.publish()
+        self.include("lights")
+        self.fixture.definition(self.fixture.domain("light"))
+        self.fixture.fixture.create()
+        with connect(self.path) as db:
+            expected = db.execute("SELECT id FROM expected_entities LIMIT 1").fetchone()[0]
+        command = {
+            "kind": "entities", "observation_id": self.row("entities", "e1")["id"], "action": "create",
+            "target_kind": "entity", "target_id": expected,
+        }
+        association = commit_association(preview_association(command, self.path), self.path)
+        acceptance = str(uuid4())
+        insert = """INSERT INTO reconciliation_acceptances
+            (id, kind, entity_association_id, operands, accepted_at) VALUES (?, ?, ?, ?, ?)"""
+        timestamp = "2026-12-06T12:00:00+00:00"
+        operands = b'[1,[["text","light.expected"],["text","light.observed"]]]'
+
+        with self.assertRaisesRegex(sqlite3.IntegrityError, "Invalid reconciliation acceptance relationship"):
+            with connect(self.path, write=True) as db:
+                db.execute(insert, (str(uuid4()), "entity_name", association, operands, timestamp))
+        with connect(self.path, write=True) as db:
+            db.execute(insert, (acceptance, "entity_id", association, operands, timestamp))
+            with self.assertRaises(sqlite3.IntegrityError):
+                db.execute(insert, (str(uuid4()), "entity_id", association, operands, timestamp))
+            with self.assertRaisesRegex(sqlite3.IntegrityError, "immutable"):
+                db.execute("UPDATE reconciliation_acceptances SET id=? WHERE id=?", (str(uuid4()), acceptance))
+
+        self.assertEqual(initialize(self.path), 8)
+        with connect(self.path) as db:
+            self.assertEqual(db.execute("SELECT id FROM reconciliation_acceptances").fetchone()[0], acceptance)
+        command.update(action="remove", target_kind=None, target_id=None)
+        commit_association(preview_association(command, self.path), self.path)
+        with connect(self.path) as db:
+            self.assertIsNone(db.execute("SELECT id FROM reconciliation_acceptances").fetchone())
+            self.assertTrue(db.execute("SELECT id FROM expected_entities WHERE id=?", (expected,)).fetchone())
 
     def test_registration_and_association_commit_together_and_roll_back_together(self):
         self.publish()

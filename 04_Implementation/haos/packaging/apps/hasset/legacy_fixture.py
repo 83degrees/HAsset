@@ -2,7 +2,10 @@
 
 
 def drop_empty_observation_tables(db):
-    """Remove the unpopulated schema 7 layer from a disposable fixture copy."""
+    """Remove empty reconciliation and observation data from a disposable copy."""
+    if db.execute("SELECT 1 FROM reconciliation_acceptances LIMIT 1").fetchone():
+        raise AssertionError("Legacy test fixture has reconciliation acceptances")
+    db.execute("DROP TABLE reconciliation_acceptances")
     tables = db.execute(
         "SELECT name FROM sqlite_schema WHERE type='table' AND name GLOB 'ha_*'"
     ).fetchall()
