@@ -4,6 +4,7 @@ from collections.abc import Callable
 from dataclasses import asdict
 import json
 from pathlib import Path
+from tempfile import gettempdir
 import re
 import secrets
 import sqlite3
@@ -13,6 +14,7 @@ from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 from werkzeug.wrappers import Response
 from .asset_routes import register_asset_routes
 from .entity_routes import register_entity_routes
+from .excel_routes import register_excel_routes
 from .group_routes import register_group_routes
 from .catalogue import Catalogue, REGISTER_LABELS, ValidationError
 from .database import DATABASE_PATH, SCHEMA_VERSION, DatabaseError, connect, read_initialized_at
@@ -99,10 +101,7 @@ def create_app(build=None, *, database_path: Path = DATABASE_PATH):
 
     app.jinja_env.globals["csrf_token"] = csrf_token
 
-    @app.before_request
-    def protect_writes():
-        if request.method != "POST":
-            return None
+    def check_csrf():
         supplied = request.form.get("_csrf", "")
         if (
             not supplied
@@ -110,6 +109,7 @@ def create_app(build=None, *, database_path: Path = DATABASE_PATH):
             or not secrets.compare_digest(supplied, session.get("_csrf", ""))
         ):
             abort(403, description="The form expired. Reload the page and try again.")
+    def check_origin():
         for header in ("Origin", "Referer"):
             value = request.headers.get(header)
             if value:
@@ -130,6 +130,16 @@ def create_app(build=None, *, database_path: Path = DATABASE_PATH):
                     )
                 ):
                     abort(403, description="The request origin is not allowed.")
+
+    @app.before_request
+    def protect_writes():
+        if request.method != "POST":
+            return
+        check_origin()
+        # Upload takes a parser reservation and sets its request-specific size
+        # limit before Flask reads its multipart CSRF field.
+        if request.endpoint != "excel_upload":
+            check_csrf()
 
     @app.errorhandler(DatabaseError)
     @app.errorhandler(sqlite3.Error)
@@ -185,6 +195,10 @@ def create_app(build=None, *, database_path: Path = DATABASE_PATH):
 
     register_ha_routes(app, database_path, page_context, completed, load_confirmation, sign_context)
     register_asset_routes(app, database_path, page_context, completed, bind_preview, load_confirmation)
+    stage_path = (
+        Path(gettempdir()) / "hasset-excel-staging" if build is None else database_path.parent / "excel-stages"
+    )
+    register_excel_routes(app, database_path, page_context, identity.get("version"), stage_path, check_csrf, check_origin)
 
     def confirmation(label, back, *, error=None):
         return render_template(

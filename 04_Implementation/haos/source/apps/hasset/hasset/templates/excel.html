@@ -1,0 +1,93 @@
+
+{% extends "shell.html" %}
+{% block document_policy %}
+  <meta name="referrer" content="same-origin">
+{% endblock %}
+{% block content %}
+<p><a href="{{ url_for('page', section='settings') }}">Settings</a></p>
+{% if error %}<p class="errors" role="alert">{{ error }}</p>{% endif %}
+{% if receipt %}
+<h2>Import committed</h2>
+<p role="status">Receipt {{ receipt.id }} · {{ receipt.filename }} · {{ receipt.committed_at }}</p>
+<p>{{ receipt.created_count }} created, {{ receipt.updated_count }} updated, {{ receipt.retired_count }} retired,
+  {{ receipt.reactivated_count }} reactivated, {{ receipt.added_count }} memberships added,
+  {{ receipt.removed_count }} memberships removed, {{ receipt.induced_count }} dependent changes.</p>
+{% elif stage %}
+<h2>Upload review</h2>
+{% if diagnostics %}
+<div class="table-wrap">
+<table><thead><tr><th>Worksheet</th><th>Row</th><th>Field</th><th>Severity</th><th>Reason</th></tr></thead>
+<tbody>{% for entry in diagnostics[:100] %}
+<tr><td>{{ entry.worksheet }}</td><td>{{ entry.row or '' }}</td><td>{{ entry.field }}</td>
+<td>{{ entry.severity }}</td><td>{{ entry.reason }}</td></tr>
+{% endfor %}</tbody></table>
+</div>
+{% if diagnostics|length > 100 %}<p>The Validation Report contains all {{ diagnostics|length }} diagnostics.</p>{% endif %}
+<form method="post" action="{{ url_for('excel_diagnostics') }}">
+  <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+  <input type="hidden" name="stage" value="{{ stage }}">
+  <button>Download Validation Report</button>
+</form>
+{% endif %}
+{% if review %}
+<p>{{ review.counts.created }} created, {{ review.counts.updated }} updated, {{ review.counts.retired }} retired,
+  {{ review.counts.reactivated }} reactivated, {{ review.counts.added }} memberships added,
+  {{ review.counts.removed }} memberships removed, {{ review.counts.induced }} dependent changes.</p>
+{% if review.observation_advisories %}
+<h3>Opposing observed identifier claims</h3>
+<ul>{% for identifier,kind in review.observation_advisories %}<li>{{ identifier }} ({{ kind }})</li>{% endfor %}</ul>
+{% endif %}
+{% if review.commands %}
+<h3>Catalogue commands</h3>
+<div class="table-wrap">
+<table><thead><tr><th>Worksheet</th><th>Row</th><th>Operation</th><th>Result</th></tr></thead>
+<tbody>{% for sheet,row,operation,label in review.commands %}
+<tr><td>{{ sheet }}</td><td>{{ row }}</td><td>{{ operation }}</td><td>{{ label or '' }}</td></tr>
+{% endfor %}</tbody></table>
+</div>
+{% endif %}
+{% if review.impacts %}
+<h3>Identifier and lifecycle effects</h3>
+<div class="table-wrap">
+<table><thead><tr><th>Record type</th><th>Before</th><th>After</th><th>Status</th></tr></thead>
+<tbody>{% for kind,identity,old,new,previous,status in review.impacts %}
+<tr><td>{{ kind }}</td><td>{{ old or '—' }}</td><td>{{ new or '—' }}</td><td>{{ status or '' }}</td></tr>
+{% endfor %}</tbody></table>
+</div>
+{% endif %}
+<form method="post" action="{{ url_for('excel_confirm') }}">
+  <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+  <input type="hidden" name="stage" value="{{ stage }}">
+  {% if review.warnings %}<label class="check"><input type="checkbox" name="acknowledge" value="yes" required> I’ve reviewed the warnings</label>{% endif %}
+  <button>Confirm import</button>
+</form>
+{% endif %}
+{% endif %}
+{% if stage %}
+<form method="post" action="{{ url_for('excel_cancel') }}">
+  <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+  <input type="hidden" name="stage" value="{{ stage }}">
+  <button>{{ 'Close receipt' if receipt else 'Cancel import' }}</button>
+</form>
+{% else %}
+<h2>Import a Catalogue</h2>
+<form method="post" action="{{ url_for('excel_upload') }}" enctype="multipart/form-data">
+  <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+  <label>Catalogue workbook <input type="file" name="workbook" accept=".xlsx" required></label>
+  <button>Upload for review</button>
+</form>
+{% endif %}
+<h2>Download workbooks</h2>
+<form method="post" action="{{ url_for('excel_template') }}">
+  <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+  <button>Download Catalogue template</button>
+</form>
+<form method="post" action="{{ url_for('excel_catalogue') }}">
+  <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+  <button>Download current Catalogue</button>
+</form>
+<form method="post" action="{{ url_for('excel_analysis') }}">
+  <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+  <button>Download Analysis report</button>
+</form>
+{% endblock %}

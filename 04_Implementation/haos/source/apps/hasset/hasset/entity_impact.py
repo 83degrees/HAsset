@@ -4,6 +4,7 @@ from collections import defaultdict
 from datetime import UTC, datetime
 from uuid import uuid4
 
+from .catalogue_audit import entity_event
 from .catalogue import DOMAIN_CODE, ValidationError
 from .group_impact import OBJECT_ID, finish_groups, plan_group_impact, stage_groups
 from .ha_catalogue_impact import association_dependency
@@ -202,7 +203,7 @@ def stage_entities(db, plan):
     stage_groups(db, plan["groups"])
 
 
-def finish_entities(db, plan, *, definition_id=None, now=None):
+def finish_entities(db, plan, *, definition_id=None, now=None, entity_id_for=None):
     now = now or datetime.now(UTC).isoformat()
     for row in plan["changes"]:
         entity_id = row["id"]
@@ -210,8 +211,8 @@ def finish_entities(db, plan, *, definition_id=None, now=None):
             db.execute("DELETE FROM expected_entities WHERE id=?", (entity_id,))
             db.execute("DELETE FROM expected_entity_identifiers WHERE asset_entity_id=?", (entity_id,))
         elif row["event"] == "created":
-            entity_id = str(uuid4())
             owner = definition_id if row["definition_id"] == "new" else row["definition_id"]
+            entity_id = entity_id_for(row["asset_id"], owner) if entity_id_for else str(uuid4())
             db.execute("INSERT INTO expected_entity_identities VALUES (?,?,?,?)",
                        (entity_id, row["asset_id"], owner, now))
             db.execute(
@@ -234,8 +235,7 @@ def finish_entities(db, plan, *, definition_id=None, now=None):
                     "UPDATE expected_entity_identifiers SET expected_entity_id=? WHERE asset_entity_id=?",
                     (row["new"], entity_id),
                 )
-        db.execute("INSERT INTO expected_entity_events VALUES (?,?,?,?,?,?,?)",
-                   (entity_id, row["revision"], row["event"], row["cause"], now, row["old"], row["new"]))
+        entity_event(db, entity_id, row["revision"], row["event"], row["cause"], now, row["old"], row["new"])
     finish_groups(db, plan["groups"], now)
 
 

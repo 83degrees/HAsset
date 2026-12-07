@@ -1,10 +1,28 @@
 // Synthetic browser check. Requires Playwright and a throwaway TLS keypair.
 // Set ASTV_LAN_IPV4 to a private IPv4 address assigned to this test host.
 const assert = require("node:assert/strict");
-const { spawn } = require("node:child_process");
+const { spawn, spawnSync } = require("node:child_process");
 const path = require("node:path");
 const readline = require("node:readline");
 const { chromium, webkit } = require(process.env.ASTV_PLAYWRIGHT || "playwright");
+
+let excelFixture;
+function catalogueFixture() {
+  if (excelFixture) return excelFixture;
+  const result = spawnSync(process.env.ASTV_PY, ["-B", "-c", [
+    "import sys",
+    "from hasset.excel_workbooks import write_catalogue",
+    "with write_catalogue({'Domains': [('Create', None, None, 'excel_fixture_domain', 'Excel fixture Domain', None)]}) as stream:",
+    "    sys.stdout.buffer.write(stream.read())",
+  ].join("\n")], { maxBuffer: 1024 * 1024 });
+  if (result.status !== 0) throw new Error(result.stderr.toString());
+  excelFixture = {
+    name: "Fixture.xlsx",
+    mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    buffer: result.stdout,
+  };
+  return excelFixture;
+}
 
 async function exercise(browser, mode, scheme, host) {
   const fixture = spawn(process.env.ASTV_PY, [
@@ -130,6 +148,15 @@ async function exercise(browser, mode, scheme, host) {
           assert.equal(blocked.status(), 403);
           assert.equal(blocked.evidence.session_cookie, false);
         }
+        await page.reload();
+        await frame.getByRole("navigation", { name: "Sections" }).getByRole("link", { name: "Settings", exact: true }).click();
+        await frame.getByRole("link", { name: "Excel interchange", exact: true }).click();
+        await earlyPolicy("Excel interchange");
+        await frame.getByLabel("Catalogue workbook").setInputFiles(catalogueFixture());
+        const excel = await post("/excel/upload", () =>
+          frame.getByRole("button", { name: "Upload for review" }).click());
+        assert.equal(excel.status(), 403);
+        assert.equal(excel.evidence.session_cookie, false);
       }
       return `Origin ${originClass}; Secure cookie available to URL: ${hasStoredSessionCookie}; no cookie sent; CSRF rejected the write and register stayed empty`;
     }
@@ -475,7 +502,18 @@ async function exercise(browser, mode, scheme, host) {
       await earlyPolicy("Confirm asset change");
       assert.equal((await post("/assets/confirm", confirmAsset)).status(), 303);
       await frame.getByText("No physical assets match these filters.").waitFor();
-      return `Origin ${originClass}; Settings, Domains, Models, Definitions, Physical Assets, Groups, membership, observed refresh, scoping, stale association, reconciliation acceptance and withdrawal, and continuity passed`;
+      await frame.getByRole("navigation", { name: "Sections" }).getByRole("link", { name: "Settings", exact: true }).click();
+      await frame.getByRole("link", { name: "Excel interchange", exact: true }).click();
+      await earlyPolicy("Excel interchange");
+      await frame.getByLabel("Catalogue workbook").setInputFiles(catalogueFixture());
+      assert.equal((await post("/excel/upload", () =>
+        frame.getByRole("button", { name: "Upload for review" }).click())).status(), 303);
+      await frame.getByRole("heading", { name: "Upload review" }).waitFor();
+      assert.equal((await post("/excel/confirm", () =>
+        frame.getByRole("button", { name: "Confirm import", exact: true }).click())).status(), 303);
+      await frame.getByRole("heading", { name: "Import committed" }).waitFor();
+      await frame.getByText("Fixture.xlsx", {exact: false}).waitFor();
+      return `Origin ${originClass}; Settings, Domains, Models, Definitions, Physical Assets, Groups, membership, observed refresh, scoping, stale association, reconciliation acceptance and withdrawal, continuity, and Excel import passed`;
     }
     return `Origin ${originClass}; Secure cookie sent; CRUD and cleanup passed`;
   } finally {

@@ -523,7 +523,7 @@ class DiscoveryTests(unittest.TestCase):
             with self.assertRaisesRegex(sqlite3.IntegrityError, "immutable"):
                 db.execute("UPDATE reconciliation_acceptances SET id=? WHERE id=?", (str(uuid4()), acceptance))
 
-        self.assertEqual(initialize(self.path), 8)
+        self.assertEqual(initialize(self.path), SCHEMA_VERSION)
         with connect(self.path) as db:
             self.assertEqual(db.execute("SELECT id FROM reconciliation_acceptances").fetchone()[0], acceptance)
         command.update(action="remove", target_kind=None, target_id=None)

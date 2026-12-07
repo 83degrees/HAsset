@@ -1,5 +1,6 @@
 """Models, typed values and device-class identifier masks."""
 
+from contextlib import nullcontext
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -8,8 +9,9 @@ import sqlite3
 from uuid import uuid4
 
 from .asset_impact import finish_asset_impact, plan_assets, snapshot_digest as _snapshot_digest, stage_assets
+from .catalogue_audit import model_created, model_identifier
 from .catalogue import Catalogue, ValidationError, decimal_bound, integer, text, translated
-from .database import DATABASE_PATH, connect
+from .database import DATABASE_PATH, connect, read_snapshot
 
 IDENTIFYING_TEXT = re.compile(r"[a-z0-9]{1,64}")
 FINAL_IDENTIFIER = re.compile(r"[a-z0-9]+(?:_?[a-z0-9]+)*")
@@ -194,7 +196,7 @@ class ModelCatalogue:
                 raise ValidationError("The mask sample does not produce a valid identifier.", "components")
             return result
 
-    def _replace_mask(self, db, device_class_id, components, revision=None):
+    def _replace_mask(self, db, device_class_id, components, revision=None, *, new_id=None):
         mask = db.execute(
             "SELECT * FROM device_class_model_masks WHERE device_class_id=?", (device_class_id,)
         ).fetchone()
@@ -205,7 +207,7 @@ class ModelCatalogue:
             db.execute("UPDATE device_class_model_masks SET revision=revision+1 WHERE id=?", (mask["id"],))
             mask_id = mask["id"]
         else:
-            mask_id = str(uuid4())
+            mask_id = new_id or str(uuid4())
             db.execute("INSERT INTO device_class_model_masks(id,device_class_id) VALUES (?,?)", (mask_id, device_class_id))
         for component in components:
             db.execute(
@@ -359,9 +361,8 @@ class ModelCatalogue:
         if collisions:
             raise ValidationError("Resolve these model identifier collisions before saving. " + " ".join(collisions))
 
-    def preview_mask(self, device_class_id, raw_components, revision=None):
-        with connect(self.path) as db:
-            db.execute("BEGIN")
+    def preview_mask(self, device_class_id, raw_components, revision=None, *, db=None):
+        with read_snapshot(self.path, db=db) as db:
             components = self._validate_mask(db, device_class_id, raw_components)
             mask = db.execute("SELECT * FROM device_class_model_masks WHERE device_class_id=?", (device_class_id,)).fetchone()
             if mask and integer(revision, "revision", 1) != mask["revision"]:
@@ -387,10 +388,10 @@ class ModelCatalogue:
             result["choices"] = [tuple(row) for row in db.execute(f"SELECT id,revision FROM device_class_attribute_choices WHERE attribute_definition_id IN ({placeholders}) ORDER BY id", attribute_ids)]
         return result
 
-    def commit_mask_preview(self, preview):
+    def commit_mask_preview(self, preview, *, db=None, new_id=None, entity_id_for=None):
         command = preview["command"]
         try:
-            with connect(self.path, write=True) as db:
+            with (connect(self.path, write=True) if db is None else nullcontext(db)) as db:
                 components = self._validate_mask(db, command["device_class_id"], command["components"])
                 mask = db.execute("SELECT * FROM device_class_model_masks WHERE device_class_id=?", (command["device_class_id"],)).fetchone()
                 if mask and mask["revision"] != integer(command.get("revision"), "revision", 1):
@@ -402,10 +403,10 @@ class ModelCatalogue:
                     raise ValidationError("The mask preview is stale. Review a refreshed preview.")
                 self._stage_model_identifiers(db, mapping)
                 stage_assets(db, assets)
-                self._replace_mask(db, command["device_class_id"], components, command.get("revision"))
+                self._replace_mask(db, command["device_class_id"], components, command.get("revision"), new_id=new_id)
                 changed = self._rekey(db, mapping)
                 preview["observation_evidence"] = (assets.get("entities") or {}).get("groups", {}).get("observation_evidence")
-                finish_asset_impact(db, assets)
+                finish_asset_impact(db, assets, entity_id_for=entity_id_for)
                 return changed
         except sqlite3.IntegrityError as error:
             raise translated(error) from None
@@ -424,7 +425,7 @@ class ModelCatalogue:
         now = datetime.now(UTC).isoformat()
         for row in changed:
             db.execute("UPDATE models SET generated_identifier=?,revision=revision+1 WHERE id=?", (row["new"], row["id"]))
-            db.execute("INSERT INTO model_identifier_history(id,model_id,prior_identifier,replaced_at) VALUES (?,?,?,?)", (str(uuid4()), row["id"], row["old"], now))
+            model_identifier(db, str(uuid4()), row["id"], row["old"], now)
         return len(changed)
 
     def _reference_plan(self, db, command):
@@ -473,17 +474,16 @@ class ModelCatalogue:
             "dependencies": dependencies, "assets": plan_assets(db, mapping),
         }
 
-    def preview_reference(self, command):
-        with connect(self.path) as db:
-            db.execute("BEGIN")
+    def preview_reference(self, command, *, db=None):
+        with read_snapshot(self.path, db=db) as db:
             result = self._reference_plan(db, command)
         return {"command": command, "changes": result["changes"],
                 "asset_changes": result["assets"]["changes"], "entity_plan": result["assets"]["entities"], "digest": _snapshot_digest(command, result)}
 
-    def commit_reference(self, preview):
+    def commit_reference(self, preview, *, db=None, entity_id_for=None):
         command = preview["command"]
         try:
-            with connect(self.path, write=True) as db:
+            with (connect(self.path, write=True) if db is None else nullcontext(db)) as db:
                 result = self._reference_plan(db, command)
                 if _snapshot_digest(command, result) != preview["digest"]:
                     raise ValidationError("This impact preview is stale. Review it again.")
@@ -498,7 +498,7 @@ class ModelCatalogue:
                     catalogue._save_register(command["kind"], command["values"], command["id"], impact_db=db)
                 changed = self._rekey(db, result["changes"])
                 preview["observation_evidence"] = (result["assets"].get("entities") or {}).get("groups", {}).get("observation_evidence")
-                finish_asset_impact(db, result["assets"])
+                finish_asset_impact(db, result["assets"], entity_id_for=entity_id_for)
                 return changed
         except sqlite3.IntegrityError as error:
             raise translated(error) from None
@@ -557,9 +557,8 @@ class ModelCatalogue:
         ]
         return dependencies
 
-    def preview(self, values, model_id=None):
-        with connect(self.path) as db:
-            db.execute("BEGIN")
+    def preview(self, values, model_id=None, *, db=None):
+        with read_snapshot(self.path, db=db) as db:
             candidate = self._candidate(db, values)
             current = db.execute("SELECT * FROM models WHERE id=?", (model_id,)).fetchone() if model_id else None
             if model_id and not current:
@@ -594,12 +593,12 @@ class ModelCatalogue:
         form["attributes"] = {key: value[1] for key, value in command["attributes"].items()}
         return form
 
-    def commit_preview(self, preview):
+    def commit_preview(self, preview, *, db=None, new_id=None, entity_id_for=None):
         command = preview["command"]
         model_id = command.get("model_id")
         form = self.form_from_command(command)
         try:
-            with connect(self.path, write=True) as db:
+            with (connect(self.path, write=True) if db is None else nullcontext(db)) as db:
                 candidate = self._candidate(db, form)
                 current = db.execute("SELECT * FROM models WHERE id=?", (model_id,)).fetchone() if model_id else None
                 if model_id and (not current or current["revision"] != integer(command.get("revision"), "revision", 1)):
@@ -616,28 +615,35 @@ class ModelCatalogue:
                 if current:
                     self._stage_model_identifiers(db, result)
                     stage_assets(db, assets)
-                    db.execute(
-                        "UPDATE models SET manufacturer_id=?,device_class_id=?,model_number=?,display_name=?,description=?,generated_identifier=?,revision=revision+1 WHERE id=?",
-                        (candidate["manufacturer_id"], candidate["device_class_id"], candidate["model_number"], candidate["display_name"], candidate["description"], candidate["generated_identifier"], model_id),
-                    )
-                    db.execute("DELETE FROM model_attribute_values WHERE model_id=?", (model_id,))
-                    if current["generated_identifier"] != candidate["generated_identifier"]:
-                        db.execute("INSERT INTO model_identifier_history(id,model_id,prior_identifier,replaced_at) VALUES (?,?,?,?)", (str(uuid4()), model_id, current["generated_identifier"], datetime.now(UTC).isoformat()))
-                else:
-                    model_id = str(uuid4())
-                    db.execute(
-                        "INSERT INTO models(id,manufacturer_id,device_class_id,model_number,display_name,description,generated_identifier) VALUES (?,?,?,?,?,?,?)",
-                        (model_id, candidate["manufacturer_id"], candidate["device_class_id"], candidate["model_number"], candidate["display_name"], candidate["description"], candidate["generated_identifier"]),
-                    )
-                for definition_id, (column, value) in candidate["attributes"].items():
-                    columns = {"text_value": None, "number_value": None, "boolean_value": None, "choice_id": None}
-                    columns[column] = value
-                    db.execute("INSERT INTO model_attribute_values(id,model_id,attribute_definition_id,text_value,number_value,boolean_value,choice_id) VALUES (?,?,?,?,?,?,?)", (str(uuid4()), model_id, definition_id, *columns.values()))
+                model_id = self._write_model(db, candidate, current, new_id=new_id)
                 preview["observation_evidence"] = (assets.get("entities") or {}).get("groups", {}).get("observation_evidence")
-                finish_asset_impact(db, assets)
+                finish_asset_impact(db, assets, entity_id_for=entity_id_for)
                 return model_id
         except sqlite3.IntegrityError as error:
             raise translated(error) from None
+
+    def _write_model(self, db, candidate, current, *, new_id=None):
+        model_id = current["id"] if current else None
+        if current:
+            db.execute(
+                "UPDATE models SET manufacturer_id=?,device_class_id=?,model_number=?,display_name=?,description=?,generated_identifier=?,revision=revision+1 WHERE id=?",
+                (candidate["manufacturer_id"], candidate["device_class_id"], candidate["model_number"], candidate["display_name"], candidate["description"], candidate["generated_identifier"], model_id),
+            )
+            db.execute("DELETE FROM model_attribute_values WHERE model_id=?", (model_id,))
+            if current["generated_identifier"] != candidate["generated_identifier"]:
+                model_identifier(db, str(uuid4()), model_id, current["generated_identifier"], datetime.now(UTC).isoformat())
+        else:
+            model_id = new_id or str(uuid4())
+            db.execute(
+                "INSERT INTO models(id,manufacturer_id,device_class_id,model_number,display_name,description,generated_identifier) VALUES (?,?,?,?,?,?,?)",
+                (model_id, candidate["manufacturer_id"], candidate["device_class_id"], candidate["model_number"], candidate["display_name"], candidate["description"], candidate["generated_identifier"]),
+            )
+            model_created(db, model_id)
+        for definition_id, (column, value) in candidate["attributes"].items():
+            columns = {"text_value": None, "number_value": None, "boolean_value": None, "choice_id": None}
+            columns[column] = value
+            db.execute("INSERT INTO model_attribute_values(id,model_id,attribute_definition_id,text_value,number_value,boolean_value,choice_id) VALUES (?,?,?,?,?,?,?)", (str(uuid4()), model_id, definition_id, *columns.values()))
+        return model_id
 
     def get(self, model_id):
         with connect(self.path) as db:

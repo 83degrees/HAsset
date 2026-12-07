@@ -106,8 +106,8 @@ class ObservationSchemaTests(unittest.TestCase):
                 initialize(self.database)
         self.assertEqual(self.database.read_bytes(), before)
 
-        self.assertEqual(initialize(self.database), 8)
-        self.assertEqual(initialize(self.database), 8)
+        self.assertEqual(initialize(self.database), SCHEMA_VERSION)
+        self.assertEqual(initialize(self.database), SCHEMA_VERSION)
         with closing(original(self.database)) as db:
             for table, rows in expected.items():
                 with self.subTest(table=table):
