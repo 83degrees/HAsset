@@ -33,6 +33,11 @@ class Finding:
     acceptance_id: str | None = None
     acceptance_note: str | None = None
     acceptance_date: str | None = None
+    prior_member_evidence: tuple[str, ...] = ()
+
+    @property
+    def pending_acceptance(self):
+        return self.status == "suspended" and self.acceptance_id is not None
 
     @property
     def identity(self):
@@ -236,7 +241,8 @@ class Snapshot:
         """)}
         self.expected = {
             "entity": {row["id"]: row for row in db.execute("""
-                SELECT e.*, e.expected_entity_id AS label, a.display_name AS asset_label
+                SELECT e.*, e.expected_entity_id AS label,
+                       coalesce(a.display_name,a.generated_identifier) AS asset_label
                 FROM expected_entities AS e JOIN physical_assets AS a ON a.id=e.asset_id
             """)},
             "group": {row["id"]: row for row in db.execute("SELECT *, display_name AS label FROM groups")},

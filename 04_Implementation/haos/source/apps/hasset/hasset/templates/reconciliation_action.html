@@ -7,8 +7,11 @@
   <dt>Expected record</dt><dd>{{ row.expected_label }}</dd>
   <dt>Observed record</dt><dd>{{ row.observed_label or '—' }}</dd>
   <dt>Comparison</dt><dd>{{ row.comparison }}</dd>
-  <dt>Expected</dt><dd>{{ row.expected_value or '—' }}</dd>
-  <dt>Observed</dt><dd>{{ row.observed_value or '—' }}</dd>
+  <dt>{{ 'Prior accepted expected value' if row.pending_acceptance else 'Expected' }}</dt><dd>{{ row.expected_value or '—' }}</dd>
+  <dt>{{ 'Prior accepted observed value' if row.pending_acceptance else 'Observed' }}</dt><dd>{{ row.observed_value or '—' }}</dd>
+  {% if row.pending_acceptance and row.prior_member_evidence %}
+  <dt>Prior accepted member evidence</dt><dd><ul>{% for member in row.prior_member_evidence %}<li>{{ member }}</li>{% endfor %}</ul></dd>
+  {% endif %}
   {% if row.reason %}<dt>Evidence</dt><dd>{{ row.reason }}</dd>{% endif %}
   {% if row.acceptance_note %}<dt>Acceptance note</dt><dd>{{ row.acceptance_note }}</dd>{% endif %}
 </dl>

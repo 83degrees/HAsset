@@ -65,15 +65,19 @@
       {% if row.observed_area %}<br>Observed area {{ row.observed_area }}{% endif %}
     </td>
     <td>{{ row.comparison }}{% if row.reason %}<br>{{ row.reason }}{% endif %}
+      {% if row.pending_acceptance and row.prior_member_evidence %}
+      <br>Prior accepted member evidence
+      {% for member in row.prior_member_evidence %}<br>{{ member }}{% endfor %}
+      {% endif %}
       {% if row.category == 'membership' and row.status == 'context' %}
       <br><a href="{{ url_for('reconciliation_index', category='entities', expected_kind='group', expected_id=row.expected_id, status='all') }}">Owner Entity finding</a>
       {% endif %}
     </td>
-    <td>{{ row.expected_value if row.expected_value is not none else '—' }}</td>
-    <td>{{ row.observed_value if row.observed_value is not none else '—' }}</td>
+    <td>{% if row.pending_acceptance %}Prior accepted expected value<br>{% endif %}{{ row.expected_value if row.expected_value is not none else '—' }}</td>
+    <td>{% if row.pending_acceptance %}Prior accepted observed value<br>{% endif %}{{ row.observed_value if row.observed_value is not none else '—' }}</td>
     <td>{{ row.classification | capitalize }} · {{ ('Outstanding' if row.status == 'open' else row.status | capitalize) }}
       {% if row.acceptance_id %}
-      <p>Accepted {{ row.acceptance_date }}{% if row.acceptance_note %}<br>{{ row.acceptance_note }}{% endif %}</p>
+      <p>{{ 'Pending acceptance recorded' if row.pending_acceptance else 'Accepted' }} {{ row.acceptance_date }}{% if row.acceptance_note %}<br>{{ row.acceptance_note }}{% endif %}</p>
       {% endif %}
       {% if row.kind and (row.status == 'open' or row.acceptance_id) %}
       <form method="post" action="{{ url_for('reconciliation_preview') }}">

@@ -664,6 +664,128 @@ class DiscoveryTests(unittest.TestCase):
         with connect(self.path) as db:
             self.assertIsNone(db.execute("SELECT id FROM reconciliation_acceptances").fetchone())
 
+    def create_reconciliation_group(self):
+        group_class = self.fixture.catalogue.save_register("group_classes", dict(code="gr", display_name="Group"))
+        controller = self.fixture.catalogue.save_register("controllers", dict(code="ct", display_name="Controller"))
+        groups = GroupCatalogue(self.path)
+        owner = groups.commit(groups.preview(dict(
+            kind="group", action="create", technical_id="expected", group_class_id=group_class,
+            controller_id=controller, domain_id=self.fixture.domain("group"), display_name="Expected Group",
+        )))
+        return groups, owner
+
+    def link_reconciliation_entity(self, native, kind, expected, action="create"):
+        return commit_association(preview_association(dict(
+            kind="entities", action=action, observation_id=self.row("entities", native)["id"],
+            target_kind=kind, target_id=expected,
+        ), self.path), self.path)
+
+    def test_previous_epoch_member_suspends_unassociated_extra_without_hiding_typed_outsider(self):
+        self.core.rows["config/entity_registry/list"][1]["config_entry_id"] = "lighting"
+        self.core.rest["group.house"] = GroupEvidence(("light.example", "light.disabled"), "state_entity_id")
+        member, _ = self.reconciliation_entity()
+        self.include("group")
+        groups, owner = self.create_reconciliation_group()
+        self.link_reconciliation_entity("e4", "group", owner)
+        other_asset = self.fixture.fixture.create(sequence=2)
+        outsider = next(row["id"] for row in self.fixture.rows() if row["asset_id"] == other_asset)
+        historical_uuid = self.row("entities", "e1")["id"]
+
+        declare_break(preview_break(self.path), declared_by="synthetic", path=self.path)
+        self.publish()
+        self.include("group")
+        self.include("lights")
+        self.link_reconciliation_entity("e4", "group", owner, "reassign")
+        self.link_reconciliation_entity("e2", "entity", outsider)
+        current_uuid = self.row("entities", "e1")["id"]
+        outsider_uuid = self.row("entities", "e2")["id"]
+        self.assertNotEqual(historical_uuid, current_uuid)
+
+        filters = {"expected_id": owner, "category": "membership", "status": "all"}
+        open_edges = findings_view(filters, self.path)["rows"]
+        extra = next(row for row in open_edges if row.observed_id == current_uuid)
+        self.assertEqual(extra.kind, "unexpected_direct_edge")
+        _, proof = action_preview("accept", extra.acceptance_key, self.path)
+        self.assertTrue(commit_action(proof, path=self.path))
+
+        groups.commit(groups.preview(dict(
+            kind="membership", group_id=owner, revision=groups.get(owner)["revision"],
+            members=[f"asset_entity:{member}"],
+        )))
+        rows = findings_view(filters, self.path)["rows"]
+        self.assertTrue(any(row.observed_id == historical_uuid and row.status == "suspended" for row in rows))
+        self.assertTrue(any(row.observed_id == current_uuid and row.status == "open" and row.classification == "incomplete" for row in rows))
+        self.assertTrue(any(row.observed_id == current_uuid and row.pending_acceptance for row in rows))
+        self.assertEqual([row.observed_id for row in rows if row.kind == "unexpected_direct_edge" and row.status == "open"],
+                         [outsider_uuid])
+
+        self.link_reconciliation_entity("e1", "entity", member, "reassign")
+        rows = findings_view(filters, self.path)["rows"]
+        self.assertTrue(any(row.observed_id == current_uuid and row.status == "matched" for row in rows))
+        self.assertFalse(any(row.acceptance_id for row in rows))
+        self.assertEqual([row.observed_id for row in rows if row.kind == "unexpected_direct_edge"], [outsider_uuid])
+
+        self.core.rows["config/entity_registry/list"].append(_entity("e5", "light.extra", "lights", entry="lighting"))
+        self.core.rest["group.house"] = GroupEvidence(("light.example", "light.disabled", "light.extra"), "state_entity_id")
+        self.publish()
+        unlinked_uuid = self.row("entities", "e5")["id"]
+        current = self.row("entities", "e1")
+        edit_scope("entities", [(current["id"], current["flag_revision"])], 1, self.path)
+        rows = findings_view(filters, self.path)["rows"]
+        self.assertTrue(any(row.observed_id == current_uuid and row.status == "suspended" for row in rows))
+        self.assertEqual({row.observed_id for row in rows if row.kind == "unexpected_direct_edge"}, {outsider_uuid, unlinked_uuid})
+
+    def test_pending_group_edges_keep_distinct_prior_evidence_and_withdrawal_instances(self):
+        self.core.rows["config/entity_registry/list"][1]["config_entry_id"] = "lighting"
+        for native in ("x1", "x2"):
+            self.core.rows["config/entity_registry/list"].append(_entity(native, f"light.{native}", "lights", entry="lighting"))
+        self.core.rest["group.house"] = GroupEvidence(("light.x1", "light.x2"), "state_entity_id")
+        first, _ = self.reconciliation_entity()
+        self.include("group")
+        second_asset = self.fixture.fixture.create(sequence=2)
+        second = next(row["id"] for row in self.fixture.rows() if row["asset_id"] == second_asset)
+        self.link_reconciliation_entity("e2", "entity", second)
+        groups, owner = self.create_reconciliation_group()
+        self.link_reconciliation_entity("e4", "group", owner)
+        groups.commit(groups.preview(dict(
+            kind="membership", group_id=owner, revision=groups.get(owner)["revision"],
+            members=[f"asset_entity:{first}", f"asset_entity:{second}"],
+        )))
+        filters = {"expected_id": owner, "category": "membership", "status": "all"}
+        for row in findings_view(filters, self.path)["rows"]:
+            self.assertIn(row.kind, ("missing_direct_edge", "unexpected_direct_edge"))
+            _, proof = action_preview("accept", row.acceptance_key, self.path)
+            self.assertTrue(commit_action(proof, path=self.path))
+
+        self.core.rest["group.house"] = GroupEvidence(None, "state_members_unavailable")
+        self.core.expansion["group.house"] = ["light.x1", "light.x2"]
+        self.publish()
+        pending = [row for row in findings_view(filters, self.path)["rows"] if row.pending_acceptance]
+        self.assertEqual(len(pending), 4)
+        self.assertEqual(len({row.identity for row in pending}), 4)
+        self.assertEqual(len({row.prior_member_evidence for row in pending}), 4)
+        self.assertEqual({row.kind for row in pending}, {"missing_direct_edge", "unexpected_direct_edge"})
+        for item in pending:
+            expected, observed = ("Present", "Absent") if item.kind == "missing_direct_edge" else ("Absent", "Present")
+            self.assertEqual((item.expected_value, item.observed_value), (expected, observed))
+            self.assertIsNone(item.acceptance_note)
+            preview, proof = action_preview("withdraw", item.acceptance_key, self.path)
+            self.assertTrue(preview.pending_acceptance)
+            self.assertEqual(preview.prior_member_evidence, item.prior_member_evidence)
+            self.assertEqual(proof["acceptance_id"], item.acceptance_id)
+
+        _, withdraw = action_preview("withdraw", pending[0].acceptance_key, self.path)
+        self.assertTrue(commit_action(withdraw, path=self.path))
+        self.assertEqual({row.acceptance_id for row in findings_view(filters, self.path)["rows"] if row.pending_acceptance},
+                         {item.acceptance_id for item in pending[1:]})
+
+        # A known inverse association change invalidates an extra even during Expanded coverage.
+        extra = next(item for item in pending[1:] if item.kind == "unexpected_direct_edge")
+        new_asset = self.fixture.fixture.create(sequence=3)
+        new_entity = next(row["id"] for row in self.fixture.rows() if row["asset_id"] == new_asset)
+        self.link_reconciliation_entity(extra.observed_identifier.removeprefix("light."), "entity", new_entity)
+        self.assertNotIn(extra.acceptance_id, {row.acceptance_id for row in findings_view(filters, self.path)["rows"]})
+
     def test_direct_membership_uses_typed_links_and_keeps_ambiguous_edges_incomplete(self):
         self.core.rest["group.house"] = GroupEvidence(("light.example", "light.source_only"), "state_entity_id")
         self.publish()
@@ -747,7 +869,7 @@ class DiscoveryTests(unittest.TestCase):
     def test_entity_device_consistency_is_a_discrepancy_and_reassignment_resolves_it(self):
         expected, _ = self.reconciliation_entity()
         owner = self.fixture.rows()[0]["asset_id"]
-        other = self.fixture.fixture.create(sequence=2, display_name="Other Asset")
+        other = self.fixture.fixture.create(sequence=2)
         self.include("bridge")
         child = self.row("devices", "child")
         command = dict(kind="devices", observation_id=child["id"], action="create", target_kind="asset", target_id=other)
@@ -757,7 +879,9 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(differences["counts"]["discrepancy"], 2)
         self.assertEqual(differences["counts"]["affected"], 1)
         row = next(row for row in differences["rows"] if row.kind == "entity_device_consistency")
-        self.assertEqual(row.observed_value, "Other Asset")
+        self.assertEqual(row.expected_value, self.fixture.assets.get(owner)["generated_identifier"])
+        self.assertEqual(row.observed_value, self.fixture.assets.get(other)["generated_identifier"])
+        self.assertNotEqual(row.expected_value, row.observed_value)
         _, proof = action_preview("accept", row.acceptance_key, self.path)
         self.assertTrue(commit_action(proof, path=self.path))
         command.update(action="remove", target_kind=None, target_id=None)
@@ -825,6 +949,23 @@ class DiscoveryTests(unittest.TestCase):
             }}).status_code, 403)
             self.assertEqual(client.post("/reconciliation/confirm", data=data, **ingress).status_code, 303)
             self.assertEqual(findings_view({"status": "accepted"}, self.path)["counts"]["accepted"], 1)
+            accepted = findings_view({"status": "accepted"}, self.path)["rows"][0]
+            observed_entity = self.row("entities", "e1")
+            edit_scope("entities", [(observed_entity["id"], observed_entity["flag_revision"])], 1, self.path)
+            listing = client.get("/reconciliation?status=suspended", **ingress).get_data(as_text=True)
+            self.assertIn("Prior accepted expected value", listing)
+            self.assertIn(accepted.expected_value, listing)
+            self.assertIn(accepted.observed_value, listing)
+            preview = client.post("/reconciliation/preview", data={
+                "_csrf": token, "action": "withdraw", "key": json.dumps(key),
+            }, **ingress)
+            self.assertEqual(preview.status_code, 200)
+            display = preview.get_data(as_text=True)
+            self.assertIn("Prior accepted observed value", display)
+            self.assertIn(accepted.observed_value, display)
+            signed = re.search(r'name="preview" value="([^"]+)"', display)[1]
+            self.assertEqual(client.post("/reconciliation/confirm", data={"_csrf": token, "preview": signed}, **ingress).status_code, 303)
+            self.assertFalse(any(row.pending_acceptance for row in findings_view({"status": "suspended"}, self.path)["rows"]))
             refresh.assert_not_called()
 
     def test_refresh_only_starts_on_authenticated_post_and_register_renders(self):

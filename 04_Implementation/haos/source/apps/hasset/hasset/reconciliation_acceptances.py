@@ -17,6 +17,10 @@ _KEY_WHERE = " AND ".join(f"{column} IS ?" for column in KEY_COLUMNS)
 _KEY_NAMES = ",".join(KEY_COLUMNS)
 _KEY_PARAMS = ",".join("?" for _ in KEY_COLUMNS)
 _MAX_NOTE = 2000
+_DESCRIPTIVE_FIELDS = {
+    "device_name": "Name", "device_manufacturer": "Manufacturer", "device_model": "Model",
+    "device_area": "Location", "entity_name": "Name",
+}
 
 
 class FindingChanged(Exception):
@@ -46,9 +50,23 @@ def mark_accepted(finding, acceptance, *, pending=False):
     )
 
 
+def _prior_values(kind, operands):
+    if kind in _DESCRIPTIVE_FIELDS:
+        return _DESCRIPTIVE_FIELDS[kind], "advisory", operands[-2][1], operands[-1][1]
+    if kind == "entity_id":
+        return "Entity ID", "discrepancy", operands[-2][1], operands[-1][1]
+    if kind == "entity_device_consistency":
+        return "Device consistency", "discrepancy", f"Asset UUID {operands[2][1]}", f"Asset UUID {operands[5][1]}"
+    if kind == MISSING_EDGE:
+        return "Missing direct member", "discrepancy", "Present", "Absent"
+    if kind == UNEXPECTED_EDGE:
+        return "Unexpected direct member", "discrepancy", "Absent", "Present"
+    return "Registry presence", "discrepancy", "Present", "Missing"
+
+
 def _pending(snapshot, acceptance):
     key = key_from_row(acceptance)
-    kind, device_link, entity_link, owner_link, _, _, _ = key
+    kind, device_link, entity_link, owner_link, membership_id, _, observed_member_id = key
     if device_link:
         for identity, observations in snapshot.devices.items():
             for observed in observations:
@@ -69,9 +87,27 @@ def _pending(snapshot, acceptance):
                 break
         else:
             return None
+    operands = tuple(json.loads(acceptance["operands"])[1])
+    comparison, classification, expected_value, observed_value = _prior_values(kind, operands)
+    evidence = ()
+    if kind == MISSING_EDGE:
+        expected_member_id, observed_member_id = operands[0][1], operands[1][1]
+        member = snapshot.observed.get(observed_member_id)
+        evidence = (f"Expected member UUID {expected_member_id}", f"HA Entity UUID {observed_member_id}")
+    elif kind == UNEXPECTED_EDGE:
+        member = snapshot.observed.get(observed_member_id)
+        evidence = (f"HA Entity UUID {observed_member_id}",)
+    if kind in (MISSING_EDGE, UNEXPECTED_EDGE):
+        base = replace(
+            base, observed_id=observed_member_id if member is not None else None,
+            observed_label=member["display_name"] if member is not None else None,
+            observed_identifier=member["entity_id"] if member is not None else None,
+        )
     return mark_accepted(replace(
-        base, comparison=kind.replace("_", " ").capitalize(), kind=kind, key=key[1:],
-        operands=tuple(json.loads(acceptance["operands"])[1]), reason="Pending reassessment",
+        base, comparison=comparison, classification=classification, kind=kind, key=key[1:],
+        expected_value=expected_value, observed_value=observed_value, operands=operands,
+        detail_id=membership_id or observed_member_id or acceptance["id"],
+        reason="Pending reassessment", prior_member_evidence=evidence,
     ), acceptance, pending=True)
 
 

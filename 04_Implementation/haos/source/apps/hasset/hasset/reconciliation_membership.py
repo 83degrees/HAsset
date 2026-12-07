@@ -84,7 +84,8 @@ def _direct(snapshot, base, owner, edges, actual_edges):
         if actual_id is not None:
             retained.add(actual_id)
         if outcome == "suspended":
-            ambiguous |= actual is None
+            # A retained link rules out other current UUIDs only in the active epoch.
+            ambiguous |= actual is None or actual["epoch"] != snapshot.capture["epoch"]
             yield replace(result, status="suspended", reason=reason)
             continue
         if outcome not in ("eligible", "missing"):

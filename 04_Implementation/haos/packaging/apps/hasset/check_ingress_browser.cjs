@@ -423,14 +423,27 @@ async function exercise(browser, mode, scheme, host) {
       assert.equal((await post("/reconciliation/confirm", () =>
         frame.getByRole("button", {name: "Accept difference"}).click())).status(), 303);
       await frame.getByText("Intentional browser fixture", {exact: false}).waitFor();
+
+      await frame.getByRole("link", {name: "HA Devices", exact: true}).click();
+      await frame.getByRole("checkbox", {name: "Select Child", exact: true}).check();
+      assert.equal((await post("/devices/scope", () =>
+        frame.getByRole("button", {name: "Review selected changes"}).click())).status(), 200);
+      assert.equal((await post("/devices/scope/confirm", () =>
+        frame.getByRole("button", {name: "Confirm scope change"}).click())).status(), 303);
+      await frame.getByRole("link", {name: "Reconciliation", exact: true}).click();
+      await frame.getByLabel("Status", {exact: true}).selectOption("suspended");
+      await frame.getByRole("button", {name: "Apply filters", exact: true}).click();
+      await frame.getByText("Prior accepted expected value", {exact: false}).waitFor();
       assert.equal((await post("/reconciliation/preview", () =>
         frame.getByRole("button", {name: "Review withdrawal"}).click())).status(), 200);
       await earlyPolicy("Confirm withdrawal");
+      await frame.getByText("Prior accepted observed value", {exact: true}).waitFor();
+      await frame.getByText("Landing", {exact: true}).waitFor();
       assert.equal((await post("/reconciliation/confirm", () =>
         frame.getByRole("button", {name: "Withdraw acceptance"}).click())).status(), 303);
       await frame.getByText("Acceptance withdrawn.", {exact: true}).waitFor();
-      await frame.getByRole("link", {name: identifier, exact: true}).first().click();
-      await frame.getByRole("link", {name: "Child (child)", exact: true}).click();
+      await frame.getByRole("link", {name: "HA Devices", exact: true}).click();
+      await frame.getByRole("link", {name: "Child", exact: true}).click();
       assert.equal((await post("/association", () =>
         frame.getByRole("button", {name: "Review disassociation", exact: true}).click())).status(), 200);
       assert.equal((await post("/association/confirm", () =>
