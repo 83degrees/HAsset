@@ -25,6 +25,13 @@ CROSS JOIN ha_refresh_control AS c
 _DEVICES = """
 SELECT d.*, coalesce(d.name_by_user,d.name,d.native_key) AS display_name, d.native_key AS identifier,
        f.excluded AS flag,f.revision AS flag_revision,
+       iscope.included AS integration_included,
+       CASE WHEN d.native_area_id IS NOT NULL THEN da.name ELSE parea.name END AS resolved_area_name,
+       CASE WHEN d.native_area_id IS NOT NULL THEN da.native_area_id ELSE parea.native_area_id END AS resolved_area_key,
+       coalesce(d.native_area_id,pa.native_area_id) AS effective_area_key,
+       CASE WHEN d.native_area_id IS NOT NULL THEN 'Device area'
+            WHEN pa.native_area_id IS NOT NULL THEN 'Parent area' END AS effective_area_source,
+       a.display_name AS linked_asset_name,
        i.name AS integration_name, entry.title AS entry_title,
        pa.name AS parent_name, link.id AS association_id, link.asset_id,
        a.generated_identifier AS expected_identifier, a.display_name AS expected_name,
@@ -59,6 +66,10 @@ LEFT JOIN physical_assets AS a ON a.id=link.asset_id
 _ENTITIES = """
 SELECT e.*, coalesce(e.name,e.original_name,e.entity_id) AS display_name, e.entity_id AS identifier,
        f.excluded AS flag,f.revision AS flag_revision,
+       iscope.included AS integration_included, d.flag AS attached_device_excluded,
+       d.presence AS attached_device_presence, d.asset_id AS device_asset_id,
+       d.association_id AS device_association_id,
+       coalesce(d.linked_asset_name,d.expected_identifier) AS device_asset_name,
        i.name AS integration_name, entry.title AS entry_title,
        d.display_name AS device_name,
        link.id AS association_id,link.expected_entity_id AS expected_uuid,link.group_id,
@@ -111,6 +122,13 @@ def observed(db, kind, identifier):
     return db.execute(
         _register(kind) + " SELECT * FROM records WHERE id=?", (identifier,)
     ).fetchone()
+
+
+def reconciliation_observations(db, kind):
+    """Return current-epoch records and any retained linked historical records."""
+    return db.execute(
+        _register(kind) + " SELECT * FROM records WHERE presence<>'Historical' OR association_id IS NOT NULL"
+    )
 
 
 def list_observed(db, kind, args):

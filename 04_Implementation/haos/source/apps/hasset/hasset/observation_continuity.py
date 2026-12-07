@@ -18,6 +18,7 @@ class ContinuityImpact:
     entity_count: int
     link_count: int
     in_flight_attempt_id: str | None
+    acceptance_ids: tuple[str, ...]
 
 
 def _read_impact(db):
@@ -34,12 +35,14 @@ def _read_impact(db):
     ).fetchone()
     if row is None:
         raise DatabaseError("Missing Home Assistant refresh control")
-    return ContinuityImpact(*row)
+    acceptance_ids = tuple(entry[0] for entry in db.execute("SELECT id FROM reconciliation_acceptances ORDER BY id"))
+    return ContinuityImpact(*row, acceptance_ids)
 
 
 def preview_break(path=DATABASE_PATH):
     """Describe the active observation epoch affected by a declaration."""
     with connect(path) as db:
+        db.execute("BEGIN")
         return _read_impact(db)
 
 

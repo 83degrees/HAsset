@@ -2,6 +2,7 @@
 
 from collections.abc import Callable
 from dataclasses import asdict
+import json
 from pathlib import Path
 import re
 import secrets
@@ -75,6 +76,7 @@ def create_app(build=None, *, database_path: Path = DATABASE_PATH):
     reference_signer = URLSafeTimedSerializer(app.secret_key, salt="hasset-reference-preview-v1")
 
     continuity_signer = URLSafeTimedSerializer(app.secret_key, salt="hasset-continuity-v1")
+    reconciliation_signer = URLSafeTimedSerializer(app.secret_key, salt="hasset-reconciliation-v1")
 
     def csrf_token():
         token = session.get("_csrf")
@@ -278,13 +280,75 @@ def create_app(build=None, *, database_path: Path = DATABASE_PATH):
             return show_continuity_impact("The confirmation expired. Review the current impact.")
         try:
             declare_break(
-                ContinuityImpact(**payload),
+                ContinuityImpact(**{**payload, "acceptance_ids": tuple(payload["acceptance_ids"])}),
                 declared_by=request.headers["X-Remote-User-ID"],
                 path=database_path,
             )
         except ContinuityPreviewChanged:
             return show_continuity_impact("The impact changed. Review it before confirming.")
         return completed("page", "Home Assistant continuity break recorded.", section="home-assistant")
+
+    @app.get("/reconciliation")
+    def reconciliation_index():
+        from .reconciliation import findings_view
+
+        return render_template(
+            "reconciliation.html",
+            **page_context("Reconciliation", active="reconciliation", view=findings_view(request.args, database_path)),
+        )
+
+    def show_reconciliation_action(action, key, error=None):
+        from .reconciliation_acceptances import FindingChanged, action_preview
+
+        try:
+            row, proof = action_preview(action, key, database_path)
+        except FindingChanged as changed:
+            return render_template(
+                "reconciliation_action.html",
+                **page_context("Reconciliation changed", active="reconciliation", error=str(changed)),
+            ), 409
+        csrf_token()
+        token = reconciliation_signer.dumps(sign_context(proof))
+        return render_template(
+            "reconciliation_action.html",
+            **page_context(
+                "Confirm acceptance" if action == "accept" else "Confirm withdrawal",
+                active="reconciliation", row=row, proof=proof, token=token, error=error,
+            ),
+        ), 409 if error else 200
+
+    @app.post("/reconciliation/preview")
+    def reconciliation_preview():
+        try:
+            key = json.loads(request.form.get("key", ""))
+        except ValueError:
+            abort(400, description="Reload the findings before reviewing this action.")
+        return show_reconciliation_action(request.form.get("action"), key)
+
+    @app.post("/reconciliation/confirm")
+    def reconciliation_confirm():
+        from .reconciliation_acceptances import FindingChanged, commit_action
+
+        try:
+            proof, expired = load_confirmation(reconciliation_signer)
+        except BadSignature:
+            abort(400, description="Open a new reconciliation preview before confirming.")
+        if expired:
+            return show_reconciliation_action(
+                proof["action"], proof["key"], "The confirmation expired. Review the current evidence.",
+            )
+        try:
+            changed = commit_action(
+                proof, note=request.form.get("note"), confirm_stale=request.form.get("confirm_stale") == "yes",
+                path=database_path,
+            )
+        except FindingChanged as error:
+            return show_reconciliation_action(proof["action"], proof["key"], str(error))
+        accepting = proof["action"] == "accept"
+        message = "Difference accepted." if accepting else "Acceptance withdrawn."
+        if not changed:
+            message = "The action was already completed."
+        return completed("reconciliation_index", message, status="accepted" if accepting else "open")
 
     @app.get("/")
     @app.get("/<section>")
