@@ -54,11 +54,38 @@ async function exercise(browser, mode, scheme, host) {
     const page = await context.newPage();
     page.setDefaultTimeout(8000);
     await page.goto(origin);
-    await page.locator('iframe[title="HAsset"]').evaluate(element => {
+    const fitFixtureFrame = () => page.locator('iframe[title="HAsset"]').evaluate(element => {
       element.style.width = "100%";
       element.style.height = "80vh";
     });
+    const reloadFixtureFrame = async () => {
+      await page.reload();
+      await fitFixtureFrame();
+    };
+    await fitFixtureFrame();
     const frame = page.frameLocator('iframe[title="HAsset"]');
+    const nav = frame.getByRole("navigation", { name: "Sections" });
+    const navToggle = frame.getByRole("button", { name: "Navigation", exact: true });
+    const openSection = async (destination, group) => {
+      if (process.env.ASTV_BASELINE !== "1" && page.viewportSize().width <= 672) {
+        await navToggle.waitFor();
+        if (await navToggle.getAttribute("aria-expanded") === "false") await navToggle.press("Enter");
+      }
+      await nav.waitFor();
+      if (group) {
+        const disclosure = nav.locator("summary").filter({ hasText: group });
+        if (process.env.ASTV_BASELINE === "1" && await disclosure.count() === 0) {
+          if (destination === "Observation") destination = "Home Assistant";
+        } else if (await disclosure.locator("..").getAttribute("open") === null) {
+          await disclosure.press("Enter");
+        }
+      }
+      const [document] = await Promise.all([
+        page.waitForEvent("framenavigated", { predicate: item => item.parentFrame() === page.mainFrame() }),
+        nav.getByRole("link", { name: destination, exact: true }).press("Enter"),
+      ]);
+      await document.waitForLoadState("domcontentloaded");
+    };
     const post = async (suffix, action) => {
       const [line, destination] = await Promise.all([
         nextLine(),
@@ -70,6 +97,27 @@ async function exercise(browser, mode, scheme, host) {
       await destination.waitForLoadState("domcontentloaded");
       return { evidence, status: () => evidence.status, text: () => destination.locator("body").innerText() };
     };
+    if (scheme === "https" && mode === "core-policy" && process.env.ASTV_BASELINE !== "1") {
+      const catalogue = nav.locator("summary").filter({ hasText: "Catalogue" });
+      const main = frame.getByRole("main");
+      const before = await main.boundingBox();
+      await catalogue.press("Enter");
+      await nav.getByRole("link", { name: "Models", exact: true }).waitFor();
+      assert.deepEqual(await main.boundingBox(), before);
+      await catalogue.press("Escape");
+      await nav.getByRole("link", { name: "Models", exact: true }).waitFor({ state: "hidden" });
+      assert(await catalogue.evaluate(element => element.ownerDocument.activeElement === element));
+
+      await page.setViewportSize({ width: 390, height: 850 });
+      await navToggle.waitFor();
+      const narrowBefore = await main.boundingBox();
+      await navToggle.press("Enter");
+      await nav.getByRole("link", { name: "Settings", exact: true }).waitFor();
+      assert.deepEqual(await main.boundingBox(), narrowBefore);
+      await navToggle.press("Escape");
+      await nav.waitFor({ state: "hidden" });
+      await page.setViewportSize({ width: 1280, height: 720 });
+    }
     const form = frame.locator("#form");
     const earlyPolicy = async heading => {
       await frame.getByRole("heading", { name: heading, exact: true }).waitFor();
@@ -103,42 +151,44 @@ async function exercise(browser, mode, scheme, host) {
     if (scheme === "http" && !hasSessionCookie) {
       assert.equal(response.status(), 403);
       assert.match(await response.text(), /The form expired/);
-      await page.reload();
+      await reloadFixtureFrame();
+      if (!baseline) await frame.getByRole("link", {name: "Cancel", exact: true}).click();
       await frame.getByText("No records match this view.").waitFor();
       if (!baseline && mode === "core-policy") {
-        await frame.getByRole("link", { name: "Physical Assets", exact: true }).click();
+        await openSection("Physical Assets", "Catalogue");
         await frame.getByRole("link", { name: "Add physical asset" }).click();
         await earlyPolicy("Add physical asset");
         const asset = await post("/assets/preview", () =>
           form.getByRole("button", { name: "Suggest a sequence" }).click());
         assert.equal(asset.status(), 403);
         assert.match(await asset.text(), /The form expired/);
-        await page.reload();
-        await frame.getByRole("navigation", { name: "Sections" }).getByRole("link", { name: "Settings", exact: true }).click();
+        await reloadFixtureFrame();
+        await openSection("Settings");
         await frame.getByRole("link", { name: "Domains", exact: true }).click();
+        await frame.getByRole("link", {name: "Add record", exact: true}).click();
         await earlyPolicy("Domains");
         await form.getByRole("textbox", { name: /^Code/ }).fill("binary_sensor");
         await form.getByRole("textbox", { name: "Display name" }).fill("HTTP fixture");
         const domain = await post("/domains/save", save);
         assert.equal(domain.status(), 403);
         assert.match(await domain.text(), /The form expired/);
-        await page.reload();
-        await frame.getByRole("link", { name: "Groups", exact: true }).click();
+        await reloadFixtureFrame();
+        await openSection("Groups", "Catalogue");
         await frame.getByRole("link", { name: "Add Group", exact: true }).click();
         await earlyPolicy("Add Group");
         const rejected = await post("/groups/new", () => form.evaluate(element => element.submit()));
         assert.equal(rejected.status(), 403);
         assert.match(await rejected.text(), /The form expired/);
-        await page.reload();
-        await frame.getByRole("link", {name: "Home Assistant", exact: true}).click();
+        await reloadFixtureFrame();
+        await openSection("Observation", "Home Assistant");
         await earlyPolicy("Home Assistant");
         const refresh = await post("/home-assistant/refresh", () =>
           frame.getByRole("button", {name: "Refresh from Home Assistant"}).click());
         assert.equal(refresh.status(), 403);
         assert.match(await refresh.text(), /The form expired/);
         for (const route of ["preview", "confirm"]) {
-          await page.reload();
-          await frame.getByRole("link", {name: "Home Assistant", exact: true}).click();
+          await reloadFixtureFrame();
+          await openSection("Observation", "Home Assistant");
           await earlyPolicy("Home Assistant");
           const blocked = await post('/reconciliation/' + route, () =>
             frame.locator('form[action$="/home-assistant/refresh"]').evaluate((element, suffix) => {
@@ -148,8 +198,8 @@ async function exercise(browser, mode, scheme, host) {
           assert.equal(blocked.status(), 403);
           assert.equal(blocked.evidence.session_cookie, false);
         }
-        await page.reload();
-        await frame.getByRole("navigation", { name: "Sections" }).getByRole("link", { name: "Settings", exact: true }).click();
+        await reloadFixtureFrame();
+        await openSection("Settings");
         await frame.getByRole("link", { name: "Excel interchange", exact: true }).click();
         await earlyPolicy("Excel interchange");
         await frame.getByLabel("Catalogue workbook").setInputFiles(catalogueFixture());
@@ -165,7 +215,8 @@ async function exercise(browser, mode, scheme, host) {
       assert.equal(response.status(), 403);
       assert.match(await response.text(), /The request origin is not allowed/);
       if (mode === "origin-only") assert.equal(referrerClass, "origin");
-      await page.reload();
+      await reloadFixtureFrame();
+      if (!baseline) await frame.getByRole("link", {name: "Cancel", exact: true}).click();
       await frame.getByText("No records match this view.").waitFor();
       return `Origin ${originClass}; Secure cookie sent; origin guard rejected valid-token POST and register stayed empty`;
     }
@@ -185,10 +236,10 @@ async function exercise(browser, mode, scheme, host) {
     assert.equal((await post("/controllers/delete", () => confirm.click())).status(), 303);
     await frame.getByText("No records match this view.").waitFor();
     if (!baseline && mode === "core-policy" && scheme === "https") {
-      await frame.getByRole("link", { name: "Models", exact: true }).click();
+      await openSection("Models", "Catalogue");
       await frame.getByRole("link", { name: "Add model" }).click();
-      await form.locator('[name="manufacturer_id"]').selectOption({ label: "Browser fixture (-100–100)" });
-      await form.locator('[name="device_class_id"]').selectOption({ label: "Browser class" });
+      await form.locator('[name="manufacturer_id"]').selectOption({ label: "test · Browser fixture (-100–100)" });
+      await form.locator('[name="device_class_id"]').selectOption({ label: "class · Browser class" });
       await form.locator('[name="model_number"]').fill("101");
       await form.locator('[name="display_name"]').fill("Browser model");
       assert.equal((await post("/models/preview", () =>
@@ -199,7 +250,10 @@ async function exercise(browser, mode, scheme, host) {
       assert.equal(invalid.status(), 400);
       assert.match(await invalid.text(), /outside the manufacturer/);
       assert.equal(await form.getByLabel("Fixture switch (required)").inputValue(), "0");
+      await form.locator('[name="model_number"]').fill("2");
       await form.locator('[name="model_number"]').fill("1");
+      await frame.getByText("Proposed identifier classtest1", {exact: true}).waitFor();
+      assert.equal(await form.getByLabel("Fixture switch (required)").inputValue(), "0");
       const preview = await post("/models/preview", review);
       assert.equal(preview.status(), 200);
       assert.equal(preview.evidence.origin, "same-origin");
@@ -212,8 +266,8 @@ async function exercise(browser, mode, scheme, host) {
       assert.equal((await post("/delete", () => form.getByRole("button", { name: "Confirm deletion" }).click())).status(), 303);
       await frame.getByText("No models match this view.").waitFor();
       await frame.getByRole("link", { name: "Add model" }).click();
-      await form.locator('[name="manufacturer_id"]').selectOption({ label: "Browser fixture (-100–100)" });
-      await form.locator('[name="device_class_id"]').selectOption({ label: "Browser class" });
+      await form.locator('[name="manufacturer_id"]').selectOption({ label: "test · Browser fixture (-100–100)" });
+      await form.locator('[name="device_class_id"]').selectOption({ label: "class · Browser class" });
       await form.locator('[name="model_number"]').fill("2");
       await form.locator('[name="display_name"]').fill("Rename fixture");
       await form.getByRole("button", { name: "Load fields" }).focus();
@@ -228,7 +282,7 @@ async function exercise(browser, mode, scheme, host) {
       await frame.getByRole("cell", { name: "classtestn2", exact: true }).waitFor();
       assert.equal((await post("/models/confirm", commit)).status(), 303);
       await frame.locator("main li").filter({ hasText: "classtest2" }).waitFor();
-      await frame.getByRole("navigation", { name: "Sections" }).getByRole("link", { name: "Settings", exact: true }).click();
+      await openSection("Settings");
       await frame.getByRole("link", { name: "Device classes", exact: true }).click();
       await frame.getByRole("link", { name: "Asset sequence suffix" }).click();
       await earlyPolicy("Asset sequence suffix");
@@ -241,10 +295,13 @@ async function exercise(browser, mode, scheme, host) {
       await earlyPolicy("Confirm asset sequence suffix");
       const confirmAsset = () => form.getByRole("button", { name: "Confirm change" }).click();
       assert.equal((await post("/assets/confirm", confirmAsset)).status(), 303);
-      await frame.getByRole("link", { name: "Physical Assets", exact: true }).click();
+      await openSection("Physical Assets", "Catalogue");
       await frame.getByRole("link", { name: "Add physical asset" }).click();
       await earlyPolicy("Add physical asset");
-      await form.getByLabel("Model", { exact: true }).selectOption({ label: "classtestn2 · Rename fixture" });
+      await frame.getByText("Find model", {exact: true}).press("Enter");
+      await frame.getByRole("searchbox", {name: "Search model", exact: true}).fill("classtestn2");
+      await frame.getByRole("searchbox", {name: "Search model", exact: true}).press("Enter");
+      await frame.getByText(/Proposed identifier classtestn2/).waitFor();
       await form.getByRole("textbox", { name: "Sequence", exact: true }).fill("0");
       const reviewAsset = () => form.getByRole("button", { name: "Review change" }).click();
       assert.equal((await post("/assets/preview", reviewAsset)).status(), 400);
@@ -260,7 +317,7 @@ async function exercise(browser, mode, scheme, host) {
       assert.equal(await frame.locator('td[data-label="Proposed identifier"]').innerText(), identifier);
       assert.equal((await post("/assets/confirm", confirmAsset)).status(), 303);
       await frame.getByRole("heading", { name: identifier, exact: true }).waitFor();
-      await frame.getByRole("navigation", { name: "Sections" }).getByRole("link", { name: "Settings", exact: true }).click();
+      await openSection("Settings");
       await frame.getByRole("link", { name: "Device classes", exact: true }).click();
       await frame.getByRole("link", { name: "Asset sequence suffix" }).click();
       await form.getByLabel("Minimum digit width").fill("1");
@@ -269,7 +326,7 @@ async function exercise(browser, mode, scheme, host) {
       await earlyPolicy("Confirm asset sequence suffix");
       await frame.getByText("1 affected physical asset.", { exact: true }).waitFor();
       assert.equal((await post("/assets/confirm", confirmAsset)).status(), 303);
-      await frame.getByRole("link", { name: "Physical Assets", exact: true }).click();
+      await openSection("Physical Assets", "Catalogue");
       await frame.getByRole("link", { name: identifier, exact: true }).click();
       await page.setViewportSize({ width: 390, height: 850 });
       await frame.getByRole("link", { name: "Edit descriptive details" }).click();
@@ -277,23 +334,26 @@ async function exercise(browser, mode, scheme, host) {
       await form.getByLabel("Location").fill("Synthetic shelf");
       assert.equal((await post("/save", () => form.getByRole("button", { name: "Save details" }).click())).status(), 303);
       await frame.getByText("Synthetic shelf", { exact: true }).waitFor();
+      await frame.locator('summary[aria-label="Asset actions"]').press("Enter");
       await frame.getByRole("link", { name: "Retire asset", exact: true }).click();
       await earlyPolicy("Retire asset");
       assert.equal((await post("/save", () => form.getByRole("button", { name: "Confirm retirement" }).click())).status(), 303);
+      await frame.locator('summary[aria-label="Asset actions"]').press("Enter");
       await frame.getByRole("link", { name: "Reactivate asset" }).click();
       await earlyPolicy("Reactivate asset");
       assert.equal((await post("/assets/preview", reviewAsset)).status(), 200);
       await earlyPolicy("Confirm asset change");
       assert.equal((await post("/assets/confirm", confirmAsset)).status(), 303);
-      await frame.getByRole("navigation", { name: "Sections" }).getByRole("link", { name: "Settings", exact: true }).click();
+      await openSection("Settings");
       await frame.getByRole("link", { name: "Domains", exact: true }).click();
+      await frame.getByRole("link", {name: "Add record", exact: true}).click();
       await earlyPolicy("Domains");
       await form.getByRole("textbox", { name: /^Code/ }).fill("binary_sensor");
       await form.getByRole("textbox", { name: "Display name" }).fill("Browser Domain");
       const domainSaved = await post("/domains/save", save);
       assert.equal(domainSaved.status(), 303);
       assert.equal(domainSaved.evidence.origin, "same-origin");
-      await frame.getByRole("link", { name: "Models", exact: true }).click();
+      await openSection("Models", "Catalogue");
       const ownerLink = frame.locator('tbody a[href*="/models/"]:not([href$="/edit"])').filter({ hasText: "classtestn2" });
       const ownerPath = await ownerLink.getAttribute("href");
       await ownerLink.click();
@@ -322,12 +382,15 @@ async function exercise(browser, mode, scheme, host) {
       await frame.getByRole("link", { name: "View generated entities", exact: true }).click();
       const expected = "binary_sensor." + identifier + "__fixture";
       await frame.getByRole("link", { name: expected, exact: true }).click();
+      await frame.getByRole("tab", {name: "History", exact: true}).press("Enter");
       await frame.getByRole("heading", { name: "Identifier and lifecycle history" }).waitFor();
+      await frame.getByRole("tab", {name: "Details", exact: true}).press("Enter");
       assert.equal(await frame.locator('form[method="post"]').count(), 0);
-      const settings = () => frame.getByRole("navigation", { name: "Sections" }).getByRole("link", { name: "Settings", exact: true }).click();
+      const settings = () => openSection("Settings");
       const setReference = async (label, key, code, display) => {
         await settings();
         await frame.getByRole("link", { name: label, exact: true }).click();
+        await frame.getByRole("link", {name: "Add record", exact: true}).click();
         await earlyPolicy(label);
         await form.getByRole("textbox", { name: /^Code/ }).fill(code);
         await form.getByRole("textbox", { name: "Display name" }).fill(display);
@@ -337,7 +400,7 @@ async function exercise(browser, mode, scheme, host) {
       };
       await setReference("Group classes", "group_classes", "gr", "Browser Group class");
       await setReference("Controllers", "controllers", "ct", "Browser controller");
-      await frame.getByRole("link", { name: "Groups", exact: true }).click();
+      await openSection("Groups", "Catalogue");
       await frame.getByRole("link", { name: "Add Group", exact: true }).click();
       await earlyPolicy("Add Group");
       await form.getByLabel("Group class", { exact: true }).selectOption({ label: "Browser Group class · gr" });
@@ -394,12 +457,13 @@ async function exercise(browser, mode, scheme, host) {
       await earlyPolicy("Edit Group");
       await form.getByLabel("Display name", { exact: true }).fill("Changed Browser Group");
       assert.equal((await post("/edit", () => form.getByRole("button", { name: "Save or review changes" }).click())).status(), 303);
+      await frame.locator('summary[aria-label="Group actions"]').press("Enter");
       await frame.getByRole("link", { name: "Delete Group", exact: true }).click();
       await earlyPolicy("Delete Group");
       assert.equal((await post("/delete", reviewGroup)).status(), 200);
       await earlyPolicy("Confirm delete Group");
       assert.equal((await confirmGroup()).status(), 303);
-      const home = () => frame.getByRole("link", {name: "Home Assistant", exact: true}).click();
+      const home = () => openSection("Observation", "Home Assistant");
       const refreshHA = () => post("/home-assistant/refresh", () =>
         frame.getByRole("button", {name: "Refresh from Home Assistant"}).click());
       const waitForHA = async text => {
@@ -414,7 +478,15 @@ async function exercise(browser, mode, scheme, host) {
       await frame.getByText("No successful observation", {exact: false}).waitFor();
       assert.equal((await refreshHA()).status(), 303);
       await waitForHA(/Last successful observation/);
-      await frame.getByRole("link", {name: "HA Integrations"}).click();
+      await openSection("Overview");
+      await earlyPolicy("Overview");
+      const observationCards = frame.getByRole("region", {name: "Home Assistant", exact: true});
+      await observationCards.getByText("Last successful observation", {exact: false}).waitFor();
+      await observationCards.getByRole("link", {name: "2 present devices across all scopes"}).press("Enter");
+      await frame.getByRole("heading", {name: "HA Devices", exact: true}).waitFor();
+      await frame.getByRole("link", {name: "Child", exact: true}).waitFor();
+      await frame.getByRole("link", {name: "Parent", exact: true}).waitFor();
+      await openSection("HA Integrations", "Home Assistant");
       await frame.getByRole("checkbox", {name: "Select Bridge", exact: true}).check();
       assert.equal((await post("/integrations/scope", () =>
         frame.getByRole("button", {name: "Review selected changes"}).click())).status(), 200);
@@ -424,10 +496,11 @@ async function exercise(browser, mode, scheme, host) {
       await home();
       assert.equal((await refreshHA()).status(), 303);
       await waitForHA(/Stale observation/);
-      await frame.getByRole("link", {name: "HA Devices"}).click();
+      await openSection("HA Devices", "Home Assistant");
       await frame.getByRole("heading", {name: "HA Devices", exact: true}).waitFor();
+      await frame.getByText("Filters", {exact: true}).press("Enter");
       await frame.getByRole("combobox", {name: "View", exact: true}).selectOption("discovery");
-      await frame.getByRole("button", {name: "Apply", exact: true}).click();
+      await frame.getByRole("button", {name: "Apply filters", exact: true}).click();
       await frame.getByRole("link", {name: "Child", exact: true}).click();
       const expectedOption = frame.getByRole("option", {name: new RegExp("^" + identifier + " ")});
       await frame.getByRole("combobox", {name: "Expected record", exact: true}).selectOption(await expectedOption.getAttribute("value"));
@@ -442,6 +515,7 @@ async function exercise(browser, mode, scheme, host) {
       await frame.getByRole("link", {name: "Reconciliation findings for this Asset"}).click();
       await earlyPolicy("Reconciliation");
       const locationFinding = frame.getByRole("row").filter({ hasText: "Synthetic shelf" });
+      await locationFinding.locator('summary[aria-label="Finding actions"]').press("Enter");
       assert.equal((await post("/reconciliation/preview", () =>
         locationFinding.getByRole("button", {name: "Review acceptance"}).click())).status(), 200);
       await earlyPolicy("Confirm acceptance");
@@ -451,32 +525,37 @@ async function exercise(browser, mode, scheme, host) {
         frame.getByRole("button", {name: "Accept difference"}).click())).status(), 303);
       await frame.getByText("Intentional browser fixture", {exact: false}).waitFor();
 
-      await frame.getByRole("link", {name: "HA Devices", exact: true}).click();
+      await openSection("HA Devices", "Home Assistant");
       await frame.getByRole("checkbox", {name: "Select Child", exact: true}).check();
       assert.equal((await post("/devices/scope", () =>
         frame.getByRole("button", {name: "Review selected changes"}).click())).status(), 200);
       assert.equal((await post("/devices/scope/confirm", () =>
         frame.getByRole("button", {name: "Confirm scope change"}).click())).status(), 303);
-      await frame.getByRole("link", {name: "Reconciliation", exact: true}).click();
+      await openSection("Reconciliation");
       await earlyPolicy("Reconciliation");
+      await frame.getByText("Filters", {exact: true}).press("Enter");
       await frame.locator('select[name="status"]').selectOption("suspended");
       await frame.getByRole("button", {name: "Apply filters", exact: true}).click();
       await frame.getByText("Prior accepted expected value", {exact: false}).waitFor();
+      const suspended = frame.getByRole("row").filter({hasText: "Prior accepted expected value"});
+      await suspended.locator('summary[aria-label="Finding actions"]').press("Enter");
       assert.equal((await post("/reconciliation/preview", () =>
-        frame.getByRole("button", {name: "Review withdrawal"}).click())).status(), 200);
+        suspended.getByRole("button", {name: "Review withdrawal"}).click())).status(), 200);
       await earlyPolicy("Confirm withdrawal");
       await frame.getByText("Prior accepted observed value", {exact: true}).waitFor();
       await frame.getByText("Landing", {exact: true}).waitFor();
       assert.equal((await post("/reconciliation/confirm", () =>
         frame.getByRole("button", {name: "Withdraw acceptance"}).click())).status(), 303);
       await frame.getByText("Acceptance withdrawn.", {exact: true}).waitFor();
-      await frame.getByRole("link", {name: "HA Devices", exact: true}).click();
+      await openSection("HA Devices", "Home Assistant");
       await frame.getByRole("link", {name: "Child", exact: true}).click();
       assert.equal((await post("/association", () =>
         frame.getByRole("button", {name: "Review disassociation", exact: true}).click())).status(), 200);
       assert.equal((await post("/association/confirm", () =>
         frame.getByRole("button", {name: "Confirm remove", exact: true}).click())).status(), 303);
+      await frame.getByText("Association updated.", {exact: true}).waitFor();
       await page.setViewportSize({width: 440, height: 800});
+      await navToggle.waitFor();
       await home();
       await frame.getByRole("link", {name: "Review a Home Assistant continuity break"}).focus();
       await page.keyboard.press("Enter");
@@ -485,24 +564,28 @@ async function exercise(browser, mode, scheme, host) {
         frame.getByRole("button", {name: "Confirm continuity break"}).click())).status(), 303);
       await frame.getByText("Home Assistant continuity break recorded.").waitFor();
       await page.setViewportSize({width: 1280, height: 720});
-      await frame.getByRole("link", { name: "Expected Entities", exact: true }).click();
+      await navToggle.waitFor({ state: "hidden" });
+      await openSection("Expected Entities", "Catalogue");
       await frame.getByRole("link", { name: expected, exact: true }).click();
       await frame.getByRole("link", { name: identifier, exact: true }).click();
+      await frame.locator('summary[aria-label="Asset actions"]').press("Enter");
       await frame.getByRole("link", { name: "Retire asset", exact: true }).click();
       assert.equal((await post("/save", () => form.getByRole("button", { name: "Confirm retirement" }).click())).status(), 200);
       await earlyPolicy("Confirm asset change");
       await frame.getByRole("heading", { name: "Expected Entity impact" }).waitFor();
       assert.equal((await post("/assets/confirm", confirmAsset)).status(), 303);
+      await frame.locator('summary[aria-label="Asset actions"]').press("Enter");
       await frame.getByRole("link", { name: "Reactivate asset" }).click();
       assert.equal((await post("/assets/preview", reviewAsset)).status(), 200);
       assert.equal((await post("/assets/confirm", confirmAsset)).status(), 303);
+      await frame.locator('summary[aria-label="Asset actions"]').press("Enter");
       await frame.getByRole("link", { name: "Delete asset" }).click();
       await earlyPolicy("Delete asset");
       assert.equal((await post("/save", () => form.getByRole("button", { name: "Confirm deletion" }).click())).status(), 200);
       await earlyPolicy("Confirm asset change");
       assert.equal((await post("/assets/confirm", confirmAsset)).status(), 303);
       await frame.getByText("No physical assets match these filters.").waitFor();
-      await frame.getByRole("navigation", { name: "Sections" }).getByRole("link", { name: "Settings", exact: true }).click();
+      await openSection("Settings");
       await frame.getByRole("link", { name: "Excel interchange", exact: true }).click();
       await earlyPolicy("Excel interchange");
       await frame.getByLabel("Catalogue workbook").setInputFiles(catalogueFixture());

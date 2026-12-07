@@ -1,6 +1,10 @@
 """Authenticated register, Group and membership Ingress routes."""
 
-from flask import abort, render_template, request, url_for
+from .register_ui import contextual_url_for as url_for
+
+from .database import read_snapshot
+
+from flask import abort, render_template, request
 from itsdangerous import BadSignature, URLSafeTimedSerializer
 
 from .catalogue import REGISTER_LABELS, ValidationError
@@ -27,12 +31,15 @@ def register_group_routes(app, path, page_context, completed, bind_preview, load
         ) if key in request.args}
         filters.setdefault("status", "active")
         try:
-            rows, page, pages = groups.list_groups(filters)
+            with read_snapshot(path) as db:
+                rows, page, pages, filtered_count = groups.list_groups(filters, db=db, with_count=True)
+                base_count = groups.list_groups({"status": "all"}, db=db, count_only=True)
             error = None
         except ValidationError as problem:
+            filtered_count, base_count = 0, 0
             rows, page, pages, error = [], 1, 1, problem
         filters.pop("page", None)
-        return screen("Groups", "index", rows=rows, page=page, pages=pages, filters=filters,
+        return screen("Groups", "index", rows=rows, page=page, pages=pages, filtered_count=filtered_count, base_count=base_count, filters=filters,
                       options=groups.options(), error=error, code=400 if error else 200)
 
     @app.get("/groups/<group_id>")

@@ -532,6 +532,11 @@ class ModelCatalogue:
             "attributes": normalised,
         }
 
+    def editor_identifier(self, values):
+        with read_snapshot(self.path) as db:
+            candidate = self._candidate(db, dict(values, display_name="Identifier preview", description=""))
+        return candidate["generated_identifier"]
+
     def _dependencies(self, db, candidate):
         dependencies = {
             "manufacturer": tuple(db.execute("SELECT id,revision FROM manufacturers WHERE id=?", (candidate["manufacturer_id"],)).fetchone()),
@@ -657,7 +662,7 @@ class ModelCatalogue:
             history = db.execute("SELECT * FROM model_identifier_history WHERE model_id=? ORDER BY replaced_at DESC,id", (model_id,)).fetchall()
             return model, values, history
 
-    def list_models(self, filters, page=1):
+    def list_models(self, filters, page=1, *, db=None, count_only=False):
         clauses, params = ["1"], []
         query = str(filters.get("q", "")).strip().casefold()
         if query:
@@ -679,7 +684,7 @@ class ModelCatalogue:
         order = sorts.get(filters.get("sort"), "m.generated_identifier")
         direction = "DESC" if filters.get("direction") == "desc" else "ASC"
         page = max(1, integer(page, "page", 1))
-        with connect(self.path) as db:
+        with read_snapshot(self.path, db=db) as db:
             class_id = filters.get("device_class_id")
             if class_id:
                 definitions, choices = self.definitions(db, class_id)
@@ -711,6 +716,8 @@ class ModelCatalogue:
                         clauses.append("EXISTS (SELECT 1 FROM model_attribute_values v WHERE v.model_id=m.id AND v.attribute_definition_id=? AND " + " AND ".join(conditions) + ")")
                         params.extend([key, *values])
             total = db.execute(f"SELECT count(*) FROM models m WHERE {' AND '.join(clauses)}", params).fetchone()[0]
+            if count_only:
+                return total
             page = min(page, max(1, (total + PAGE_SIZE - 1) // PAGE_SIZE))
             rows = db.execute(
                 f"SELECT m.*,mf.display_name manufacturer_name,dc.display_name device_class_name FROM models m JOIN manufacturers mf ON mf.id=m.manufacturer_id JOIN device_classes dc ON dc.id=m.device_class_id WHERE {' AND '.join(clauses)} ORDER BY {order} {direction},m.id LIMIT ? OFFSET ?",

@@ -1,0 +1,57 @@
+{% extends "shell.html" %}
+{% block document_policy %}<meta name="referrer" content="same-origin">{% endblock %}
+{% block content %}
+{% if notice %}<p role="status">{{ notice }}</p>{% endif %}
+<section aria-labelledby="catalogue-counts">
+  <h2 id="catalogue-counts">Catalogue</h2>
+  <ul class="stat-grid">
+    {% for label, endpoint, count in summary.catalogue %}
+    <li class="stat-card">
+      <h3>{{ label }}</h3>
+      <a class="stat-number" href="{{ url_for(endpoint) }}" aria-label="{{ count }} {{ label }}">{{ count }}</a>
+    </li>
+    {% endfor %}
+  </ul>
+</section>
+<section aria-labelledby="observation-counts">
+  <h2 id="observation-counts">Home Assistant</h2>
+  {% set capture = summary.capture %}
+  {% if capture.generation %}
+  <p>{{ "Stale observation" if capture.freshness == "stale" else "Last successful observation" }}.
+    Captured <time datetime="{{ capture.generation.capture_finished_at }}">{{ capture.generation.capture_finished_at }}</time>.</p>
+  {% else %}
+  <p>No successful observation is available for this identity epoch.</p>
+  {% endif %}
+  {% if capture.running %}<p role="status">Refresh in progress.</p>{% endif %}
+  <form method="post" action="{{ url_for('refresh_home_assistant') }}">
+    <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+    <input type="hidden" name="return_to" value="overview">
+    <button type="submit"{% if capture.running %} disabled{% endif %}>Refresh from Home Assistant</button>
+  </form>
+  <ul class="stat-grid">
+    {% for kind, in_scope, present in summary.observed %}
+    <li class="stat-card">
+      <h3>{{ kind | capitalize }}</h3>
+      <div class="stat-number">
+        <a href="{{ url_for('ha_register', kind=kind, preset='current', scope='in') }}" aria-label="{{ in_scope }} present {{ kind }} in scope">{{ in_scope }}</a>
+        <span class="stat-secondary">of <a href="{{ url_for('ha_register', kind=kind, preset='current') }}" aria-label="{{ present }} present {{ kind }} across all scopes">{{ present }}</a></span>
+      </div>
+    </li>
+    {% endfor %}
+  </ul>
+</section>
+<section aria-labelledby="reconciliation-counts">
+  <h2 id="reconciliation-counts">Reconciliation</h2>
+  <ul class="stat-grid">
+    {% for key, label in [('discrepancy', 'Discrepancies'), ('advisory', 'Advisories'), ('incomplete', 'Incomplete findings'), ('accepted', 'Accepted differences')] %}
+    {% set count = summary.findings.get(key, 0) %}
+    {% set destination = url_for('reconciliation_index', status='accepted') if key == 'accepted' else url_for('reconciliation_index', status='open', classification=key) %}
+    <li class="stat-card">
+      <h3>{{ label }}</h3>
+      <a class="stat-number" href="{{ destination }}" aria-label="{{ count }} {{ label }}">{{ count }}</a>
+    </li>
+    {% endfor %}
+  </ul>
+  <p>Distinct catalogue records affected by outstanding findings <strong>{{ summary.findings.get('affected', 0) }}</strong></p>
+</section>
+{% endblock %}

@@ -14,6 +14,7 @@
 
   document.addEventListener("DOMContentLoaded", () => {
     const select = document.querySelector("#theme");
+    if (!select) return;
     select.value = theme;
     select.closest("label").hidden = false;
     select.addEventListener("change", () => {

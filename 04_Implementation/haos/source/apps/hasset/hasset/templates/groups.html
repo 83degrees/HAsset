@@ -7,6 +7,8 @@
   {{ row.identifier }} · {{ row.name }} · {{ 'Group' if row.member_type == 'group' else 'Asset ' ~ row.asset_identifier }} · {{ row.status|capitalize }}</label>
 {% endmacro %}
 {% block document_policy %}<meta name="referrer" content="same-origin">{% endblock %}
+{% from 'register_controls.html' import heading, filters_open, filters_close, actions_open, actions_close with context %}
+{% block title_actions %}{% if view == 'index' %}<a class="title-action" href="{{ url_for('group_editor',action='create') }}">Add Group</a>{% endif %}{% endblock %}
 {% block content %}
 {% set refs = [('group_class_id','Group class'),('controller_id','Controller'),('domain_id','Domain')] %}
 {% if notice %}<p role="status">{{ notice }}</p>{% endif %}
@@ -17,9 +19,11 @@
 </div>{% endif %}
 
 {% if view == 'index' %}
-<p><a class="button" href="{{ url_for('group_editor',action='create') }}">Add Group</a></p>
-<form class="tools" method="get" action="{{ url_for('group_index') }}">
+
+<form data-register-form="groups" class="tools" method="get" action="{{ url_for('group_index') }}">
   <label>Search <input name="q" value="{{ filters.get('q','') }}"></label>
+{{ filters_open() }}
+
   {% for field,label in refs %}
   <label>{{ label }} <select name="{{ field }}"><option value="">All</option>
     {% for row in options[field] %}<option value="{{ row.id }}"{% if filters.get(field) == row.id %} selected{% endif %}>{{ row.display_name }}</option>{% endfor %}
@@ -33,10 +37,11 @@
   </select></label>
   <label>Direction <select name="direction"><option value="asc">Ascending</option>
     <option value="desc"{% if filters.get('direction') == 'desc' %} selected{% endif %}>Descending</option></select></label>
-  <button>Apply filters</button>
+  {{ filters_close() }}
 </form>
-<div class="table-wrap"><table>
-  <thead><tr><th scope="col">Group identifier</th><th scope="col">Domain</th><th scope="col">Display name</th><th scope="col">Member count</th><th scope="col">Status</th></tr></thead>
+<p role="status">{{ filtered_count }} of {{ base_count }} records</p>
+<div class="table-wrap"><table data-register-table="groups">
+  <thead><tr>{{ heading('Group identifier', 'identifier', 'identifier', essential=true) }}{{ heading('Domain', 'domain', 'identifier') }}{{ heading('Display name', 'name', 'identifier') }}{{ heading('Member count', 'members', 'identifier') }}{{ heading('Status', 'status', 'identifier') }}</tr></thead>
   <tbody>{% for row in rows %}<tr>
     <td><a href="{{ url_for('group_detail',group_id=row.id) }}">{{ row.group_identifier }}</a></td>
     <td>{{ row.domain_code }}</td><td>{{ row.display_name }}</td>
@@ -51,6 +56,9 @@
 </nav>{% endif %}
 
 {% elif view == 'detail' %}
+<div class="record-content" data-record-tabs>
+<section data-record-panel="Details">
+
 <p><a href="{{ url_for('group_index') }}">Groups</a></p>
 <dl>
   <dt>Expected entity ID</dt><dd>{{ group.expected_entity_id }}</dd>
@@ -61,11 +69,14 @@
   <dt>Domain</dt><dd><a href="{{ url_for('register',name='domains',edit=group.domain_id) }}">{{ group.domain_code }}</a></dd>
   <dt>Status</dt><dd>{{ group.status|capitalize }}{% if group.retired_at %} · <time>{{ group.retired_at }}</time>{% endif %}</dd>
 </dl>
-<p class="actions">
-  {% for action,label in ([('edit','Edit'),('retire','Retire')] if group.status == 'active' else [('reactivate','Reactivate')]) + [('delete','Delete')] %}
+<div class="record-actions">
+  {% if group.status == 'active' %}<a class="title-action" href="{{ url_for('group_editor',group_id=group.id,action='edit') }}">Edit Group</a>{% endif %}
+  {{ actions_open("Group actions") }}
+  {% for action,label in ([('retire','Retire')] if group.status == 'active' else [('reactivate','Reactivate')]) + [('delete','Delete')] %}
   <a href="{{ url_for('group_editor',group_id=group.id,action=action) }}">{{ label }} Group</a>
   {% endfor %}
-</p>
+  {{ actions_close() }}
+</div>
 {% include "ha_catalogue_links.html" %}
 <p><a href="{{ url_for('reconciliation_index', expected_kind='group', expected_id=group.id, status='all') }}">Reconciliation findings for this Group</a></p>
 {% if evidence and evidence.warnings %}{{ group_impact({"observation_evidence": evidence}) }}{% endif %}
@@ -78,6 +89,10 @@
       · {{ row.name }} · {{ membership_status(row) }}</li>
 {% else %}<li>None</li>{% endfor %}</ul>
 {{ containing_groups(group.containing) }}
+
+</section>
+{% if group.history or group.events or group.membership_history %}
+<section data-record-panel="History">
 <h2>Identifier change history</h2>
 <ul>{% for row in group.history %}<li><time>{{ row.occurred_at }}</time> · {{ row.prior_group_identifier }} → {{ row.resulting_group_identifier }} · {{ row.prior_expected_entity_id }} → {{ row.resulting_expected_entity_id }}</li>
 {% else %}<li>No identifier changes</li>{% endfor %}</ul>
@@ -88,6 +103,10 @@
   {% if row.member_group_id %}Group {{ row.member_group_id }}{% else %}Asset-derived Entity {{ row.asset_entity_id }}{% endif %}</li>
 {% endfor %}</ul></details>{% endif %}
 
+
+</section>
+{% endif %}
+</div>
 {% elif view == 'editor' %}
 <p><a href="{{ url_for('group_detail',group_id=group.id) if group else url_for('group_index') }}">Cancel</a></p>
 {% if action == 'retire' %}<p>Retiring {{ group.display_name }} freezes its identifiers and makes its memberships inactive. The links and audit remain.</p>
@@ -129,6 +148,7 @@
   </fieldset>
   <fieldset id="members"{% if error and error.field == 'members' %} aria-invalid="true"{% endif %}>
     <legend>Direct members</legend>
+    <p data-membership-count role="status">{{ selected|length }} members selected.</p>
     <p>Filtering keeps your selections. Retired selections will be inactive.</p>
     {% for row in choices %}
       {{ member_choice(row, selected) }}

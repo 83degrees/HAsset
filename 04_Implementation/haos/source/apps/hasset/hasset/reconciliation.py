@@ -4,7 +4,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass, replace
 import json
 
-from .database import DATABASE_PATH, connect
+from .database import DATABASE_PATH, read_snapshot
 from .ha_refresh import capture_status
 from .ha_registers import reconciliation_observations
 
@@ -286,11 +286,10 @@ class Snapshot:
         yield from membership_findings(self, db)
 
 
-def findings_view(args, path=DATABASE_PATH):
+def findings_view(args, path=DATABASE_PATH, *, db=None):
     from .reconciliation_acceptances import accepted_findings
 
-    with connect(path) as db:
-        db.execute("BEGIN")
+    with read_snapshot(path, db=db) as db:
         snapshot = Snapshot(db)
         rows = list(accepted_findings(db, snapshot))
     category = args.get("category")
@@ -302,24 +301,30 @@ def findings_view(args, path=DATABASE_PATH):
             "category", "classification", "status", "q", "sort", "direction", "expected_kind", "expected_id", "observed_id",
         ) if args.get(key)
     }
-    filtered = [
+    facet_rows = [
         row for row in rows
         if (not category or row.category == category)
         and (not args.get("expected_kind") or row.expected_kind == args["expected_kind"])
         and (not args.get("expected_id") or row.expected_id == args["expected_id"])
         and (not args.get("observed_id") or row.observed_id == args["observed_id"])
-        and (not classification or row.classification == classification)
-        and (status == "all" or row.status == status)
         and (not query or any(query in value.casefold() for value in (
             row.expected_label, row.observed_label, row.comparison, row.expected_value,
             row.observed_value, row.expected_identifier, row.observed_identifier,
             row.expected_id, row.observed_id, row.reason,
         ) if value))
     ]
-    counts = Counter(
-        row.classification if row.status == "open" else row.status
-        for row in filtered if row.status != "context"
-    )
+    filtered = [
+        row for row in facet_rows
+        if (not classification or row.classification == classification)
+        and (status == "all" or row.status == status)
+    ]
+
+    def tally(items):
+        return Counter(row.classification if row.status == "open" else row.status
+                       for row in items if row.status != "context")
+
+    facets = tally(facet_rows)
+    counts = tally(filtered)
     counts["affected"] = len({(row.expected_kind, row.expected_id) for row in filtered if row.status == "open"})
     sort = {"observed": "observed_label", "comparison": "comparison", "expected": "expected_label"}
     field = sort.get(args.get("sort"), "expected_label")
@@ -332,6 +337,6 @@ def findings_view(args, path=DATABASE_PATH):
     except (TypeError, ValueError):
         page = 1
     return {
-        "rows": filtered[(page - 1) * size:page * size], "counts": counts, "page": page,
-        "pages": pages, "total": len(filtered), "capture": snapshot.capture, "filters": filters,
+        "rows": filtered[(page - 1) * size:page * size], "counts": counts, "facets": facets, "page": page,
+        "pages": pages, "total": len(filtered), "base_count": len(rows), "capture": snapshot.capture, "filters": filters,
     }

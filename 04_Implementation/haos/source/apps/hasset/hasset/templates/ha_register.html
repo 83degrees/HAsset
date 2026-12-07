@@ -1,5 +1,6 @@
 {% extends "shell.html" %}
 {% block document_policy %}<meta name="referrer" content="same-origin">{% endblock %}
+{% from 'register_controls.html' import heading, filters_open, filters_close, actions_open, actions_close with context %}
 {% block content %}
 {% if notice %}<p role="status">{{ notice }}</p>{% endif %}
 {% if error %}<p role="alert">{{ error }}</p>{% endif %}
@@ -47,6 +48,8 @@
     <a href="{{ url_for('ha_detail',kind=kind,identifier=plan.command.observation_id) }}">Cancel</a>
   </form>
 {% elif row %}
+<div data-record-tabs>
+<section data-record-panel="Details">
   {% if kind != 'integrations' %}<p><a href="{{ url_for('reconciliation_index', observed_id=row.id, status='all') }}">Reconciliation findings for this record</a></p>{% endif %}
   <h2>{{ row.display_name }}</h2>
   <dl>
@@ -110,6 +113,7 @@
   {% if kind != 'integrations' and row.scope_reason == 'In scope' %}
     <h3>Associate an expected record</h3>
     <form method="get" action="{{ url_for('ha_detail',kind=kind,identifier=row.id) }}">
+      {% if return_context %}<input type="hidden" name="return_context" value="{{ return_context }}">{% endif %}
       <label>Find expected records <input name="target_q" value="{{ target_q }}" maxlength="128"></label>
       <button type="submit">Search</button>
     </form>
@@ -117,7 +121,7 @@
     <form method="post" action="{{ url_for('ha_association_preview',kind=kind,identifier=row.id) }}">
       <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
       <label for="ha-expected-record">Expected record</label>
-      <select id="ha-expected-record" name="target" required><option value="">Choose a record</option>
+      <select data-record-picker id="ha-expected-record" name="target" required><option value="">Choose a record</option>
         {% for option in targets %}<option value="{{ option.kind }}:{{ option.id }}">{{ option.identifier }} · {{ option.name }}</option>{% endfor %}
       </select>
       {% if not row.association_id %}<button type="submit" name="action" value="create">Review association</button>{% endif %}
@@ -139,9 +143,22 @@
       {% endif %}
     {% endif %}
   {% endif %}
+</section>
+{% if observation_events %}
+<section data-record-panel="History">
+  <h2>Observation history</h2>
+  <ul>{% for event in observation_events %}
+    <li>{{ event.event|capitalize }} · <time datetime="{{ event.occurred_at }}">{{ event.occurred_at }}</time>
+      {% if event.generation_id %} · Capture {{ event.generation_id }}{% endif %}</li>
+  {% endfor %}</ul>
+</section>
+{% endif %}
+</div>
 {% else %}
-  <form method="get" action="{{ url_for('ha_register',kind=kind) }}">
-    <label>Search <input name="q" value="{{ filters.q }}" maxlength="128"></label>
+  <form data-register-form="{{ kind }}" method="get" action="{{ url_for('ha_register',kind=kind) }}">
+    <label>Search <input name="q" value="{{ filters.get('q', '') }}" maxlength="128"></label>
+{{ filters_open() }}
+
     <label for="ha-view">View</label> <select id="ha-view" name="preset">
       {% for value, label in [('current','Present'),('missing','Missing'),('history','Previous epochs')] + ([('discovery','Discovery')] if kind != 'integrations' else []) %}
       <option value="{{ value }}"{% if filters.preset == value %} selected{% endif %}>{{ label }}</option>
@@ -156,15 +173,34 @@
     </select></label>
     <label>Order <select name="direction"><option value="asc">Ascending</option>
       <option value="desc"{% if filters.direction == 'desc' %} selected{% endif %}>Descending</option></select></label>
-    <button type="submit">Apply</button>
+    {% for key, (label, column, choices) in structured.items() %}
+    <label>{{ label }}
+      {% if choices %}
+      <select name="{{ key }}">
+        <option value="">All</option>
+        {% for option in choices %}
+        {% set value = loop.index0 | string %}
+        <option value="{{ value }}"{% if filters.get(key) == value %} selected{% endif %}>{{ option }}</option>
+        {% endfor %}
+      </select>
+      {% else %}
+      <input name="{{ key }}" value="{{ filters.get(key, '') }}" list="ha-{{ key }}-keys" maxlength="255">
+      <datalist id="ha-{{ key }}-keys">
+        {% for option in suggestions[key] %}<option value="{{ option[0] }}">{% endfor %}
+      </datalist>
+      {% endif %}
+    </label>
+    {% endfor %}
+    {{ filters_close() }}
   </form>
+  <p role="status">{{ total }} of {{ base_count }} records</p>
   {% if rows %}
     <form method="post" action="{{ url_for('ha_scope_preview',kind=kind) }}">
       <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
-      <div class="table-wrap"><table>
-        <thead><tr><th scope="col">Select</th><th scope="col">Name</th><th scope="col">Identifier</th>
-        <th scope="col">Presence</th><th scope="col">Scope</th><th scope="col">{{ 'Included' if kind == 'integrations' else 'Excluded' }}</th>
-        {% if kind != 'integrations' %}<th scope="col">Association</th>{% else %}<th scope="col">Devices / Entities</th>{% endif %}</tr></thead>
+      <div class="table-wrap"><table data-register-table="{{ kind }}">
+        <thead><tr>{{ heading('Select', none, 'name', essential=true) }}{{ heading('Name', 'name', 'name', essential=true) }}{{ heading('Identifier', 'identifier', 'name') }}
+        {{ heading('Presence', 'presence', 'name') }}{{ heading('Scope', 'scope', 'name') }}{{ heading('Included' if kind == 'integrations' else 'Excluded') }}
+        {% if kind != 'integrations' %}{{ heading('Association') }}{% else %}{{ heading('Devices / Entities') }}{% endif %}</tr></thead>
         <tbody>{% for item in rows %}<tr>
           <td>{% if item.presence != 'Historical' %}<input type="checkbox" name="selected"
             value="{{ item.id }}:{{ item.flag_revision }}" aria-label="Select {{ item.display_name }}">{% endif %}</td>

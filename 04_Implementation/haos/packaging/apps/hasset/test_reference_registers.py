@@ -307,7 +307,7 @@ class WebTests(unittest.TestCase):
             **kwargs,
         )
 
-    def token(self, path="/settings/manufacturers"):
+    def token(self, path="/settings/manufacturers/new"):
         page = self.request("GET", path).get_data(as_text=True)
         return re.search(r'name="_csrf" value="([^"]+)"', page).group(1)
 
@@ -323,9 +323,26 @@ class WebTests(unittest.TestCase):
                 data={"_csrf": self.token(), "code": "BAD"},
             ).get_data(as_text=True),
         )
-        self.assertIn(f'action="{self.prefix}/settings/manufacturers/save"', page)
-        self.assertIn("<th>Code</th>", page)
+        editor = self.request("GET", "/settings/manufacturers/new").get_data(as_text=True)
+        self.assertIn(f'action="{self.prefix}/settings/manufacturers/save"', editor)
+        self.assertIn('data-sort-key="code"', page)
+        self.assertIn(f'href="{self.prefix}/settings/manufacturers/new"', page)
         self.assertIn("form-action 'self'", response.headers["Content-Security-Policy"])
+
+    def test_register_context_preserves_filters_and_rejects_an_unsigned_return(self):
+        from html import unescape
+
+        register = "/settings/manufacturers"
+        listing = self.request("GET", register + "?q=synthetic&sort=code&direction=desc&page=2")
+        source = listing.get_data(as_text=True)
+        match = re.search(r'href="([^"]+/new\?return_context=[^"]+)"', source)
+        self.assertIsNotNone(match)
+        target = unescape(match[1]).removeprefix(self.prefix)
+        editor = self.request("GET", target).get_data(as_text=True)
+        self.assertIn(self.prefix + register + "?q=synthetic&amp;sort=code&amp;direction=desc&amp;page=2", editor)
+        invalid = self.request("GET", register + "/new?return_context=https://external.invalid").get_data(as_text=True)
+        self.assertNotIn("external.invalid", invalid)
+        self.assertIn('href="' + self.prefix + register + '">Cancel</a>', invalid)
 
     def test_mutations_require_ingress_csrf_and_consistent_origin(self):
         data = {
@@ -356,15 +373,15 @@ class WebTests(unittest.TestCase):
         self.assertEqual(len(Catalogue(self.path).list_register("manufacturers")), 1)
 
     def test_get_never_mutates_and_cookie_is_hardened(self):
-        response = self.request("GET", "/settings/controllers")
+        response = self.request("GET", "/settings/controllers/new")
         self.assertEqual(Catalogue(self.path).list_register("controllers"), [])
         cookie = response.headers.get("Set-Cookie", "")
         self.assertIn("Secure", cookie)
         self.assertIn("HttpOnly", cookie)
         self.assertIn("SameSite=Strict", cookie)
 
-    def test_settings_document_policy_is_scoped(self):
-        for path, expected in (("/settings/controllers", True), ("/overview", False)):
+    def test_document_policy_is_scoped_to_write_capable_pages(self):
+        for path, expected in (("/settings/controllers", True), ("/overview", True), ("/settings/diagnostics", False)):
             with self.subTest(path=path):
                 page = self.request("GET", path).get_data(as_text=True)
                 self.assertEqual(
@@ -374,7 +391,7 @@ class WebTests(unittest.TestCase):
     def test_browser_policy_does_not_relax_the_origin_guard(self):
         path = "/settings/controllers/save"
         record = {"code": "sample", "display_name": "Sample"}
-        copied_token = self.token("/settings/controllers")
+        copied_token = self.token("/settings/controllers/new")
         valid_referrer = f"http://localhost{self.prefix}/settings/controllers"
         cases = [
             {"Origin": "null"},
@@ -425,7 +442,7 @@ class WebTests(unittest.TestCase):
         )
         path = "/settings/controllers/delete"
         values = {
-            "_csrf": self.token("/settings/controllers"),
+            "_csrf": self.token("/settings/controllers/new"),
             "id": record,
             "revision": 1,
         }
