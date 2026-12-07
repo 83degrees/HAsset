@@ -29,7 +29,6 @@ schema7_volumes=(
 schema8=hasset-schema8-backup
 schema9=hasset-schema9-upgrade
 rollback8=hasset-schema8-rollback
-receipt_backup=hasset-schema9-receipt-backup
 receipt_restore=hasset-schema9-receipt-restore
 hot=hasset-restore-hot-journal
 fresh=hasset-first-install
@@ -37,13 +36,13 @@ fresh=hasset-first-install
 cleanup() {
     docker logs "$container" || true
     docker rm -f "$container" || true
-    docker volume rm "$volume" "$readable" "$private" "$populated" "$schema2" "$schema3" "$upgrade" "$rollback" "$schema4" "$upgrade4" "$rollback4" "$schema5" "$upgrade5" "$rollback5" "$schema6" "$upgrade6" "$rollback6" "${schema7_volumes[@]}" "$schema8" "$schema9" "$rollback8" "$receipt_backup" "$receipt_restore" "$hot" "$fresh" || true
+    docker volume rm "$volume" "$readable" "$private" "$populated" "$schema2" "$schema3" "$upgrade" "$rollback" "$schema4" "$upgrade4" "$rollback4" "$schema5" "$upgrade5" "$rollback5" "$schema6" "$upgrade6" "$rollback6" "${schema7_volumes[@]}" "$schema8" "$schema9" "$rollback8" "$receipt_restore" "$hot" "$fresh" || true
     docker network rm "$network" || true
 }
 trap cleanup EXIT
 
 docker network create --subnet 172.30.32.0/24 "$network"
-for name in "$volume" "$readable" "$private" "$populated" "$schema2" "$schema3" "$upgrade" "$rollback" "$schema4" "$upgrade4" "$rollback4" "$schema5" "$upgrade5" "$rollback5" "$schema6" "$upgrade6" "$rollback6" "${schema7_volumes[@]}" "$schema8" "$schema9" "$rollback8" "$receipt_backup" "$receipt_restore" "$hot" "$fresh"; do
+for name in "$volume" "$readable" "$private" "$populated" "$schema2" "$schema3" "$upgrade" "$rollback" "$schema4" "$upgrade4" "$rollback4" "$schema5" "$upgrade5" "$rollback5" "$schema6" "$upgrade6" "$rollback6" "${schema7_volumes[@]}" "$schema8" "$schema9" "$rollback8" "$receipt_restore" "$hot" "$fresh"; do
     docker volume create "$name"
 done
 
@@ -319,13 +318,14 @@ test "$(store_operation fingerprint-catalogue)" = "$prior_catalogue8"
 store_operation verify-asset "$prior_asset8"
 store_operation create-excel-receipt
 stop_app
-restore_copy "$schema9" "$receipt_backup"
-restore_copy "$receipt_backup" "$receipt_restore"
+receipt_fingerprint="$(fixture "$schema9" fingerprint)"
+restore_copy "$schema9" "$receipt_restore"
 start_app hasset-check "$receipt_restore"
 test "$(check_ingress 172.30.32.2 hasset-check allowed 9)" = "$marker8"
 store_operation verify-asset "$prior_asset8"
 store_operation verify-excel-receipt
 stop_app
+test "$(fixture "$schema9" fingerprint)" = "$receipt_fingerprint"
 test "$(fixture "$schema8" fingerprint)" = "$prior_database8"
 restore_copy "$schema8" "$rollback8"
 start_app hasset-schema8-accepted-check "$rollback8"
