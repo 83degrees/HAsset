@@ -118,6 +118,37 @@ class ExcelImportTests(unittest.TestCase):
                              {"lab": ids["store"], "store": ids["lab"]})
             self.assertEqual(db.execute("SELECT count(*) FROM group_identifier_history").fetchone()[0], 2)
 
+    def test_required_attribute_and_mask_use_values_supplied_in_the_same_batch(self):
+        _, stage = self.stage(batch())
+        commit_stage(self.path, stage, lambda: None)
+        with connect(self.path) as db:
+            model, = db.execute("SELECT id FROM models").fetchone()
+            device_class, = db.execute("SELECT id FROM device_classes").fetchone()
+            mask, = db.execute("SELECT id FROM device_class_model_masks").fetchone()
+            colour, = db.execute("SELECT code FROM device_class_attribute_definitions").fetchone()
+        rows = [
+            command("Model Attributes", **{
+                "Device Class": "code:switch", "Code": "size", "Display Name": "Size", "Value Type": "text",
+                "Required": "Yes", "Classification": "identifying", "Display Order": "1", "Workbook Reference": "size",
+            }),
+            command("Model Attribute Values", **{
+                "Model UUID": model, "Model": "id:switch_test_13_red", "Attribute": "@size", "Value": "large",
+            }),
+        ]
+        for i, kind in enumerate(("device_class_code", "manufacturer_code", "model_number", "attribute", "attribute")):
+            values = {"Device Class": "code:switch", "Position": str(i), "Component Kind": kind, "Mask UUID": mask,
+                      "Separator Before": "None" if i == 0 else "Underscore"}
+            if i == 3:
+                values["Attribute"] = f"attribute(code:switch,{colour})"
+            if i == 4:
+                values["Attribute"] = "@size"
+            rows.append(command("Model Mask Components", i + 2, "Update", **values))
+        _, stage = self.stage(rows, "bb972edb-ee62-488d-9589-ec3c2d989b2e")
+        commit_stage(self.path, stage, lambda: None)
+        with connect(self.path) as db:
+            self.assertEqual(db.execute("SELECT is_required FROM device_class_attribute_definitions WHERE code='size'").fetchone()[0], 1)
+            self.assertEqual(db.execute("SELECT generated_identifier FROM models").fetchone()[0], "switch_test_13_red_large")
+
     def test_explicit_asset_retirement_freezes_identifier_before_induced_rekey(self):
         _, stage = self.stage(batch())
         commit_stage(self.path, stage, lambda: None)
@@ -135,6 +166,32 @@ class ExcelImportTests(unittest.TestCase):
             self.assertEqual(tuple(frozen), (asset["generated_identifier"], "retired"))
             active, = db.execute("SELECT generated_identifier FROM physical_assets WHERE status='active'").fetchone()
             self.assertIn("_changed_", active)
+
+    def test_combined_reference_and_format_writes_only_original_identifiers_to_history(self):
+        _, initial = self.stage(batch())
+        commit_stage(self.path, initial, lambda: None)
+        with connect(self.path) as db:
+            manufacturer, = db.execute("SELECT id FROM manufacturers").fetchone()
+            device_class, = db.execute("SELECT id FROM device_classes").fetchone()
+            originals = dict(db.execute("SELECT id, generated_identifier FROM physical_assets"))
+            originals_entities = dict(db.execute("SELECT id, expected_entity_id FROM expected_entities"))
+        review, changed = self.stage([
+            command("Manufacturers", 2, "Update", **{"UUID": manufacturer, "Code": "changed"}),
+            command("Asset Sequence Formats", 2, "Update", **{
+                "Device Class UUID": device_class, "Device Class": "code:switch", "Minimum Width": "3",
+            }),
+        ], "aa972edb-ee62-488d-9589-ec3c2d989b2e")
+        self.assertEqual(review["counts"]["updated"], 2)
+        self.assertEqual(review["counts"]["induced"], 5)
+        commit_stage(self.path, changed, lambda: None)
+        with connect(self.path) as db:
+            history = [tuple(row) for row in db.execute("SELECT asset_id,prior_identifier FROM physical_asset_identifier_history")]
+            self.assertEqual(sorted(history), sorted(originals.items()))
+            entities = [tuple(row) for row in db.execute(
+                "SELECT entity_id,prior_identifier FROM expected_entity_events WHERE event_kind='identifier_changed'",
+            )]
+            self.assertEqual(sorted(entities), sorted(originals_entities.items()))
+            self.assertEqual(db.execute("SELECT count(*) FROM model_identifier_history").fetchone()[0], 1)
 
     def test_invalid_membership_rolls_back_all_preview_state(self):
         rows = batch()

@@ -3,6 +3,7 @@
 import re
 from uuid import uuid4
 
+from .catalogue_audit import group_event, group_identifier
 from .catalogue import DOMAIN_CODE, ValidationError
 from .ha_catalogue_impact import association_dependency, observed_identifier_evidence
 
@@ -223,10 +224,9 @@ def finish_groups(db, plan, now, *, new_id=None):
                 db.execute("UPDATE expected_entity_identifiers SET expected_entity_id=? WHERE group_id=?",
                            (new["expected_entity_id"], group_id))
             if any(old[key] != new[key] for key in ("group_identifier", "expected_entity_id")):
-                db.execute("INSERT INTO group_identifier_history VALUES (?,?,?,?,?,?,?,?)", (
+                group_identifier(db,
                     group_id, revision, now, old["group_identifier"], new["group_identifier"],
                     old["expected_entity_id"], new["expected_entity_id"], change["cause"],
-                ))
-        db.execute("INSERT INTO group_events VALUES (?,?,?,?,?)",
-                   (group_id, revision, event, now, change["cause"]))
+                )
+        group_event(db, group_id, revision, event, now, change["cause"])
     return group_id

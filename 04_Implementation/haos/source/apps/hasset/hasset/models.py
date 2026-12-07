@@ -9,6 +9,7 @@ import sqlite3
 from uuid import uuid4
 
 from .asset_impact import finish_asset_impact, plan_assets, snapshot_digest as _snapshot_digest, stage_assets
+from .catalogue_audit import model_created, model_identifier
 from .catalogue import Catalogue, ValidationError, decimal_bound, integer, text, translated
 from .database import DATABASE_PATH, connect, read_snapshot
 
@@ -424,7 +425,7 @@ class ModelCatalogue:
         now = datetime.now(UTC).isoformat()
         for row in changed:
             db.execute("UPDATE models SET generated_identifier=?,revision=revision+1 WHERE id=?", (row["new"], row["id"]))
-            db.execute("INSERT INTO model_identifier_history(id,model_id,prior_identifier,replaced_at) VALUES (?,?,?,?)", (str(uuid4()), row["id"], row["old"], now))
+            model_identifier(db, str(uuid4()), row["id"], row["old"], now)
         return len(changed)
 
     def _reference_plan(self, db, command):
@@ -518,7 +519,7 @@ class ModelCatalogue:
         }
         supplied = values.get("attributes", {})
         if any(key not in {definition["id"] for definition in definitions} for key, value in supplied.items() if value not in (None, "")):
-            raise ValidationError("Load the selected classâ€™s fields and submit values for that class.", "device_class_id")
+            raise ValidationError("Load the selected classÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢s fields and submit values for that class.", "device_class_id")
         normalised = self._normalise_values(definitions, choices, mask_ids, supplied)
         identifier = self._identifier(db, manufacturer_id, device_class_id, model_number, normalised)
         return {
@@ -630,13 +631,14 @@ class ModelCatalogue:
             )
             db.execute("DELETE FROM model_attribute_values WHERE model_id=?", (model_id,))
             if current["generated_identifier"] != candidate["generated_identifier"]:
-                db.execute("INSERT INTO model_identifier_history(id,model_id,prior_identifier,replaced_at) VALUES (?,?,?,?)", (str(uuid4()), model_id, current["generated_identifier"], datetime.now(UTC).isoformat()))
+                model_identifier(db, str(uuid4()), model_id, current["generated_identifier"], datetime.now(UTC).isoformat())
         else:
             model_id = new_id or str(uuid4())
             db.execute(
                 "INSERT INTO models(id,manufacturer_id,device_class_id,model_number,display_name,description,generated_identifier) VALUES (?,?,?,?,?,?,?)",
                 (model_id, candidate["manufacturer_id"], candidate["device_class_id"], candidate["model_number"], candidate["display_name"], candidate["description"], candidate["generated_identifier"]),
             )
+            model_created(db, model_id)
         for definition_id, (column, value) in candidate["attributes"].items():
             columns = {"text_value": None, "number_value": None, "boolean_value": None, "choice_id": None}
             columns[column] = value

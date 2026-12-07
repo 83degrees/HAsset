@@ -56,6 +56,7 @@ class WorkbookDomain:
         self.assets = AssetCatalogue(path)
         self.definitions = EntityCatalogue(path)
         self.groups = GroupCatalogue(path)
+        self.required_after_values = []
 
     def entity_id_for(self, asset, definition):
         return self.resolver.derived_identity("entity", asset, definition)
@@ -114,6 +115,15 @@ class WorkbookDomain:
             raise ValidationError("This record cannot change its owner.", owner_column)
         if not _changed(old, data, fields):
             return False
+        requires_final_values = (
+            not choice and data.get("is_required") == 1 and (old is None or not old["is_required"])
+            and self.db.execute("SELECT 1 FROM models WHERE device_class_id=? LIMIT 1", (data[owner_column],)).fetchone()
+        )
+        if requires_final_values:
+            self.required_after_values.append(command)
+            data["is_required"] = 0
+            if not _changed(old, data, fields):
+                return True
         if old:
             self.reference({
                 "kind": "choice" if choice else "definition", "owner": data[owner_column],
@@ -123,6 +133,17 @@ class WorkbookDomain:
             save = self.catalogue._save_choice if choice else self.catalogue._save_definition
             save(data[owner_column], data, None, impact_db=self.db, new_id=command.identity)
         return True
+
+    def require_attributes(self):
+        for command in self.required_after_values:
+            current = self.row("device_class_attribute_definitions", command.identity)
+            data = dict(current, is_required=1)
+            try:
+                self.catalogue._save_definition(current["device_class_id"], data, current["id"], impact_db=self.db)
+            except ValidationError as error:
+                raise LocatedValidation(command, "Required",
+                    "Supply this attribute for every final Model of the owning Device Class.") from error
+            self.depend({"required_attribute": command.identity, "device_class": current["device_class_id"]})
 
     def mask(self, commands):
         owner = commands[0].fields["Device Class"]

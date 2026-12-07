@@ -6,6 +6,7 @@ import json
 import re
 from uuid import uuid4
 
+from .catalogue_audit import asset_identifier
 from .catalogue import ValidationError
 from .database import _check_integrity
 from .entity_impact import finish_entities, plan_entities, stage_entities, verify_entities
@@ -113,11 +114,7 @@ def stage_assets(db, plan):
 
 def record_identifier(db, row, revision, now):
     if row["old"] != row["new"]:
-        db.execute(
-            """INSERT INTO physical_asset_identifier_history
-               (asset_id, change_revision, prior_identifier, replaced_at) VALUES (?,?,?,?)""",
-            (row["id"], revision, row["old"], now),
-        )
+        asset_identifier(db, row["id"], revision, row["old"], now)
 
 
 def finish_asset_impact(db, plan, *, entity_id_for=None):

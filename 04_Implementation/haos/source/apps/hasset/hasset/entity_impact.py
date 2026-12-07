@@ -4,6 +4,7 @@ from collections import defaultdict
 from datetime import UTC, datetime
 from uuid import uuid4
 
+from .catalogue_audit import entity_event
 from .catalogue import DOMAIN_CODE, ValidationError
 from .group_impact import OBJECT_ID, finish_groups, plan_group_impact, stage_groups
 from .ha_catalogue_impact import association_dependency
@@ -234,8 +235,7 @@ def finish_entities(db, plan, *, definition_id=None, now=None, entity_id_for=Non
                     "UPDATE expected_entity_identifiers SET expected_entity_id=? WHERE asset_entity_id=?",
                     (row["new"], entity_id),
                 )
-        db.execute("INSERT INTO expected_entity_events VALUES (?,?,?,?,?,?,?)",
-                   (entity_id, row["revision"], row["event"], row["cause"], now, row["old"], row["new"]))
+        entity_event(db, entity_id, row["revision"], row["event"], row["cause"], now, row["old"], row["new"])
     finish_groups(db, plan["groups"], now)
 
 

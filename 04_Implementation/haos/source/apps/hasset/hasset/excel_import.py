@@ -6,6 +6,7 @@ from dataclasses import asdict
 import sqlite3
 
 from .asset_impact import verify_impact
+from .catalogue_audit import audit_attempt, catalogue_audit
 from .catalogue import ValidationError
 from .database import connect
 from .excel_allocations import AssetAllocation, plan_allocations
@@ -75,16 +76,17 @@ def _identity_changes(payload, result, section=None):
                 old_state, new_state = prior.get("status"), ensuing.get("status")
                 if identity and (before != after or old_state != new_state):
                     result.append(("Group", identity, before, after, old_state, new_state))
-        elif ("old" in payload and "new" in payload) and (
-            prior != ensuing or payload.get("old_status") != payload.get("status")
-        ):
-            if payload.get("asset_id") and payload.get("definition_id"):
-                identity = payload.get("id") or (payload["asset_id"], payload["definition_id"])
-                result.append(("Expected Entity", identity, prior, ensuing, payload.get("old_status"), payload.get("status")))
-            elif section and payload.get("id"):
-                result.append((section, payload["id"], prior, ensuing, payload.get("old_status"), payload.get("status")))
+        elif "old" in payload and "new" in payload:
+            status = payload.get("status")
+            previous = payload.get("old_status", status if prior is not None else None)
+            if prior != ensuing or previous != status:
+                if payload.get("asset_id") and payload.get("definition_id"):
+                    identity = payload.get("id") or (payload["asset_id"], payload["definition_id"])
+                    result.append(("Expected Entity", identity, prior, ensuing, previous, status))
+                elif section and payload.get("id"):
+                    result.append((section, payload["id"], prior, ensuing, previous, status))
         for key, item in payload.items():
-            scope = "Physical Asset" if key == "asset_changes" else section
+            scope = "Physical Asset" if key in {"assets", "asset_changes"} else section
             _identity_changes(item, result, scope)
     elif isinstance(payload, (tuple, list)):
         for item in payload:
@@ -104,6 +106,11 @@ def _source_signature(rows):
 
 
 def _planner(db, path, stage_id, rows):
+    with catalogue_audit(db):
+        return _plan_commands(db, path, stage_id, rows)
+
+
+def _plan_commands(db, path, stage_id, rows):
     commands, diagnostics = parse_commands(rows)
     if diagnostics:
         raise ImportDiagnostics(diagnostics)
@@ -186,9 +193,23 @@ def _planner(db, path, stage_id, rows):
     masks = defaultdict(list)
     for command in grouped["Model Mask Components"]:
         masks[command.fields["Device Class"]].append(command)
+    deferred_masks = []
+    future_values = bool(grouped["Models"] or grouped["Model Attribute Values"])
     for _, mask in sorted(masks.items()):
         mask.sort(key=lambda row: row.fields["Position"])
-        execute(mask[0], domain.mask, mask, related=tuple(mask[1:]))
+        db.execute("SAVEPOINT excel_mask")
+        previous_count = len(plan_data)
+        try:
+            with audit_attempt(db):
+                execute(mask[0], domain.mask, mask, related=tuple(mask[1:]))
+        except ImportDiagnostics:
+            db.execute("ROLLBACK TO excel_mask")
+            del plan_data[previous_count:]
+            if not future_values:
+                raise
+            deferred_masks.append(mask)
+        finally:
+            db.execute("RELEASE excel_mask")
     formats = defaultdict(list)
     for command in grouped["Asset Sequence Formats"]:
         formats[command.fields["Device Class"]].append(command)
@@ -218,6 +239,19 @@ def _planner(db, path, stage_id, rows):
             row = domain.row("models", command.identity)
             sheet = "Model Attribute Values" if command.identity in synthetic_models else "Models"
             effect_rows.append((sheet, command.row, command.operation, row["generated_identifier"]))
+    for mask in deferred_masks:
+        execute(mask[0], domain.mask, mask, related=tuple(mask[1:]))
+    # Deferred class and mask changes may also affect a Model created in this batch.
+    model_labels = {
+        ("Model Attribute Values" if command.identity in synthetic_models else "Models", command.row):
+        domain.row("models", command.identity)["generated_identifier"]
+        for command, _ in model_batch
+    }
+    effect_rows = [(sheet, row, operation, model_labels.get((sheet, row), label))
+                   for sheet, row, operation, label in effect_rows]
+    if domain.required_after_values:
+        pending = domain.required_after_values
+        execute(pending[0], domain.require_attributes, related=tuple(pending[1:]))
     for command in _sorted(grouped["Expected Entity Definitions"]):
         if command.operation != "Retire":
             execute(command, domain.definition, command)
@@ -255,7 +289,8 @@ def _planner(db, path, stage_id, rows):
         execute(member_commands[0], domain.memberships, member_commands, related=tuple(member_commands[1:]))
         for item in member_commands:
             counts["added" if item.operation == "Add" else "removed"] += 1
-            effect_rows.append((item.worksheet, item.row, item.operation, None))
+            group = domain.row("groups", item.fields["Group"])
+            effect_rows.append((item.worksheet, item.row, item.operation, group["expected_entity_id"]))
     verify_impact(db)
     verify_group_state(db)
     current_acceptances = _acceptance_rows(db)

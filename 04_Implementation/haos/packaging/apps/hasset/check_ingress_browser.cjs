@@ -1,10 +1,28 @@
 // Synthetic browser check. Requires Playwright and a throwaway TLS keypair.
 // Set ASTV_LAN_IPV4 to a private IPv4 address assigned to this test host.
 const assert = require("node:assert/strict");
-const { spawn } = require("node:child_process");
+const { spawn, spawnSync } = require("node:child_process");
 const path = require("node:path");
 const readline = require("node:readline");
 const { chromium, webkit } = require(process.env.ASTV_PLAYWRIGHT || "playwright");
+
+let excelFixture;
+function catalogueFixture() {
+  if (excelFixture) return excelFixture;
+  const result = spawnSync(process.env.ASTV_PY, ["-B", "-c", [
+    "import sys",
+    "from hasset.excel_workbooks import write_catalogue",
+    "with write_catalogue({'Domains': [('Create', None, None, 'excel_fixture_domain', 'Excel fixture Domain', None)]}) as stream:",
+    "    sys.stdout.buffer.write(stream.read())",
+  ].join("\n")], { maxBuffer: 1024 * 1024 });
+  if (result.status !== 0) throw new Error(result.stderr.toString());
+  excelFixture = {
+    name: "Fixture.xlsx",
+    mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    buffer: result.stdout,
+  };
+  return excelFixture;
+}
 
 async function exercise(browser, mode, scheme, host) {
   const fixture = spawn(process.env.ASTV_PY, [
@@ -130,6 +148,15 @@ async function exercise(browser, mode, scheme, host) {
           assert.equal(blocked.status(), 403);
           assert.equal(blocked.evidence.session_cookie, false);
         }
+        await page.reload();
+        await frame.getByRole("navigation", { name: "Sections" }).getByRole("link", { name: "Settings", exact: true }).click();
+        await frame.getByRole("link", { name: "Excel interchange", exact: true }).click();
+        await earlyPolicy("Excel interchange");
+        await frame.getByLabel("Catalogue workbook").setInputFiles(catalogueFixture());
+        const excel = await post("/excel/upload", () =>
+          frame.getByRole("button", { name: "Upload for review" }).click());
+        assert.equal(excel.status(), 403);
+        assert.equal(excel.evidence.session_cookie, false);
       }
       return `Origin ${originClass}; Secure cookie available to URL: ${hasStoredSessionCookie}; no cookie sent; CSRF rejected the write and register stayed empty`;
     }
@@ -160,7 +187,7 @@ async function exercise(browser, mode, scheme, host) {
     if (!baseline && mode === "core-policy" && scheme === "https") {
       await frame.getByRole("link", { name: "Models", exact: true }).click();
       await frame.getByRole("link", { name: "Add model" }).click();
-      await form.locator('[name="manufacturer_id"]').selectOption({ label: "Browser fixture (-100–100)" });
+      await form.locator('[name="manufacturer_id"]').selectOption({ label: "Browser fixture (-100â€“100)" });
       await form.locator('[name="device_class_id"]').selectOption({ label: "Browser class" });
       await form.locator('[name="model_number"]').fill("101");
       await form.locator('[name="display_name"]').fill("Browser model");
@@ -185,7 +212,7 @@ async function exercise(browser, mode, scheme, host) {
       assert.equal((await post("/delete", () => form.getByRole("button", { name: "Confirm deletion" }).click())).status(), 303);
       await frame.getByText("No models match this view.").waitFor();
       await frame.getByRole("link", { name: "Add model" }).click();
-      await form.locator('[name="manufacturer_id"]').selectOption({ label: "Browser fixture (-100–100)" });
+      await form.locator('[name="manufacturer_id"]').selectOption({ label: "Browser fixture (-100â€“100)" });
       await form.locator('[name="device_class_id"]').selectOption({ label: "Browser class" });
       await form.locator('[name="model_number"]').fill("2");
       await form.locator('[name="display_name"]').fill("Rename fixture");
@@ -217,7 +244,7 @@ async function exercise(browser, mode, scheme, host) {
       await frame.getByRole("link", { name: "Physical Assets", exact: true }).click();
       await frame.getByRole("link", { name: "Add physical asset" }).click();
       await earlyPolicy("Add physical asset");
-      await form.getByLabel("Model", { exact: true }).selectOption({ label: "classtestn2 · Rename fixture" });
+      await form.getByLabel("Model", { exact: true }).selectOption({ label: "classtestn2 Â· Rename fixture" });
       await form.getByRole("textbox", { name: "Sequence", exact: true }).fill("0");
       const reviewAsset = () => form.getByRole("button", { name: "Review change" }).click();
       assert.equal((await post("/assets/preview", reviewAsset)).status(), 400);
@@ -273,7 +300,7 @@ async function exercise(browser, mode, scheme, host) {
       await frame.getByRole("link", { name: "Add definition", exact: true }).click();
       await earlyPolicy("Add Expected Entity Definition");
       await form.getByLabel("Name", { exact: true }).fill("Browser expected entity");
-      await form.getByLabel("Domain", { exact: true }).selectOption({ label: "Browser Domain · binary_sensor" });
+      await form.getByLabel("Domain", { exact: true }).selectOption({ label: "Browser Domain Â· binary_sensor" });
       const changeDefinition = () => form.getByRole("button", { name: "Review change" }).press("Enter");
       await form.getByRole("textbox", { name: "Suffix", exact: true }).fill("bad_");
       assert.equal((await post("/entity-definitions/new", changeDefinition)).status(), 409);
@@ -313,9 +340,9 @@ async function exercise(browser, mode, scheme, host) {
       await frame.getByRole("link", { name: "Groups", exact: true }).click();
       await frame.getByRole("link", { name: "Add Group", exact: true }).click();
       await earlyPolicy("Add Group");
-      await form.getByLabel("Group class", { exact: true }).selectOption({ label: "Browser Group class · gr" });
-      await form.getByLabel("Controller", { exact: true }).selectOption({ label: "Browser controller · ct" });
-      await form.getByLabel("Domain", { exact: true }).selectOption({ label: "Browser Domain · binary_sensor" });
+      await form.getByLabel("Group class", { exact: true }).selectOption({ label: "Browser Group class Â· gr" });
+      await form.getByLabel("Controller", { exact: true }).selectOption({ label: "Browser controller Â· ct" });
+      await form.getByLabel("Domain", { exact: true }).selectOption({ label: "Browser Domain Â· binary_sensor" });
       await form.getByLabel("Display name", { exact: true }).fill("Browser Group");
       await form.getByLabel("Technical ID", { exact: true }).fill("bad_");
       const reviewGroup = () => form.getByRole("button", { name: "Review change", exact: true }).click();
@@ -475,7 +502,18 @@ async function exercise(browser, mode, scheme, host) {
       await earlyPolicy("Confirm asset change");
       assert.equal((await post("/assets/confirm", confirmAsset)).status(), 303);
       await frame.getByText("No physical assets match these filters.").waitFor();
-      return `Origin ${originClass}; Settings, Domains, Models, Definitions, Physical Assets, Groups, membership, observed refresh, scoping, stale association, reconciliation acceptance and withdrawal, and continuity passed`;
+      await frame.getByRole("navigation", { name: "Sections" }).getByRole("link", { name: "Settings", exact: true }).click();
+      await frame.getByRole("link", { name: "Excel interchange", exact: true }).click();
+      await earlyPolicy("Excel interchange");
+      await frame.getByLabel("Catalogue workbook").setInputFiles(catalogueFixture());
+      assert.equal((await post("/excel/upload", () =>
+        frame.getByRole("button", { name: "Upload for review" }).click())).status(), 303);
+      await frame.getByRole("heading", { name: "Upload review" }).waitFor();
+      assert.equal((await post("/excel/confirm", () =>
+        frame.getByRole("button", { name: "Confirm import", exact: true }).click())).status(), 303);
+      await frame.getByRole("heading", { name: "Import committed" }).waitFor();
+      await frame.getByText("Fixture.xlsx", {exact: false}).waitFor();
+      return `Origin ${originClass}; Settings, Domains, Models, Definitions, Physical Assets, Groups, membership, observed refresh, scoping, stale association, reconciliation acceptance and withdrawal, continuity, and Excel import passed`;
     }
     return `Origin ${originClass}; Secure cookie sent; CRUD and cleanup passed`;
   } finally {
