@@ -121,13 +121,14 @@ async function exercise(browser, mode, scheme, host) {
         for (const route of ["preview", "confirm"]) {
           await page.reload();
           await frame.getByRole("link", {name: "Home Assistant", exact: true}).click();
+          await earlyPolicy("Home Assistant");
           const blocked = await post('/reconciliation/' + route, () =>
             frame.locator('form[action$="/home-assistant/refresh"]').evaluate((element, suffix) => {
               element.action = element.action.replace('/home-assistant/refresh', '/reconciliation/' + suffix);
               element.requestSubmit();
             }, route));
           assert.equal(blocked.status(), 403);
-          assert.match(await blocked.text(), /The form expired/);
+          assert.equal(blocked.evidence.session_cookie, false);
         }
       }
       return `Origin ${originClass}; Secure cookie available to URL: ${hasStoredSessionCookie}; no cookie sent; CSRF rejected the write and register stayed empty`;

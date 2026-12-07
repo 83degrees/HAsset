@@ -711,10 +711,38 @@ class DiscoveryTests(unittest.TestCase):
         missing_key = next(row.acceptance_key for row in missing["rows"] if row.kind == "missing_direct_edge")
         _, proof = action_preview("accept", missing_key, self.path)
         self.assertTrue(commit_action(proof, path=self.path))
+
+        self.core.rest["group.house"] = GroupEvidence(None, "state_members_unavailable")
+        self.core.expansion["group.house"] = ["light.example"]
+        self.publish()
+        unavailable = findings_view(filters, self.path)
+        self.assertTrue(any(row.reason == "Only expanded membership is available" for row in unavailable["rows"]))
+        self.assertTrue(any(row.status == "suspended" and row.acceptance_id for row in unavailable["rows"]))
         self.core.rest["group.house"] = GroupEvidence(("light.example",), "state_entity_id")
         self.publish()
         self.assertEqual(findings_view(filters, self.path)["counts"]["matched"], 1)
         self.assertEqual(findings_view(filters, self.path)["counts"]["accepted"], 0)
+
+    def test_missing_link_uses_last_known_scope_and_can_resume_without_a_new_capture(self):
+        expected, key = self.reconciliation_entity()
+        filters = {"status": "all", "expected_id": expected}
+        self.core.rows["config/entity_registry/list"].pop(0)
+        self.core.rows["entity/source"].pop("light.example")
+        self.publish()
+        missing = findings_view(filters, self.path)
+        self.assertEqual([row.kind for row in missing["rows"]], ["entity_missing"])
+        self.assertIn("last-known relationships", missing["rows"][0].reason)
+        missing_key = ("entity_missing", *key[1:])
+        _, proof = action_preview("accept", missing_key, self.path)
+        self.assertTrue(commit_action(proof, path=self.path))
+
+        integration = self.row("integrations", "lights")
+        edit_scope("integrations", [(integration["id"], integration["flag_revision"])], 0, self.path)
+        suppressed = findings_view(filters, self.path)
+        self.assertTrue(any(row.status == "suspended" and row.acceptance_id for row in suppressed["rows"]))
+        self.assertEqual(suppressed["counts"]["affected"], 0)
+        self.include("lights")
+        self.assertEqual(findings_view(filters, self.path)["counts"]["accepted"], 1)
 
     def test_entity_device_consistency_is_a_discrepancy_and_reassignment_resolves_it(self):
         expected, _ = self.reconciliation_entity()
