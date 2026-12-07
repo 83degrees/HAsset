@@ -12,7 +12,7 @@ ASTV-392 approved the v0.6.0 Groups, membership and shared Expected Entity names
 
 ASTV-394 approved the v0.7.0 Home Assistant discovery, scoping and association target in §§4.6, 6, 7, 9, 10 and 11.5. [DDR-08-014](../02_Decisions/DDR-08-014-home-assistant-observation-and-association.md) records the original decision. ASTV-395 implemented and validated schema 7 and records the owner-approved continuity design in [DDR-08-015](../02_Decisions/DDR-08-015-home-assistant-registry-continuity.md). The [ASTV-395 issue](https://linear.app/83degrees/issue/ASTV-395/implement-hasset-ha-discovery-integration-scoping-and-catalogue) records the exact candidate and acceptance.
 
-ASTV-396 proposes the v0.8.0 comparison, current findings and schema 8 acceptance design in §7.2, with rationale in [DDR-08-016](../02_Decisions/DDR-08-016-current-reconciliation-findings-and-acceptances.md). It is under design review.
+ASTV-396 approved the v0.8.0 comparison, current findings and schema 8 acceptance target in §7.2. [DDR-08-016](../02_Decisions/DDR-08-016-current-reconciliation-findings-and-acceptances.md) records the rationale and supersession. The implementation baseline remains schema 7. [Owner acceptance, 7 December 2026](https://linear.app/83degrees/issue/ASTV-396/define-hasset-expectedactual-reconciliation-and-current-finding#comment-e0446427-0715-44b3-ab9d-9e286135d172)
 
 The accepted baseline describes the **approved target**. Current runtime implementation is established by candidate evidence. At the start of `ASTV-377`, the repository contained only the governance projection and a short README; HAsset application source, database, App packaging and deployment evidence did not exist.
 
@@ -47,8 +47,8 @@ The target is a self-contained Home Assistant App implemented in Python, using S
 | Reconciliation service | Compares expected catalogue with the last successful actual snapshot and produces consolidated discrepancies | Deterministic comparison; does not mutate either side. |
 | Read-only Home Assistant adapter | On explicit refresh, retrieves supported device/entity registry metadata, areas and group membership where available | No Home Assistant mutation operations are permitted. Exact API/auth route unresolved. |
 | Excel adapter | Validates, previews and commits supported imports; exports registers and reconciliation views | Exact workbook schema awaits original-workbook verification. |
-| Audit service | Records revisions to models, assets, naming rules and expected IDs | The proposed v0.8.0 design removes the baseline requirement to retain previous reconciliation results. |
-| SQLite persistence | Stores the owned catalogue, configuration, exclusions, observations and audit history | The proposed v0.8.0 design replaces baseline discrepancy storage with one current-acceptance table (§7.2.6). Sections 4 and 10 cover existing storage and recovery. |
+| Audit service | Records revisions to models, assets, naming rules and expected IDs | The approved v0.8.0 design removes the baseline requirement to retain previous reconciliation results. |
+| SQLite persistence | Stores the owned catalogue, configuration, exclusions, observations and audit history | The approved v0.8.0 design replaces baseline discrepancy storage with one current-acceptance table (§7.2.6). Sections 4 and 10 cover existing storage and recovery. |
 
 ## 4. Information model
 
@@ -306,7 +306,7 @@ Triggers preserve immutable anchors and typed ownership, reject history update/d
 
 ### 4.6 Observed Home Assistant records
 
-**Approved v0.7.0 design under ASTV-394.** ASTV-395 implemented and validated discovery and association on schema 7. Reconciliation calculation and presentation are proposed for v0.8.0 in §7.2. [DDR-08-014](../02_Decisions/DDR-08-014-home-assistant-observation-and-association.md) records the accepted decision and trade-offs.
+**Approved v0.7.0 design under ASTV-394.** ASTV-395 implemented and validated discovery and association on schema 7. The v0.8.0 reconciliation target is approved in §7.2. [DDR-08-014](../02_Decisions/DDR-08-014-home-assistant-observation-and-association.md) records the accepted decision and trade-offs.
 
 #### 4.6.1 Supported Home Assistant surface
 
@@ -422,7 +422,7 @@ One Physical Asset can link to multiple HA Devices. Each HA Device links to at m
 
 At confirmation, recheck the observed UUID, Present status in the last successful committed generation, current effective scope, active expected endpoint, applicable domain compatibility, cardinality, existing association dependencies and any material change to either endpoint. These association rules apply to commands that include a link. Catalogue-only operations use §7. Explicit disassociation is available even when the endpoint is Missing, excluded, stale or retired. A Device association never creates Entity links or changes metadata.
 
-Missing, out-of-scope or retired endpoints retain their links and suspend eligibility for routine field comparison. Proposed v0.8.0 findings for these links follow §7.2.1. Matching registry identity, scope and active expected lifecycle restore eligibility. A registry-side domain incompatibility suspends the link and is surfaced for explicit resolution. Expected rekeys preserve UUID and link. Check affected associations in the shared Domain edit and final-state impact planner, including frozen rows and apparent domain compatibility at reactivation. Reject incompatible expected domain changes even if the linked observation is Missing or excluded. Block catalogue deletion of a linked Asset, Expected Entity or Group and any command that would delete a linked derived record until explicit disassociation. Existing membership, reservation and history restrictions continue. Use typed restrictive FKs as the database backstop. Capture lifecycle and association changes in append-only history.
+Missing, out-of-scope or retired endpoints retain their links and suspend eligibility for routine field comparison. The approved v0.8.0 findings for these links follow §7.2.1. Matching registry identity, scope and active expected lifecycle restore eligibility. A registry-side domain incompatibility suspends the link and is surfaced for explicit resolution. Expected rekeys preserve UUID and link. Check affected associations in the shared Domain edit and final-state impact planner, including frozen rows and apparent domain compatibility at reactivation. Reject incompatible expected domain changes even if the linked observation is Missing or excluded. Block catalogue deletion of a linked Asset, Expected Entity or Group and any command that would delete a linked derived record until explicit disassociation. Existing membership, reservation and history restrictions continue. Use typed restrictive FKs as the database backstop. Capture lifecycle and association changes in append-only history.
 
 Extend the existing signed preview with expected owner revisions, relevant association/scope and observed endpoint dependencies, the full proposed final IDs and association consequences. For a link command, bind the generation and freshness shown to the user as preview evidence. Recompute eligibility and consequences against the latest committed view under `BEGIN IMMEDIATE` on confirmation. Reject an altered or expired command and require a new preview if either endpoint or the link outcome has materially changed. A generation change alone does not invalidate unchanged endpoints. If the link now relies on stale data and the preview did not show that warning, redisplay confirmation with the stale warning and current evidence before committing. The owner may then confirm using the last good view. Keep actual claim warnings and snapshot freshness as advisory evidence for catalogue-only commands. Display them with the preview and recompute them against the committed observation available under the lock, then display the final warning evidence with the result. A warning appearing, changing or clearing, or an observation-generation change affecting only warning evidence, does not invalidate an otherwise valid confirmation. Bind the command and blocking plan to the existing Ingress session and command context. No inferred reassignment, HA write, cascade or intermediate staging ID becomes visible.
 
@@ -450,7 +450,7 @@ A Home Assistant administrator can declare a known replacement installation, reg
 
 In one writer transaction, verify the confirmed impact, advance the active epoch, append the declaration event, invalidate prior endpoints for new or reassigned links and fence any in-flight attempt from the previous epoch. Preserve the previous observation data, UUIDs and links for inspection. Successful refresh establishes current observations in the new epoch, using new UUIDs even for reused native keys. Never correlate old identities to the new epoch or transfer their links automatically. A fenced capture cannot publish. Failure or restart before a successful capture leaves the new epoch without a current observation.
 
-### 7.2 Proposed v0.8.0 reconciliation (ASTV-396)
+### 7.2 Approved v0.8.0 reconciliation (ASTV-396)
 
 The Reconciliation section compares the expected catalogue with the last successful observation of the active epoch. Discovery remains the place to investigate unassociated observations and create associations or catalogue records. Reconciliation links to those existing workflows. Comparisons never initiate a refresh, schedule work, adopt values or write to Home Assistant. Resolve findings by manually changing Home Assistant and refreshing, by using an existing HAsset workflow, or by accepting an eligible intentional difference.
 
@@ -539,7 +539,7 @@ Use explicit nullable columns for the different key roles, CHECK constraints cov
 
 Canonical operands are ordered, versioned, type-tagged tuples in deterministic UTF-8 JSON with fixed field order/encoding, no formatting whitespace, and exact string equality. Encode absent edge, missing record, no optional association and unavailable evidence as distinct tags. Unavailable evidence cannot form a new acceptance. Compare canonical bytes (or an indexed SHA-256 digest with exact bytes verified); preserve a typed distinction between field text and UUID or absence. Exclude capture IDs, revision counters, timestamps, presentation text, unrelated metadata and freshness from material equality. Name comparisons are over effective values. Treat changed relationship identity as material even if its label is unchanged. For applicable resolved Area compare the effective area label and the native Area key and source kind within the link's epoch, so a same-label area reassignment does not inherit acceptance. For Group edges exact compared values are typed endpoint identities and edge presence, not labels or the generation-scoped member string. This lets renaming a Group member preserve a still-identical accepted topology finding.
 
-Use a single explicit read transaction for control, expectations, scope, observations, claims, links, edges, acceptances and computed rows; capture metadata and totals come from that same transaction. The existing read-only connection alone in `database.py` is autocommit and does not establish a multi-query snapshot. Reassess inside the existing `BEGIN IMMEDIATE` on every material write after final IDs and relationships are in place and before integrity check and commit. Compare known operands even for suspended keys. If key, epoch or any authoritative operand has changed, delete the acceptance then; otherwise keep if same or if evidence is temporarily unavailable. A single atomic command is judged on its final state, excluding temporary staged IDs. After a successful supported refresh genuine definite absence or nonmatching fields are evidence of a change, not a temporary coverage gap. Do not invalidate based on absence from a failed capture, a null when the field cannot be observed, or a replacement of the generation alone. This proposal uses one shared final-state revalidation routine over current acceptance rows at material write boundaries. Work is bounded by current acceptances and their evidence, with indexes on live relationships and affected keys. Do not persist calculated results or defer pruning to a page read.
+Use a single explicit read transaction for control, expectations, scope, observations, claims, links, edges, acceptances and computed rows; capture metadata and totals come from that same transaction. The existing read-only connection alone in `database.py` is autocommit and does not establish a multi-query snapshot. Reassess inside the existing `BEGIN IMMEDIATE` on every material write after final IDs and relationships are in place and before integrity check and commit. Compare known operands even for suspended keys. If key, epoch or any authoritative operand has changed, delete the acceptance then; otherwise keep if same or if evidence is temporarily unavailable. A single atomic command is judged on its final state, excluding temporary staged IDs. After a successful supported refresh genuine definite absence or nonmatching fields are evidence of a change, not a temporary coverage gap. Do not invalidate based on absence from a failed capture, a null when the field cannot be observed, or a replacement of the generation alone. The approved design uses one shared final-state revalidation routine over current acceptance rows at material write boundaries. Work is bounded by current acceptances and their evidence, with indexes on live relationships and affected keys. Do not persist calculated results or defer pruning to a page read.
 
 | Schema 7 writer or boundary | Same-transaction integration and dependencies |
 | --- | --- |
@@ -554,9 +554,9 @@ Use a single explicit read transaction for control, expectations, scope, observa
 
 If revalidation or commit fails, roll back the entire underlying write, including acceptance pruning. Use existing authenticated Ingress, CSRF, origin and confirmation controls in `web.py`. Keep notes private within App storage and out of diagnostics. On populated schema 7 migrate inside `BEGIN IMMEDIATE` after verifying the exact supported layout, integrity and marker. Add the empty table and its constraints/indexes, verify every existing table's values, including control/lease, epochs, audit, schema invariants and reservations. Verify the new schema and foreign keys before setting version 8 atomically. Fresh installs use ordered migrations. No acceptance is seeded. Preserve packaging, permissions, recovery and security settings. On failure keep schema 7 restartable. After a successful incompatible upgrade, rollback uses the matching schema 7 App and cold App-only backup including options.
 
-#### 7.2.7 Validation and owner review
+#### 7.2.7 Validation and owner acceptance
 
-The owner confirmed Missing/exclusion precedence, exact descriptive equality and unknown handling, conservative Direct membership comparison, the acceptance allowlist and explicit stale confirmation, and distinct finding and affected-record counts. The owner directed that a Device linked to a different Asset yield a discrepancy. The typed attribution for affected catalogue records in §7.2.4 is submitted for final review with the revised design. [Owner review decisions](https://linear.app/83degrees/issue/ASTV-396/define-hasset-expectedactual-reconciliation-and-current-finding#comment-61815cee-8a26-4707-ae92-152f44a68165)
+The owner confirmed Missing/exclusion precedence, exact descriptive equality and unknown handling, conservative Direct membership comparison, the acceptance allowlist and explicit stale confirmation, and distinct finding and affected-record counts. The owner directed that a Device linked to a different Asset yield a discrepancy. The owner gave final design acceptance on 7 December 2026, including the typed attribution for affected catalogue records in §7.2.4. [Final owner acceptance](https://linear.app/83degrees/issue/ASTV-396/define-hasset-expectedactual-reconciliation-and-current-finding#comment-e0446427-0715-44b3-ab9d-9e286135d172) [Owner review decisions](https://linear.app/83degrees/issue/ASTV-396/define-hasset-expectedactual-reconciliation-and-current-finding#comment-61815cee-8a26-4707-ae92-152f44a68165)
 
 The later implementation should validate the following.
 
@@ -580,7 +580,7 @@ The exact schema and mapping must be verified from the original private workbook
 
 Excel export covers HAsset registers and reconciliation results. Export format/version details remain unresolved.
 
-Audit history records changes to models, assets, naming rules and expected IDs. The proposed v0.8.0 design removes the baseline requirement to preserve previous reconciliation results. Existing catalogue, identifier, scope, observation and association audit supports explanation and recovery of HAsset expectations and records prior registry metadata under schema 7. Home Assistant state history remains outside scope.
+Audit history records changes to models, assets, naming rules and expected IDs. The approved v0.8.0 design removes the baseline requirement to preserve previous reconciliation results. Existing catalogue, identifier, scope, observation and association audit supports explanation and recovery of HAsset expectations and records prior registry metadata under schema 7. Home Assistant state history remains outside scope.
 
 ## 9. User experience
 
@@ -797,7 +797,7 @@ The table traces the `ASTV-377` baseline and subsequent increments to architectu
 | 9 | Configurable patterns; lighting initial configuration | 4.2, 5 | Scope | DDR-08-001 |
 | 10 | Separate coded reference registers | 4.1 | Scope | DDR-08-001; DDR-08-006 |
 | 11 | Immutable internal IDs | 4, 4.3 | Scope | DDR-08-001 |
-| 12 | Expected/actual separation and user decision | 2, 7 | Purpose; Boundaries | DDR-08-002 |
+| 12 | Expected/actual separation and user decision | 2, 7 | Purpose; Boundaries | DDR-08-002 (historical), DDR-08-016 |
 | 13 | Discover/register/associate/exclude | 6 | Scope | DDR-08-002 |
 | 14 | Reconciliation scope; no live states | 2, 7 | Scope; Out of scope | DDR-08-002 |
 | 15 | Strictly read-only Home Assistant | 2, 3, 7 | Scope; Boundaries | DDR-08-002 |
@@ -819,7 +819,7 @@ The table traces the `ASTV-377` baseline and subsequent increments to architectu
 | 31 | Register CRUD/filter/search/sort; dependency-safe deletion | 4.1, 9, 10 | Scope | DDR-08-006 |
 | 32 | Retirement; no identity/sequence reuse | 4.3, 9 | Scope | DDR-08-001 |
 | 33 | Failed refresh retains last good snapshot | 7 | — | DDR-08-002 |
-| 34 | Consolidated filtered side-by-side discrepancies | 7 | Scope | DDR-08-002 |
+| 34 | Consolidated filtered side-by-side discrepancies | 7.2 | Scope | DDR-08-002 (historical), DDR-08-016 |
 | 35 | Validated HAsset-only bulk edit | 6, 7, 9 | Scope; Boundaries | DDR-08-002 |
 | 36 | ID rules and duplicate validation | 4.4, 5 | Scope; Implementation namespace | DDR-08-001 |
 | 37 | Rule impact preview and ID history | 5, 8 | Scope | DDR-08-001 |
@@ -859,9 +859,9 @@ The table traces the `ASTV-377` baseline and subsequent increments to architectu
 
 The owner approved explicit declaration and epoch-scoped identity on 6 December 2026. The decision is reflected in §§4.6.2–4.6.3, 6.2, 7.1, 9 and 10. [ASTV-395 owner decision](https://linear.app/83degrees/issue/ASTV-395/implement-hasset-ha-discovery-integration-scoping-and-catalogue#comment-ef57abff-57e2-4431-afb4-d598bd91cbea)
 
-### ASTV-396 v0.8 proposed decision traceability
+### ASTV-396 v0.8 approved decision traceability
 
-| Owner decision | Proposed architecture |
+| Owner decision | Approved architecture |
 | --- | --- |
 | Functional 1. Three categories and distinct Discovery | §§7.2, 7.2.4 |
 | Functional 2. Eligibility and precedence | §§6.1–6.2, 7.2.1 |

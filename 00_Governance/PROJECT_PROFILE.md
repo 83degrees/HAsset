@@ -1,6 +1,6 @@
 # PROJECT_PROFILE: HAsset
 
-The product baseline and v0.1.0 foundation are approved targets. ASTV-395 accepted the schema 7 discovery and association baseline. Linear and approved production evidence remain authoritative for the exact runtime state. [Proposed v0.8.0 reconciliation](../01_Architecture/HASSET_ARCHITECTURE.md#72-proposed-v080-reconciliation-astv-396) defines current findings and acceptances for owner review.
+The product baseline and v0.1.0 foundation are approved targets. ASTV-395 accepted the schema 7 discovery and association baseline. Linear and approved production evidence remain authoritative for the exact runtime state. [Approved v0.8.0 reconciliation target](../01_Architecture/HASSET_ARCHITECTURE.md#72-approved-v080-reconciliation-astv-396) defines current findings and acceptances.
 
 ## Product identity
 
@@ -46,7 +46,7 @@ For the v0.7 discovery candidate, HAsset consumes the [approved Home Assistant C
 
 ## Product dependencies
 
-- Home Assistant OS and Supervisor for App delivery, Ingress, and backup/restore. Discovery reads one Home Assistant instance. Proposed reconciliation uses the last successful observation from that instance.
+- Home Assistant OS and Supervisor for App delivery, Ingress, and backup/restore. Discovery reads one Home Assistant instance. The approved reconciliation target uses the last successful observation from that instance.
 - Python and SQLite within the App. The [architecture](../01_Architecture/HASSET_ARCHITECTURE.md#11-foundation-deployment-architecture-and-security-boundary) defines runtime and platform compatibility.
 - Excel workbook format for the planned import/export capability.
 

@@ -2,7 +2,9 @@
 
 ## Status
 
-`Proposed`
+`Accepted`
+
+[Owner acceptance, 7 December 2026 at 09:56:33 UTC](https://linear.app/83degrees/issue/ASTV-396/define-hasset-expectedactual-reconciliation-and-current-finding#comment-e0446427-0715-44b3-ab9d-9e286135d172) covers PR #37 head `de003a3f055dbcc1216c065e59e4c36c0931e604`.
 
 ## Decision
 
@@ -10,7 +12,7 @@ Compare the active expected catalogue with the last successful supported observa
 
 Calculate current findings on demand from a consistent read transaction. Persist only explicit acceptances of current intentional differences and their optional notes. Bind each acceptance to immutable typed endpoint and relationship identities and exact material comparison operands. Remove an acceptance transactionally on verified resolution or material change. Retain it through temporary suspension when no known material inputs change. A declared continuity break ends comparability with the previous epoch. Keep the last good observation after a failed refresh and label the results stale. Preserve existing catalogue, observation, association and other audit records.
 
-The [proposed architecture](../01_Architecture/HASSET_ARCHITECTURE.md#72-proposed-v080-reconciliation-astv-396) specifies comparison eligibility, available fields, Group coverage, counts, acceptance and schema 8. The [owner review decisions](https://linear.app/83degrees/issue/ASTV-396/define-hasset-expectedactual-reconciliation-and-current-finding#comment-61815cee-8a26-4707-ae92-152f44a68165) confirm eligibility, descriptive equality, membership ambiguity handling, Device inconsistency classification, acceptance eligibility and summary measures. The revised design and exact affected-record attribution remain subject to final review.
+The [approved architecture](../01_Architecture/HASSET_ARCHITECTURE.md#72-approved-v080-reconciliation-astv-396) specifies comparison eligibility, available fields, Group coverage, counts, acceptance and schema 8. The [owner review decisions](https://linear.app/83degrees/issue/ASTV-396/define-hasset-expectedactual-reconciliation-and-current-finding#comment-61815cee-8a26-4707-ae92-152f44a68165) confirm eligibility, descriptive equality, membership ambiguity handling, Device inconsistency classification, acceptance eligibility and summary measures. Final owner acceptance covers the revised design and exact affected-record attribution.
 
 ## Context
 
@@ -37,4 +39,4 @@ The App cannot reconstruct old reconciliation screens or withdrawn notes. Existi
 
 ## Supersedes
 
-On acceptance, [DDR-08-002](DDR-08-002-read-only-expected-actual-reconciliation.md) is superseded by this decision. Its read-only boundary, separate expected and actual models, coherent atomic snapshot publication, last-success evidence, stale/error handling and local-only user changes carry forward here and in [DDR-08-015](DDR-08-015-home-assistant-registry-continuity.md). Replace its refresh-time discrepancy recomputation wording with derivation from current inputs on read and transaction-bound validation of current acceptances. Its actual registry history consequence continues through the schema 7 observation audit, retained identity/last-seen evidence and the existing HAsset expectation and exclusion storage. It does not imply retained reconciliation results. The corresponding architecture component, persistence and audit statements explicitly retire storage of calculated discrepancies and prior reconciliation results. Preserve the historical DDR text and update its status and forward link when this replacement is accepted under the DDR Standard.
+This decision supersedes [DDR-08-002](DDR-08-002-read-only-expected-actual-reconciliation.md). Its read-only boundary, separate expected and actual models, coherent atomic snapshot publication, last-success evidence, stale/error handling and local-only user changes carry forward here and in [DDR-08-015](DDR-08-015-home-assistant-registry-continuity.md). Replace its refresh-time discrepancy recomputation wording with derivation from current inputs on read and transaction-bound validation of current acceptances. Its actual registry history consequence continues through the schema 7 observation audit, retained identity/last-seen evidence and the existing HAsset expectation and exclusion storage. It does not imply retained reconciliation results. The corresponding architecture component, persistence and audit statements explicitly retire storage of calculated discrepancies and prior reconciliation results.
