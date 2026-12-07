@@ -13,6 +13,7 @@ from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 from werkzeug.wrappers import Response
 from .asset_routes import register_asset_routes
 from .entity_routes import register_entity_routes
+from .excel_routes import register_excel_routes
 from .group_routes import register_group_routes
 from .catalogue import Catalogue, REGISTER_LABELS, ValidationError
 from .database import DATABASE_PATH, SCHEMA_VERSION, DatabaseError, connect, read_initialized_at
@@ -185,6 +186,7 @@ def create_app(build=None, *, database_path: Path = DATABASE_PATH):
 
     register_ha_routes(app, database_path, page_context, completed, load_confirmation, sign_context)
     register_asset_routes(app, database_path, page_context, completed, bind_preview, load_confirmation)
+    register_excel_routes(app, database_path, page_context, identity.get("version"))
 
     def confirmation(label, back, *, error=None):
         return render_template(

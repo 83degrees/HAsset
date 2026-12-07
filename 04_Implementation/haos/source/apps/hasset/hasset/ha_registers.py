@@ -131,6 +131,11 @@ def reconciliation_observations(db, kind):
     )
 
 
+def export_observations(db, kind):
+    """Iterate active-epoch observations in stable identity order within an existing snapshot."""
+    return db.execute(_register(kind) + " SELECT * FROM records WHERE presence<>'Historical' ORDER BY id")
+
+
 def list_observed(db, kind, args):
     preset = args.get("preset", "current")
     if preset == "discovery" and kind != "integrations":

@@ -1,0 +1,22 @@
+
+{% extends "shell.html" %}
+{% block document_policy %}
+  <meta name="referrer" content="same-origin">
+{% endblock %}
+{% block content %}
+<p><a href="{{ url_for('page', section='settings') }}">Settings</a></p>
+{% if error %}<p class="errors" role="alert">{{ error }}</p>{% endif %}
+<p>Use the template for new records or download a Catalogue with the current records and their IDs.</p>
+<form method="post" action="{{ url_for('excel_template') }}">
+  <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+  <button>Download Catalogue template</button>
+</form>
+<form method="post" action="{{ url_for('excel_catalogue') }}">
+  <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+  <button>Download current Catalogue</button>
+</form>
+<form method="post" action="{{ url_for('excel_analysis') }}">
+  <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+  <button>Download Analysis report</button>
+</form>
+{% endblock %}
