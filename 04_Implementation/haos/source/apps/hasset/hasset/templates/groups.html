@@ -67,6 +67,7 @@
   {% endfor %}
 </p>
 {% include "ha_catalogue_links.html" %}
+<p><a href="{{ url_for('reconciliation_index', expected_kind='group', expected_id=group.id, status='all') }}">Reconciliation findings for this Group</a></p>
 {% if evidence and evidence.warnings %}{{ group_impact({"observation_evidence": evidence}) }}{% endif %}
 <h2>Direct members</h2>
 {% if group.status == 'active' %}<p><a href="{{ url_for('group_membership',group_id=group.id) }}">Edit direct members</a></p>

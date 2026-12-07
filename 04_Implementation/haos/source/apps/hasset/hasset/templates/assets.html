@@ -78,6 +78,7 @@
   <dt>Notes</dt><dd>{{ asset.notes or '—' }}</dd>
   <dt>Asset ID</dt><dd>{{ asset.id }}</dd>
 </dl>
+<p><a href="{{ url_for('reconciliation_index', expected_kind='asset', expected_id=asset.id, status='all') }}">Reconciliation findings for this Asset</a></p>
 {% if asset.attributes %}
 {% include "ha_catalogue_links.html" %}
 <h2>Model attributes</h2>

@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import patch
 from uuid import uuid4
 
-from hasset.database import DatabaseError, connect, initialize
+from hasset.database import SCHEMA_VERSION, DatabaseError, connect, initialize
 from hasset.observation_continuity import ContinuityPreviewChanged, declare_break, preview_break
 
 
@@ -17,8 +17,9 @@ class ObservationSchemaTests(unittest.TestCase):
         self.database = Path(temporary.name) / "hasset.sqlite3"
 
     def test_populated_schema_six_survives_migration_and_failed_commit(self):
-        with patch("hasset.database._migrate_six_to_seven"):
-            initialize(self.database)
+        with patch("hasset.database._migrate_six_to_seven", side_effect=DatabaseError("schema six fixture")):
+            with self.assertRaisesRegex(DatabaseError, "schema six fixture"):
+                initialize(self.database)
         with closing(sqlite3.connect(self.database)) as db, db:
             db.execute(
                 """INSERT INTO manufacturers
@@ -32,7 +33,7 @@ class ObservationSchemaTests(unittest.TestCase):
         original = sqlite3.connect
         failure_conditions = (
             (sqlite3.SQLITE_PRAGMA, "user_version", "7", "schema 7 verification"),
-            (sqlite3.SQLITE_TRANSACTION, "COMMIT", None, "transaction commit"),
+            (sqlite3.SQLITE_TRANSACTION, "COMMIT", None, "migration source verification"),
         )
         for operation, first, second, message in failure_conditions:
             def guarded_connect(*args, **kwargs):
@@ -52,8 +53,8 @@ class ObservationSchemaTests(unittest.TestCase):
                 with closing(original(self.database)) as db:
                     self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (6,))
 
-        self.assertEqual(initialize(self.database), 7)
-        self.assertEqual(initialize(self.database), 7)
+        self.assertEqual(initialize(self.database), SCHEMA_VERSION)
+        self.assertEqual(initialize(self.database), SCHEMA_VERSION)
         with closing(original(self.database)) as db:
             self.assertEqual(db.execute("SELECT * FROM app_metadata").fetchall(), marker)
             self.assertEqual(db.execute("SELECT * FROM manufacturers").fetchall(), manufacturer)
@@ -64,6 +65,55 @@ class ObservationSchemaTests(unittest.TestCase):
             )
             for table, in empty:
                 self.assertEqual(db.execute(f'SELECT count(*) FROM "{table}"').fetchone(), (0,))
+
+    def test_schema_eight_retry_preserves_populated_schema_seven(self):
+        original = sqlite3.connect
+
+        def deny_version_eight(*args, **kwargs):
+            db = original(*args, **kwargs)
+            db.set_authorizer(lambda action, first, second, *_: (
+                sqlite3.SQLITE_DENY if (action, first, second) == (sqlite3.SQLITE_PRAGMA, "user_version", "8")
+                else sqlite3.SQLITE_OK
+            ))
+            return db
+
+        with patch("hasset.database.sqlite3.connect", side_effect=deny_version_eight):
+            with self.assertRaisesRegex(DatabaseError, "schema 8 verification"):
+                initialize(self.database)
+
+        with closing(original(self.database)) as db, db:
+            db.execute("PRAGMA foreign_keys=ON")
+            db.execute(
+                """INSERT INTO manufacturers
+                   (id,code,display_name,model_number_min,model_number_max) VALUES (?,?,?,?,?)""",
+                (str(uuid4()), "synthetic", "Synthetic manufacturer", 1, 9),
+            )
+            attempt = str(uuid4())
+            db.execute(
+                "INSERT INTO ha_refresh_attempts (id,epoch,fence,started_at) VALUES (?,1,?,?)",
+                (attempt, str(uuid4()), "2026-12-06T12:00:00+00:00"),
+            )
+            fence = db.execute("SELECT fence FROM ha_refresh_attempts WHERE id=?", (attempt,)).fetchone()[0]
+            db.execute("UPDATE ha_refresh_control SET in_flight_attempt_id=?,fence=?", (attempt, fence))
+            tables = [row[0] for row in db.execute(
+                "SELECT name FROM sqlite_schema WHERE type='table' AND name NOT GLOB 'sqlite_*'"
+            )]
+            expected = {table: db.execute(f'SELECT * FROM "{table}" ORDER BY rowid').fetchall() for table in tables}
+
+        before = self.database.read_bytes()
+        with patch("hasset.database.sqlite3.connect", side_effect=deny_version_eight):
+            with self.assertRaisesRegex(DatabaseError, "schema 8 verification"):
+                initialize(self.database)
+        self.assertEqual(self.database.read_bytes(), before)
+
+        self.assertEqual(initialize(self.database), 8)
+        self.assertEqual(initialize(self.database), 8)
+        with closing(original(self.database)) as db:
+            for table, rows in expected.items():
+                with self.subTest(table=table):
+                    self.assertEqual(db.execute(f'SELECT * FROM "{table}" ORDER BY rowid').fetchall(), rows)
+            self.assertEqual(db.execute("SELECT * FROM reconciliation_acceptances").fetchall(), [])
+            self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
 
     def test_declaration_fences_attempt_and_reused_key_gets_new_identity(self):
         initialize(self.database)
@@ -113,7 +163,7 @@ class ObservationSchemaTests(unittest.TestCase):
             preview_break(self.database), declared_by="synthetic-user", path=self.database
         ), 2)
 
-        self.assertEqual(initialize(self.database), 7)
+        self.assertEqual(initialize(self.database), SCHEMA_VERSION)
         with connect(self.database, write=True) as db:
             control = db.execute(
                 "SELECT epoch,current_generation_id,in_flight_attempt_id,fence,continuity "
