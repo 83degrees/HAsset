@@ -16,7 +16,7 @@ ASTV-396 approved the v0.8.0 comparison, current findings and schema 8 acceptanc
 
 The owner accepted the v0.9.0 Excel interchange design in §8 and DDR-08-017 through ASTV-398. [Owner acceptance, 7 December 2026](https://linear.app/83degrees/issue/ASTV-398/define-hasset-excel-interchange-migration-mapping-and-atomic-import#comment-2b6b3d7d-c27a-4c3e-96f9-01fca80386b0)
 
-[ASTV-400](https://linear.app/83degrees/issue/ASTV-400/define-hasset-v10-ui-refinement-and-common-interaction-design) proposes the v1.0 application UI in [§9.1](#91-proposed-v10-interaction-design-astv-400) through §9.4. [DDR-08-018](../02_Decisions/DDR-08-018-v10-ui-and-common-interactions.md) records the proposal. The proposal is design-only against the ASTV-399 schema 9 baseline and awaits governed review.
+[ASTV-400](https://linear.app/83degrees/issue/ASTV-400/define-hasset-v10-ui-refinement-and-common-interaction-design) establishes the approved v1.0 application UI in [§9.1](#91-approved-v10-interaction-design-astv-400) through §9.4. [DDR-08-018](../02_Decisions/DDR-08-018-v10-ui-and-common-interactions.md) records the accepted design decision. The design targets the ASTV-399 schema 9 baseline. [Owner acceptance, 7 December 2026](https://linear.app/83degrees/issue/ASTV-400/define-hasset-v10-ui-refinement-and-common-interaction-design#comment-77ccb829-cd59-4efd-b187-a2d34a4a26da) covers PR #43 review head `f9298fb9d76b0f8caafb7cd19cc1c81c3a852dca`.
 
 The accepted baseline describes the **approved target**. Current runtime implementation is established by candidate evidence. At the start of `ASTV-377`, the repository contained only the governance projection and a short README; HAsset application source, database, App packaging and deployment evidence did not exist.
 
@@ -516,7 +516,7 @@ For each owner, reconcile observed edges once. An unresolved captured edge used 
 
 #### 7.2.4 Findings, totals and navigation
 
-For the v1.0 presentation of these findings and totals, see the [proposed interaction design](#91-proposed-v10-interaction-design-astv-400) and [screen mapping](#93-screen-and-command-mapping).
+For the v1.0 presentation of these findings and totals, see the [approved interaction design](#91-approved-v10-interaction-design-astv-400) and [screen mapping](#93-screen-and-command-mapping).
 
 Use one consolidated register with category, expected and observed records, comparison, expected and actual values or evidence labels, classification and status. Default to open discrepancies, advisories and incomplete rows. Allow filter by category, classification and status including Accepted, Matched and Suspended, plus search across labels, IDs and comparisons and stable sorting with a typed identity tie-breaker. Show generation, capture time, freshness, continuity and Group coverage. Provide reciprocal findings or contextual links on existing catalogue and observed detail pages. A missing endpoint uses its retained registry detail, visibly marked Missing. Source-only identities have no fake detail link.
 
@@ -695,7 +695,7 @@ Defer incomplete Group definitions, original inventory eligibility, definition D
 
 ### 8.8 Validation traceability
 
-The [proposed v1.0 screen mapping](#93-screen-and-command-mapping) retains the dedicated Excel workspace and traces its controls to this contract.
+The [v1.0 screen mapping](#93-screen-and-command-mapping) retains the dedicated Excel workspace and traces its controls to this contract.
 
 | Decision | Design and implementation evidence required |
 | --- | --- |
@@ -712,9 +712,9 @@ The [proposed v1.0 screen mapping](#93-screen-and-command-mapping) retains the d
 
 ## 9. User experience
 
-### 9.1 Proposed v1.0 interaction design (ASTV-400)
+### 9.1 Approved v1.0 interaction design (ASTV-400)
 
-This section defines the proposed v1.0 presentation and interaction layer over the schema 9 baseline. The schema 9 screen descriptions below remain the source for existing screen behaviour. On acceptance, §§9.1–9.3 replace their navigation, page layout and action placement provisions for v1.0. The catalogue, observation, reconciliation and interchange behaviour in §§4–8 remains binding.
+This section defines the approved v1.0 presentation and interaction layer over the schema 9 baseline. The schema 9 screen descriptions below remain the source for existing screen behaviour. For v1.0, §§9.1–9.3 replace their navigation, page layout and action placement provisions for v1.0. The catalogue, observation, reconciliation and interchange behaviour in §§4–8 remains binding.
 
 **Application navigation.** Use one compact horizontal HAsset header with Overview, Catalogue, Home Assistant, Reconciliation and Settings. Catalogue opens Models, Physical Assets, Groups and Expected Entities. Home Assistant opens Observation, Integrations, Devices and Entities. Remove the permanent internal HAsset sidebar and redundant header space. Retain the Home Assistant sidebar entry for Ingress (§11). Highlight the active section on its descendant pages and identify the current destination to assistive technology. At narrow widths use a labelled navigation disclosure with the same destinations and ordering. Use real links for navigation.
 
@@ -912,7 +912,7 @@ Supervisor App-only restore may copy files without preserving ownership. Before 
 
 Set `ingress: true`, `ingress_port: 8099` and `panel_admin: true`. Rely on Home Assistant for session authentication and the administrator sidebar setting. The sidebar setting controls visibility. The foundation has no App-defined roles and exposes only the placeholder UI and non-secret diagnostics to authenticated Ingress sessions. A deployment test must exercise Home Assistant’s entry path and anonymous denial before acceptance.
 
-Bind Gunicorn on the container network. Before routing, accept only the documented Supervisor peer `172.30.32.2` using the socket peer address and reject missing Supervisor-supplied `X-Remote-User-Id`. Do not infer identity, role or peer from browser-controlled headers or forwarded addresses. The version and schema diagnostics follow the same request checks. Do not expose `ports` or a direct `webui` URL. Turn on the sidebar entry from Home Assistant when testing. The [proposed v1.0 header](#91-proposed-v10-interaction-design-astv-400) governs navigation inside HAsset.
+Bind Gunicorn on the container network. Before routing, accept only the documented Supervisor peer `172.30.32.2` using the socket peer address and reject missing Supervisor-supplied `X-Remote-User-Id`. Do not infer identity, role or peer from browser-controlled headers or forwarded addresses. The version and schema diagnostics follow the same request checks. Do not expose `ports` or a direct `webui` URL. Turn on the sidebar entry from Home Assistant when testing. The [v1.0 header](#91-approved-v10-interaction-design-astv-400) governs navigation inside HAsset.
 
 Use a validated Supervisor-supplied `X-Ingress-Path` as the WSGI script prefix after those checks. Accept a path-only prefix within Home Assistant’s Ingress namespace and reject absent or malformed values. Generate app URLs with Flask routing under that prefix. Verify navigation, scoped styles/assets, refresh on a nested page and any redirects through the actual Ingress URL. Avoid logging the prefix, session values or user headers.
 

@@ -2,15 +2,17 @@
 
 ## Status
 
-`Proposed`
+`Accepted`
 
 Owner: HAsset
+
+[Owner acceptance, 7 December 2026 at 21:15:07 UTC](https://linear.app/83degrees/issue/ASTV-400/define-hasset-v10-ui-refinement-and-common-interaction-design#comment-77ccb829-cd59-4efd-b187-a2d34a4a26da) covers PR #43 review head `f9298fb9d76b0f8caafb7cd19cc1c81c3a852dca`.
 
 ## Decision
 
 Use a single compact application header and shared presentation components across Overview, registers, record detail, editors and reconciliation. Surface current catalogue, Home Assistant scope and reconciliation statistics with the same meaning as their source queries. Keep the expected catalogue, observed metadata and reconciliation evidence distinct. Use dedicated editors, explicit high-impact confirmations and keyboard-operable overlays and selectors.
 
-Retain Flask/Jinja, lightweight native JavaScript and schema 9. Use URL state for current register context, browser-local storage for theme and per-register sort and column visibility, and server-authoritative validation and projections for dynamic fields, identifier previews and eligible options. The [proposed v1.0 architecture](../01_Architecture/HASSET_ARCHITECTURE.md#91-proposed-v10-interaction-design-astv-400) defines the interaction details and validation.
+Retain Flask/Jinja, lightweight native JavaScript and schema 9. Use URL state for current register context, browser-local storage for theme and per-register sort and column visibility, and server-authoritative validation and projections for dynamic fields, identifier previews and eligible options. The [approved v1.0 architecture](../01_Architecture/HASSET_ARCHITECTURE.md#91-approved-v10-interaction-design-astv-400) defines the interaction details and validation.
 
 ## Context
 
@@ -37,4 +39,4 @@ Display preferences are browser-local, may be unavailable, and do not follow the
 
 ## Supersedes
 
-No complete DDR is superseded. On acceptance, this decision replaces the v0.1.0 placeholder layout and the v0.7.0 in-App navigation arrangement formerly specified in architecture §9 for the v1.0 target. The accepted decisions on Home Assistant sidebar Ingress, historical client-support exceptions, catalogue, observation, reconciliation and Excel contracts retain their scope.
+No complete DDR is superseded. For v1.0, this decision replaces the v0.1.0 placeholder layout and the v0.7.0 in-App navigation arrangement formerly specified in architecture §9 for the v1.0 target. The accepted decisions on Home Assistant sidebar Ingress, historical client-support exceptions, catalogue, observation, reconciliation and Excel contracts retain their scope.
