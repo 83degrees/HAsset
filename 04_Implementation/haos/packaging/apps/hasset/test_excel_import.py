@@ -96,6 +96,67 @@ class ExcelImportTests(unittest.TestCase):
             self.assertEqual(db.execute("SELECT count(*) FROM group_memberships").fetchone()[0], 1)
             self.assertEqual(db.execute("SELECT count(*) FROM excel_imports").fetchone()[0], 1)
 
+    def test_bulk_asset_batch_keeps_order_and_existing_permanent_allocations(self):
+        _, stage = self.stage(batch())
+        commit_stage(self.path, stage, lambda: None)
+        rows = [
+            command("Physical Assets", index + 2, **{
+                "Model": "id:switch_test_13_red", "Workbook Reference": f"asset{index:04}",
+                "Display Name": f"Fixture {index:04}",
+            }) for index in range(1024)
+        ]
+        review, stage = self.stage(list(reversed(rows)), "0c972edb-ee62-488d-9589-ec3c2d989b2e")
+        self.assertEqual(review["counts"]["created"], 1024)
+        with connect(self.path) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM physical_asset_sequence_allocations").fetchone()[0], 2)
+        commit_stage(self.path, stage, lambda: None)
+        with connect(self.path) as db:
+            allocated = [tuple(row) for row in db.execute(
+                "SELECT display_name,sequence FROM physical_assets WHERE display_name LIKE 'Fixture %' ORDER BY sequence",
+            )]
+            self.assertEqual(allocated, [(f"Fixture {index:04}", index + 9) for index in range(1024)])
+
+    def test_group_and_generated_entity_exchange_shared_namespace_claims(self):
+        rows = batch()
+        for index, row in enumerate(rows):
+            if row.worksheet == "Group Classes":
+                rows[index] = command("Group Classes", **{"Code": "sw", "Display Name": "SW", "Workbook Reference": "kind"})
+            if row.worksheet == "Group Controllers":
+                rows[index] = command("Group Controllers", **{"Code": "itch", "Display Name": "Controller", "Workbook Reference": "controller"})
+        rows.extend((
+            command("Model Attribute Choices", 3, **{
+                "Attribute": "@colour", "Code": "blue", "Display Label": "Blue", "Display Order": "1",
+            }),
+            command("Groups", 3, **{
+                "Group Class": "@kind", "Controller": "@controller", "Domain": "@domain",
+                "Technical ID": "test_13_blue_07", "Display Name": "Initial blue",
+            }),
+        ))
+        _, stage = self.stage(rows)
+        commit_stage(self.path, stage, lambda: None)
+        with connect(self.path) as db:
+            model, = db.execute("SELECT id FROM models").fetchone()
+            group, = db.execute("SELECT id FROM groups WHERE technical_id='test_13_blue_07'").fetchone()
+        updates = [
+            command("Groups", 2, "Update", **{"UUID": group, "Technical ID": "test_13_red_07"}),
+            command("Model Attribute Values", 2, "Update", **{
+                "Model UUID": model, "Model": "id:switch_test_13_red",
+                "Attribute": "attribute(code:switch,colour)",
+                "Value": "choice(attribute(code:switch,colour),blue)",
+            }),
+        ]
+        _, stage = self.stage(updates, "8a772edb-ee62-488d-9589-ec3c2d989b2e")
+        commit_stage(self.path, stage, lambda: None)
+        with connect(self.path) as db:
+            self.assertEqual(db.execute("SELECT expected_entity_id FROM groups WHERE id=?", (group,)).fetchone()[0],
+                             "switch.switch_test_13_red_07")
+            self.assertTrue(db.execute(
+                "SELECT 1 FROM expected_entities WHERE expected_entity_id='switch.switch_test_13_blue_07'",
+            ).fetchone())
+            self.assertEqual(db.execute(
+                "SELECT prior_expected_entity_id FROM group_identifier_history WHERE group_id=?", (group,),
+            ).fetchone()[0], "switch.switch_test_13_blue_07")
+
     def test_group_identifier_swap_uses_one_final_namespace_plan(self):
         initial = batch()
         initial.insert(-1, command("Groups", 3, **{

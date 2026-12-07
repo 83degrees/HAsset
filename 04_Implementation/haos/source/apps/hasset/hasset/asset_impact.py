@@ -28,7 +28,7 @@ def snapshot_digest(command, result):
     return hashlib.sha256(payload.encode()).hexdigest()
 
 
-def plan_assets(db, models=(), *, suffix=None, action=None):
+def plan_assets(db, models=(), *, suffix=None, action=None, creates=()):
     """Evaluate against the final model, allocation and format values."""
     candidates = {row["id"]: row for row in models}
     formats = {
@@ -46,14 +46,16 @@ def plan_assets(db, models=(), *, suffix=None, action=None):
                FROM physical_assets a JOIN models m ON m.id=a.model_id ORDER BY a.id"""
         )
     ]
+    created = {row["id"]: row for row in creates}
     if action and action["event"] == "created":
-        rows.append(action["row"])
+        created[action["row"]["id"]] = action["row"]
+    rows.extend(created.values())
     for row in rows:
         explicit = action and action["row"]["id"] == row["id"]
         target = action["row"] if explicit else row
         model = candidates.get(target["model_id"])
         class_id = model.get("device_class_id", target["device_class_id"]) if model else target["device_class_id"]
-        affected = explicit or model is not None or (
+        affected = explicit or row["id"] in created or model is not None or (
             suffix and suffix["device_class_id"] == class_id
         )
         current_format = formats.get(class_id)
@@ -96,7 +98,8 @@ def plan_assets(db, models=(), *, suffix=None, action=None):
     ]
     entities = plan_entities(
         db, final_assets, affected_models=candidates,
-        cause=causes.get(action["event"], "identifier_impact") if action else "identifier_impact",
+        cause=causes.get(action["event"], "identifier_impact") if action else
+        "asset_registration" if created else "identifier_impact",
     )
     return {"changes": changes, "dependencies": dependencies, "entities": entities}
 

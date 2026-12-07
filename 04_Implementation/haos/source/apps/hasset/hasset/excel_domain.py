@@ -3,10 +3,11 @@
 
 from datetime import UTC, datetime
 
-from .asset_impact import finish_asset_impact, plan_assets, stage_assets
+from .asset_impact import finish_asset_impact, plan_assets, stage_assets, verify_impact
 from .assets import AssetCatalogue, DETAIL_FIELDS
 from .catalogue import Catalogue, ValidationError, text
 from .entities import EntityCatalogue
+from .entity_impact import finish_entities
 from .excel_commands import parse_reference
 from .excel_identities import EntityTarget
 from .group_impact import finish_groups, plan_group_impact, stage_groups
@@ -57,6 +58,7 @@ class WorkbookDomain:
         self.definitions = EntityCatalogue(path)
         self.groups = GroupCatalogue(path)
         self.required_after_values = []
+        self._staged_groups = {}
 
     def entity_id_for(self, asset, definition):
         return self.resolver.derived_identity("entity", asset, definition)
@@ -311,6 +313,25 @@ class WorkbookDomain:
         self.definitions.commit(preview, db=self.db, new_id=command.identity, entity_id_for=self.entity_id_for)
         return True
 
+    def create_assets(self, rows, sequences):
+        proposed, commands = [], {}
+        for command in rows:
+            values = dict(_values(command), event="created", sequence=sequences[command.row])
+            try:
+                create, target = self.assets._asset_command(self.db, values, new_id=command.identity)
+            except ValidationError as error:
+                raise LocatedValidation(command, "Sequence", "This exact Model allocation is unavailable.") from error
+            proposed.append(target)
+            commands[command.identity] = create
+        plan = plan_assets(self.db, creates=proposed)
+        self.depend({"asset_changes": plan["changes"], "entity_plan": plan["entities"], "dependencies": plan["dependencies"]})
+        now = datetime.now(UTC).isoformat()
+        for change in plan["changes"]:
+            self.assets._register_asset(self.db, commands[change["id"]], change, now)
+        finish_entities(self.db, plan["entities"], now=now, entity_id_for=self.entity_id_for)
+        verify_impact(self.db)
+        return rows
+
     def asset(self, command, sequence):
         current = self.row("physical_assets", command.identity) if command.operation != "Create" else None
         data = _values(command, current)
@@ -341,16 +362,36 @@ class WorkbookDomain:
             self.assets.apply(asset_id, dict(data, action="edit", revision=revised["revision"]), db=self.db)
         return True
 
+    def _group_change(self, command):
+        if command.identity in self._staged_groups:
+            return self._staged_groups[command.identity]
+        old = self.row("groups", command.identity) if command.operation != "Create" else None
+        data = _values(command, old)
+        data.update(group_id=old["id"] if old else None, action=_TRANSITIONS[command.operation])
+        try:
+            _, change = self.groups._group_candidate(self.db, data, new_id=command.identity)
+        except ValidationError as error:
+            raise LocatedValidation(command, "Technical ID", "This Group command does not satisfy its lifecycle or identifier rules.") from error
+        return change
+
+    def release_group_namespace(self, commands):
+        # Reserve the final Group intents before assets or definitions calculate
+        # their IDs. Both owner types can then exchange a namespace claim without
+        # exposing temporary identifiers or changing the accepted audit operand.
+        for command in commands:
+            if command.operation not in {"Update", "Reactivate"}:
+                continue
+            change = self._group_change(command)
+            if change is not None and change["old"]["expected_entity_id"] != change["new"]["expected_entity_id"]:
+                self._staged_groups[command.identity] = change
+        if self._staged_groups:
+            nonce = self.resolver.derived_identity("group-namespace").replace("-", "")
+            stage_groups(self.db, {"changes": list(self._staged_groups.values())}, nonce=nonce)
+
     def group_batch(self, commands):
         changes, effective = [], []
         for command in commands:
-            old = self.row("groups", command.identity) if command.operation != "Create" else None
-            data = _values(command, old)
-            data.update(group_id=old["id"] if old else None, action=_TRANSITIONS[command.operation])
-            try:
-                _, change = self.groups._group_candidate(self.db, data, new_id=command.identity)
-            except ValidationError as error:
-                raise LocatedValidation(command, "Technical ID", "This Group command does not satisfy its lifecycle or identifier rules.") from error
+            change = self._group_change(command)
             if change is not None:
                 effective.append(command)
                 changes.append(change)

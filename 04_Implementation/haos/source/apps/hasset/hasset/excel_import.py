@@ -186,6 +186,13 @@ def _plan_commands(db, path, stage_id, rows):
     for sheet in _REGISTER_SHEETS:
         for command in _sorted(grouped[sheet]):
             execute(command, domain.register, command)
+    namespace_changes = [command for command in groups if command.operation in {"Update", "Reactivate"}]
+    has_catalogue_rekeys = any(grouped[sheet] for sheet in (
+        "Model Attributes", "Model Attribute Choices", "Model Mask Components", "Asset Sequence Formats",
+        "Models", "Model Attribute Values", "Expected Entity Definitions", "Physical Assets",
+    ))
+    if namespace_changes and has_catalogue_rekeys:
+        execute(namespace_changes[0], domain.release_group_namespace, namespace_changes)
     for sheet in ("Model Attributes", "Model Attribute Choices"):
         for command in _sorted(grouped[sheet]):
             execute(command, domain.attribute, command)
@@ -276,8 +283,15 @@ def _plan_commands(db, path, stage_id, rows):
         raise ImportDiagnostics(errors)
     plan_data.append(ledger)
     for command in _sorted(grouped["Physical Assets"]):
-        if command.operation != "Retire":
+        if command.operation in {"Update", "Reactivate"}:
             execute(command, domain.asset, command, sequences.get(command.row))
+    creations = [command for command in _sorted(grouped["Physical Assets"]) if command.operation == "Create"]
+    if creations:
+        for command in execute(creations[0], domain.create_assets, creations, sequences, related=tuple(creations[1:])):
+            counts["created"] += 1
+            changed.add(command.identity)
+            row = domain.row("physical_assets", command.identity)
+            effect_rows.append((command.worksheet, command.row, "Create", row["generated_identifier"]))
     current_groups = [command for command in groups if command.operation != "Retire"]
     if current_groups:
         for command in execute(current_groups[0], domain.group_batch, current_groups, related=tuple(current_groups[1:])):

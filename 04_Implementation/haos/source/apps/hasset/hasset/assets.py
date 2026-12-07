@@ -157,7 +157,7 @@ class AssetCatalogue:
             ).fetchone()[0]
         return (highest or 0) + 1 if highest != MAX_SEQUENCE else None
 
-    def _build(self, db, values, *, asset_id=None, new_id=None):
+    def _asset_command(self, db, values, *, asset_id=None, new_id=None):
         event = values.get("event")
         if event not in CONFIRMED_ACTIONS or (asset_id is None) != (event == "created"):
             raise ValidationError("Choose a supported asset action.")
@@ -199,8 +199,29 @@ class AssetCatalogue:
             "revision": row["revision"] if row else 0,
             "display_name": row["display_name"] if row else command["display_name"],
         }
-        plan = plan_assets(db, action={"event": event, "row": proposed})
+        return command, proposed
+
+    def _build(self, db, values, *, asset_id=None, new_id=None):
+        command, proposed = self._asset_command(db, values, asset_id=asset_id, new_id=new_id)
+        plan = plan_assets(db, action={"event": command["event"], "row": proposed})
         return command, plan
+
+    def _register_asset(self, db, command, change, now):
+        asset_id = change["id"]
+        pair = (command["model_id"], int(command["sequence"]))
+        db.execute("INSERT INTO physical_asset_identities VALUES (?,?)", (asset_id, now))
+        db.execute(
+            """INSERT INTO physical_asset_sequence_allocations
+               (model_id, sequence, asset_id, allocated_at) VALUES (?,?,?,?)""", (*pair, asset_id, now),
+        )
+        db.execute(
+            """INSERT INTO physical_assets
+               (id, model_id, sequence, generated_identifier, status, display_name, serial_number, location, notes)
+               VALUES (?,?,?,?,'active',?,?,?,?)""",
+            (asset_id, *pair, change["new"], *(command[field] for field in DETAIL_FIELDS)),
+        )
+        _event(db, asset_id, change["revision"] + 1, "created", now, resulting=pair)
+        return asset_id
 
     def preview(self, values, asset_id=None, *, new_id=None, db=None):
         if asset_id is None:
@@ -229,32 +250,20 @@ class AssetCatalogue:
                 pair = (command["model_id"], int(command["sequence"]))
                 revision = change["revision"] + 1
                 now = datetime.now(UTC).isoformat()
-                prior = None
                 if event == "created":
-                    db.execute(
-                        "INSERT INTO physical_asset_identities VALUES (?,?)", (asset_id, now)
-                    )
+                    self._register_asset(db, command, change, now)
                 else:
                     current = _current(db, asset_id, command["revision"])
                     prior = (current["model_id"], current["sequence"])
-                if event in ("retired", "deleted"):
-                    self._finish_lifecycle(db, asset_id, event, pair, revision, now, plan["entities"])
-                    return asset_id
-                if event != "reactivated":
-                    db.execute(
-                        """INSERT INTO physical_asset_sequence_allocations
-                           (model_id, sequence, asset_id, allocated_at) VALUES (?,?,?,?)""",
-                        (*pair, asset_id, now),
-                    )
-                if event == "created":
-                    db.execute(
-                        """INSERT INTO physical_assets
-                           (id, model_id, sequence, generated_identifier, status,
-                            display_name, serial_number, location, notes)
-                           VALUES (?,?,?,?,'active',?,?,?,?)""",
-                        (asset_id, *pair, change["new"], *(command[field] for field in DETAIL_FIELDS)),
-                    )
-                else:
+                    if event in ("retired", "deleted"):
+                        self._finish_lifecycle(db, asset_id, event, pair, revision, now, plan["entities"])
+                        return asset_id
+                    if event != "reactivated":
+                        db.execute(
+                            """INSERT INTO physical_asset_sequence_allocations
+                               (model_id, sequence, asset_id, allocated_at) VALUES (?,?,?,?)""",
+                            (*pair, asset_id, now),
+                        )
                     stage_assets(db, plan)
                     db.execute(
                         """UPDATE physical_assets SET model_id=?, sequence=?, generated_identifier=?,
@@ -262,7 +271,7 @@ class AssetCatalogue:
                         (*pair, change["new"], revision, asset_id),
                     )
                     record_identifier(db, change, revision, now)
-                _event(db, asset_id, revision, event, now, prior, pair)
+                    _event(db, asset_id, revision, event, now, prior, pair)
                 finish_entities(db, plan["entities"], now=now, entity_id_for=entity_id_for)
                 verify_impact(db)
                 return asset_id

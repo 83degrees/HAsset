@@ -176,8 +176,8 @@ def plan_group_impact(db, *, reference=None, change=None, changes=(), entity_cha
     }
 
 
-def stage_groups(db, plan):
-    nonce = uuid4().hex
+def stage_groups(db, plan, *, nonce=None):
+    nonce = nonce or uuid4().hex
     for event in plan["changes"]:
         old, new = event["old"], event["new"]
         if old is None or new is None:
