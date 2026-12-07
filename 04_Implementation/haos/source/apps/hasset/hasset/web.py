@@ -162,7 +162,7 @@ def create_app(build=None, *, database_path: Path = DATABASE_PATH):
         response.headers["Cache-Control"] = "no-store"
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Content-Security-Policy"] = (
-            "default-src 'none'; style-src 'self'; script-src 'self'; base-uri 'none'; "
+            "default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; base-uri 'none'; "
             "frame-ancestors 'self'; form-action 'self'"
         )
         return response
