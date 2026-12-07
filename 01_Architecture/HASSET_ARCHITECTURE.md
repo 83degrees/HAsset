@@ -14,7 +14,7 @@ ASTV-394 approved the v0.7.0 Home Assistant discovery, scoping and association t
 
 ASTV-396 approved the v0.8.0 comparison, current findings and schema 8 acceptance target in §7.2. [DDR-08-016](../02_Decisions/DDR-08-016-current-reconciliation-findings-and-acceptances.md) records the rationale and supersession. ASTV-397 implemented and validated schema 8 in 0.8.0-beta.1. [Owner acceptance, 7 December 2026](https://linear.app/83degrees/issue/ASTV-396/define-hasset-expectedactual-reconciliation-and-current-finding#comment-e0446427-0715-44b3-ab9d-9e286135d172)
 
-The v0.9.0 Excel interchange proposal in §8 and DDR-08-017 is under review through ASTV-398.
+The owner accepted the v0.9.0 Excel interchange design in §8 and DDR-08-017 through ASTV-398. [Owner acceptance, 7 December 2026](https://linear.app/83degrees/issue/ASTV-398/define-hasset-excel-interchange-migration-mapping-and-atomic-import#comment-2b6b3d7d-c27a-4c3e-96f9-01fca80386b0)
 
 The accepted baseline describes the **approved target**. Current runtime implementation is established by candidate evidence. At the start of `ASTV-377`, the repository contained only the governance projection and a short README; HAsset application source, database, App packaging and deployment evidence did not exist.
 
@@ -48,7 +48,7 @@ The target is a self-contained Home Assistant App implemented in Python, using S
 | Naming and identity service | Evaluates configurable masks and suffix rules, allocates suggestions, validates ranges/duplicates, and previews rule impact | Does not apply identifiers in Home Assistant. |
 | Reconciliation service | Compares expected catalogue with the last successful actual snapshot and produces consolidated discrepancies | Deterministic comparison; does not mutate either side. |
 | Read-only Home Assistant adapter | On explicit refresh, retrieves supported device/entity registry metadata, areas and group membership where available | No Home Assistant mutation operations are permitted. Exact API/auth route unresolved. |
-| Excel adapter | Validates, previews and commits supported imports; exports registers and reconciliation views | The v0.9.0 proposal in §8 defines format, scope and atomic commit. |
+| Excel adapter | Validates, previews and commits supported imports; exports registers and reconciliation views | The approved v0.9.0 design in §8 defines format, scope and atomic commit. |
 | Audit service | Records revisions to models, assets, naming rules and expected IDs | The approved v0.8.0 design removes the baseline requirement to retain previous reconciliation results. |
 | SQLite persistence | Stores the owned catalogue, configuration, exclusions, observations and audit history | The approved v0.8.0 design replaces baseline discrepancy storage with one current-acceptance table (§7.2.6). Sections 4 and 10 cover existing storage and recovery. |
 
@@ -572,7 +572,7 @@ The later implementation should validate the following.
 
 ### 8.1 v0.9.0 design and profiles
 
-[ASTV-398](https://linear.app/83degrees/issue/ASTV-398/define-hasset-excel-interchange-migration-mapping-and-atomic-import) and [DDR-08-017](../02_Decisions/DDR-08-017-versioned-excel-interchange-and-atomic-import.md) define the design for review against accepted App 0.8.0-beta.1 (schema 8). HAsset owns expected catalogue data. Home Assistant owns observed registry data. Excel provides local interchange without Home Assistant writes, refresh, observation adoption, association creation or finding acceptance. Existing catalogue and observation history remains in HAsset under §§4–7 and 10.
+[ASTV-398](https://linear.app/83degrees/issue/ASTV-398/define-hasset-excel-interchange-migration-mapping-and-atomic-import) and [DDR-08-017](../02_Decisions/DDR-08-017-versioned-excel-interchange-and-atomic-import.md) define the approved design based on App 0.8.0-beta.1 (schema 8). HAsset owns expected catalogue data. Home Assistant owns observed registry data. Excel provides local interchange without Home Assistant writes, refresh, observation adoption, association creation or finding acceptance. Existing catalogue and observation history remains in HAsset under §§4–7 and 10.
 
 Use a strict, independently versioned .xlsx workbook. Workbook Information has exactly two headers, Key and Value, with one row each for Format Version (text 1) and Purpose (Catalogue, Analysis or Validation Report). Only Catalogue is importable. The template and the editable export use the same Catalogue contract. Generated IDs, status and other read-only fields provide context and help users audit a reimport. The application produces an editable workbook populated with current records, including retained retired records and retained membership edges. Its Operation cells are blank. Omitted or empty worksheets and rows with blank Operation leave the catalogue unchanged. A separate Analysis workbook provides offline reporting. Neither workbook is a backup or history transfer.
 
