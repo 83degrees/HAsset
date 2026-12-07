@@ -8,7 +8,7 @@ from uuid import uuid4
 
 from .asset_impact import snapshot_digest, verify_impact
 from .catalogue import Catalogue, ValidationError, integer, text, translated
-from .database import DATABASE_PATH, connect
+from .database import DATABASE_PATH, connect, read_snapshot
 from .entity_impact import finish_entities, plan_entities, stage_entities
 from .group_impact import DIRECT_EDGES
 
@@ -110,9 +110,8 @@ class EntityCatalogue:
                   "entities": plan_entities(db, domain=proposed)}
         return command, result
 
-    def preview(self, submitted):
-        with connect(self.path) as db:
-            db.execute("BEGIN")
+    def preview(self, submitted, *, db=None):
+        with read_snapshot(self.path, db=db) as db:
             command, result = self._plan(db, submitted)
         return {"command": command, "entity_plan": result["entities"],
                 "digest": snapshot_digest(command, result)}
@@ -135,10 +134,10 @@ class EntityCatalogue:
         except sqlite3.IntegrityError as error:
             raise translated(error) from None
 
-    def _write_definition(self, db, command, result, now):
+    def _write_definition(self, db, command, result, now, *, new_id=None):
         previous, row = result["current"], result["proposed"]
         action = command["action"]
-        definition_id = row["id"] if previous else str(uuid4())
+        definition_id = row["id"] if previous else new_id or str(uuid4())
         revision = previous["revision"] + 1 if previous else 1
         if action == "create":
             db.execute(
@@ -164,14 +163,15 @@ class EntityCatalogue:
                        (definition_id, revision, kind, now))
         return definition_id
 
-    def commit(self, preview, *, db=None):
+    def commit(self, preview, *, db=None, new_id=None, entity_id_for=None):
         try:
             with (connect(self.path, write=True) if db is None else nullcontext(db)) as db:
                 command, result = self._plan(db, preview["command"])
                 plan = result["entities"]
-                if plan is None or snapshot_digest(command, result) != preview["digest"]:
+                if snapshot_digest(command, result) != preview["digest"]:
                     raise ValidationError("This preview is stale. Review the recalculated change.")
-                stage_entities(db, plan)
+                if plan is not None:
+                    stage_entities(db, plan)
                 now = datetime.now(UTC).isoformat()
                 definition_id = None
                 if command["kind"] == "domain":
@@ -179,9 +179,10 @@ class EntityCatalogue:
                         "domains", command["values"], command["domain_id"], impact_db=db,
                     )
                 else:
-                    definition_id = self._write_definition(db, command, result, now)
-                finish_entities(db, plan, definition_id=definition_id, now=now)
-                preview["observation_evidence"] = plan["groups"].get("observation_evidence")
+                    definition_id = self._write_definition(db, command, result, now, new_id=new_id)
+                if plan is not None:
+                    finish_entities(db, plan, definition_id=definition_id, now=now, entity_id_for=entity_id_for)
+                    preview["observation_evidence"] = plan["groups"].get("observation_evidence")
                 verify_impact(db)
                 return definition_id
         except sqlite3.IntegrityError as error:

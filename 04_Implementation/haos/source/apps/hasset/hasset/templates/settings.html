@@ -22,7 +22,7 @@
   <a href="{{ back }}">Cancel</a>
 </form>
 
-{% elif view=='index' %}<p>Manage the coded reference data used by HAsset.</p><ul class="cards">{% for key,label in registers.items() %}<li><a href="{{ url_for('register',name=key) }}">{{ label }}</a></li>{% endfor %}</ul>
+{% elif view=='index' %}<p>Manage the coded reference data used by HAsset.</p><ul class="cards">{% for key,label in registers.items() %}<li><a href="{{ url_for('register',name=key) }}">{{ label }}</a></li>{% endfor %}<li><a href='{{ url_for("excel_interchange") }}'>Excel interchange</a></li></ul>
 {% elif view=='register' %}<p><a href="{{ url_for('page',section='settings') }}">Settings</a></p><form class="tools" method="get" action="{{ url_for('register',name=register) }}"><label>Search <input name="q" value="{{ request.args.get('q','') }}" placeholder="Code, name or description"></label>
 <label>Search field <select name="field">
 {% for field,label in [('all','All fields'),('code','Code'),('display_name','Name'),('description','Description')] %}

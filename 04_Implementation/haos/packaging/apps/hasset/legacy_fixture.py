@@ -2,7 +2,10 @@
 
 
 def drop_empty_observation_tables(db):
-    """Remove empty reconciliation and observation data from a disposable copy."""
+    """Remove new, empty tables from a disposable historical fixture."""
+    if db.execute("SELECT 1 FROM excel_imports LIMIT 1").fetchone():
+        raise AssertionError("Legacy test fixture has Excel import receipts")
+    db.execute("DROP TABLE excel_imports")
     if db.execute("SELECT 1 FROM reconciliation_acceptances LIMIT 1").fetchone():
         raise AssertionError("Legacy test fixture has reconciliation acceptances")
     db.execute("DROP TABLE reconciliation_acceptances")

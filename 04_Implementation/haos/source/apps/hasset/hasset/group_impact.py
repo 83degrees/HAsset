@@ -3,6 +3,7 @@
 import re
 from uuid import uuid4
 
+from .catalogue_audit import group_event, group_identifier
 from .catalogue import DOMAIN_CODE, ValidationError
 from .ha_catalogue_impact import association_dependency, observed_identifier_evidence
 
@@ -58,7 +59,7 @@ def _collision(message, field, *claimants):
     return error
 
 
-def plan_group_impact(db, *, reference=None, change=None, entity_changes=()):
+def plan_group_impact(db, *, reference=None, change=None, changes=(), entity_changes=()):
     current = {row["id"]: dict(row) for row in db.execute(GROUP_ROWS + " ORDER BY g.id")}
     final = current.copy()
     events = []
@@ -72,7 +73,7 @@ def plan_group_impact(db, *, reference=None, change=None, entity_changes=()):
                 if proposed["expected_entity_id"] != row["expected_entity_id"]:
                     final[key] = proposed
                     events.append({"old": row, "new": proposed, "event": "edited", "cause": table})
-    if change:
+    for change in (*changes, *((change,) if change else ())):
         if change["event"] in {"created", "edited"}:
             field = "technical_id"
         key = change["key"]
@@ -81,7 +82,7 @@ def plan_group_impact(db, *, reference=None, change=None, entity_changes=()):
             final[key] = proposed
         else:
             del final[key]
-        events.append({name: change[name] for name in ("old", "new", "event", "cause")})
+        events.append({name: change[name] for name in ("old", "new", "event", "cause", "key")})
 
     by_group_id = {}
     for row in final.values():
@@ -175,8 +176,8 @@ def plan_group_impact(db, *, reference=None, change=None, entity_changes=()):
     }
 
 
-def stage_groups(db, plan):
-    nonce = uuid4().hex
+def stage_groups(db, plan, *, nonce=None):
+    nonce = nonce or uuid4().hex
     for event in plan["changes"]:
         old, new = event["old"], event["new"]
         if old is None or new is None:
@@ -191,13 +192,13 @@ def stage_groups(db, plan):
                        (staged, old["id"]))
 
 
-def finish_groups(db, plan, now):
+def finish_groups(db, plan, now, *, new_id=None):
     group_id = None
     fields = ("group_class_id", "controller_id", "domain_id", "technical_id",
               "group_identifier", "expected_entity_id", "display_name", "description", "status")
     for change in plan["changes"]:
         old, new, event = change["old"], change["new"], change["event"]
-        group_id = old["id"] if old else str(uuid4())
+        group_id = old["id"] if old else new_id or new.get("id") or str(uuid4())
         revision = old["revision"] + 1 if old else 1
         if new is None:
             db.execute("DELETE FROM groups WHERE id=?", (group_id,))
@@ -223,10 +224,9 @@ def finish_groups(db, plan, now):
                 db.execute("UPDATE expected_entity_identifiers SET expected_entity_id=? WHERE group_id=?",
                            (new["expected_entity_id"], group_id))
             if any(old[key] != new[key] for key in ("group_identifier", "expected_entity_id")):
-                db.execute("INSERT INTO group_identifier_history VALUES (?,?,?,?,?,?,?,?)", (
+                group_identifier(db,
                     group_id, revision, now, old["group_identifier"], new["group_identifier"],
                     old["expected_entity_id"], new["expected_entity_id"], change["cause"],
-                ))
-        db.execute("INSERT INTO group_events VALUES (?,?,?,?,?)",
-                   (group_id, revision, event, now, change["cause"]))
+                )
+        group_event(db, group_id, revision, event, now, change["cause"])
     return group_id
