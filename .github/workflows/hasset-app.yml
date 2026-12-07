@@ -61,9 +61,10 @@ jobs:
           SCHEMA_SEVEN: d2dda90404c8477ba204b619576288a477e0b178
           BETA_TWO: dd5160676d853cd0059cd55c3ad6078ab9ce9429
           ACCEPTED_SCHEMA_SEVEN: 910fadce754715f494a60ef3cae9e4c35cd0ff1c
+          ACCEPTED_SCHEMA_EIGHT: 697385d8bc9f850dd439d3c228f7642be972de23
         run: |
           set -euo pipefail
-          git fetch --no-tags --depth=1 origin "$FOUNDATION" "$FAILED_BETA" "$SCHEMA_TWO" "$SCHEMA_THREE" "$SCHEMA_FOUR" "$SCHEMA_FIVE" "$SCHEMA_SIX" "$SCHEMA_SEVEN" "$BETA_TWO" "$ACCEPTED_SCHEMA_SEVEN"
+          git fetch --no-tags --depth=1 origin "$FOUNDATION" "$FAILED_BETA" "$SCHEMA_TWO" "$SCHEMA_THREE" "$SCHEMA_FOUR" "$SCHEMA_FIVE" "$SCHEMA_SIX" "$SCHEMA_SEVEN" "$BETA_TWO" "$ACCEPTED_SCHEMA_SEVEN" "$ACCEPTED_SCHEMA_EIGHT"
           build_fixture() {
             local sha="$1" name="$2" directory
             directory="$(mktemp -d "$RUNNER_TEMP/hasset-fixture.XXXXXX")"
@@ -80,6 +81,14 @@ jobs:
           build_fixture "$SCHEMA_SEVEN" hasset-schema7-check
           build_fixture "$BETA_TWO" hasset-beta-two-check
           build_fixture "$ACCEPTED_SCHEMA_SEVEN" hasset-schema7-accepted-check
+          build_fixture "$ACCEPTED_SCHEMA_EIGHT" hasset-schema8-accepted-check
+          docker run --rm --entrypoint python hasset-schema8-accepted-check -c '
+          import json
+          with open("/opt/hasset/build.json") as source:
+              identity = json.load(source)
+          assert identity["version"] == "0.8.0-beta.1"
+          assert identity["input_digest"] == "93dc1a46395c6b52f85b01099c18fb38ea524e84819fca89722b31813707c872"
+          '
       - name: Compare migrations and smoke-test Ingress and persistence
         run: bash "$CHECKS/smoke.sh" "$PWD/$CHECKS"
 

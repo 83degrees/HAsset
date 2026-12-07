@@ -299,6 +299,32 @@ def exercise_refresh_failure(action):
             assert terminal["failure_summary"] is None
 
 
+def exercise_excel_receipt(action):
+    from dataclasses import asdict
+
+    from hasset.database import DATABASE_PATH, connect
+    from hasset.excel_format import CATALOGUE_HEADERS, CatalogueRow
+    from hasset.excel_import import commit_stage, preview_import
+    from hasset.excel_staging import Stage
+
+    stage_id = "e5502a06-2745-4556-82a2-1e663dd10e90"
+    if action == "create-excel-receipt":
+        cells = dict.fromkeys(CATALOGUE_HEADERS["Domains"]) | {
+            "Operation": "Create", "Code": "restore_excel", "Display Name": "Synthetic Excel recovery",
+        }
+        rows = [CatalogueRow("Domains", 2, cells)]
+        _, fingerprint = preview_import(DATABASE_PATH, stage_id, rows)
+        stage = Stage(stage_id, "synthetic-recovery", 0, 900, {
+            "rows": [asdict(row) for row in rows], "filename": "Recovery.xlsx", "fingerprint": fingerprint,
+        })
+        receipt = commit_stage(DATABASE_PATH, stage, lambda: None)
+        assert receipt["created_count"] == 1
+    with connect(DATABASE_PATH) as db:
+        receipt = db.execute("SELECT * FROM excel_imports WHERE id=?", (stage_id,)).fetchone()
+        assert receipt["filename"] == "Recovery.xlsx" and receipt["created_count"] == 1
+        assert db.execute("SELECT display_name FROM domains WHERE code='restore_excel'").fetchone()[0] == "Synthetic Excel recovery"
+
+
 def main():
     action = sys.argv[1]
     if action == "configure":
@@ -335,6 +361,8 @@ def main():
         fingerprint_entities()
     elif action in ("create-group", "verify-group"):
         exercise_restored_groups(action)
+    elif action in ("create-excel-receipt", "verify-excel-receipt"):
+        exercise_excel_receipt(action)
     elif action == "make-hot":
         make_hot_journal()
     elif action == "verify-hot":
