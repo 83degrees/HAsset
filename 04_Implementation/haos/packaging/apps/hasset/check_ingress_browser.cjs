@@ -119,6 +119,14 @@ async function exercise(browser, mode, scheme, host) {
       await page.setViewportSize({ width: 1280, height: 720 });
     }
     const form = frame.locator("#form");
+    const openReferenceEditor = async () => {
+      const [document] = await Promise.all([
+        page.waitForEvent("framenavigated", {predicate: item => item.parentFrame() === page.mainFrame()}),
+        frame.getByRole("link", {name: "Add record", exact: true}).press("Enter"),
+      ]);
+      await document.waitForLoadState("domcontentloaded");
+      await form.locator('[name="code"]').waitFor();
+    };
     const earlyPolicy = async heading => {
       await frame.getByRole("heading", { name: heading, exact: true }).waitFor();
       await frame.locator('head > link[rel="stylesheet"]').waitFor({ state: "attached" });
@@ -165,7 +173,7 @@ async function exercise(browser, mode, scheme, host) {
         await reloadFixtureFrame();
         await openSection("Settings");
         await frame.getByRole("link", { name: "Domains", exact: true }).click();
-        await frame.getByRole("link", {name: "Add record", exact: true}).click();
+        await openReferenceEditor();
         await earlyPolicy("Domains");
         await form.getByRole("textbox", { name: /^Code/ }).fill("binary_sensor");
         await form.getByRole("textbox", { name: "Display name" }).fill("HTTP fixture");
@@ -236,7 +244,39 @@ async function exercise(browser, mode, scheme, host) {
     assert.equal((await post("/controllers/delete", () => confirm.click())).status(), 303);
     await frame.getByText("No records match this view.").waitFor();
     if (!baseline && mode === "core-policy" && scheme === "https") {
+      await openSection("Settings");
+      const theme = frame.getByRole("combobox", {name: "Theme", exact: true});
+      await theme.selectOption("dark");
+      await openSection("Overview");
+      assert.equal(await frame.locator("html").getAttribute("data-theme"), "dark");
+      await openSection("Settings");
+      assert.equal(await theme.inputValue(), "dark");
+      await theme.selectOption("light");
+      assert.equal(await frame.locator("html").getAttribute("data-theme"), "light");
+      await theme.selectOption("system");
+
       await openSection("Models", "Catalogue");
+      const main = frame.getByRole("main");
+      const beforeFilter = await main.boundingBox();
+      const filters = frame.getByText("Filters", {exact: true});
+      await filters.press("Enter");
+      await frame.getByRole("button", {name: "Apply filters", exact: true}).waitFor();
+      assert.deepEqual(await main.boundingBox(), beforeFilter);
+      await filters.press("Escape");
+      await frame.getByRole("button", {name: "Apply filters", exact: true}).waitFor({state: "hidden"});
+      const registerOptions = frame.getByText("Display options", {exact: true});
+      await registerOptions.press("Enter");
+      const column = frame.getByRole("checkbox", {name: "Manufacturer", exact: true});
+      await column.uncheck();
+      await frame.getByRole("columnheader", {name: "Manufacturer", exact: true}).waitFor({state: "hidden"});
+      await registerOptions.press("Escape");
+      await frame.getByRole("columnheader", {name: "Name", exact: true}).getByRole("link").press("Enter");
+      await frame.locator('th[aria-sort="ascending"]').getByRole("link", {name: "Name", exact: true}).waitFor();
+      await frame.getByRole("columnheader", {name: "Manufacturer", exact: true}).waitFor({state: "hidden"});
+      await registerOptions.press("Enter");
+      await frame.getByRole("button", {name: "Reset display options", exact: true}).press("Enter");
+      await frame.getByRole("columnheader", {name: "Manufacturer", exact: true}).waitFor();
+
       await frame.getByRole("link", { name: "Add model" }).click();
       await form.locator('[name="manufacturer_id"]').selectOption({ label: "test · Browser fixture (-100–100)" });
       await form.locator('[name="device_class_id"]').selectOption({ label: "class · Browser class" });
@@ -259,7 +299,8 @@ async function exercise(browser, mode, scheme, host) {
       assert.equal(preview.evidence.origin, "same-origin");
       const commit = () => form.getByRole("button", { name: "Confirm model" }).click();
       assert.equal((await post("/models/confirm", commit)).status(), 303);
-      await frame.getByText("classtest1", { exact: false }).waitFor();
+      await frame.getByRole("heading", {name: "classtest1", exact: true}).waitFor();
+      await frame.locator('summary[aria-label="Model actions"]').press("Enter");
       const deleteForm = frame.getByRole("button", { name: "Delete model" });
       const deleted = await post("/delete", () => deleteForm.click());
       assert.equal(deleted.status(), 200);
@@ -281,7 +322,9 @@ async function exercise(browser, mode, scheme, host) {
       assert.equal((await post("/models/preview", review)).status(), 200);
       await frame.getByRole("cell", { name: "classtestn2", exact: true }).waitFor();
       assert.equal((await post("/models/confirm", commit)).status(), 303);
+      await frame.getByRole("tab", {name: "History", exact: true}).press("Enter");
       await frame.locator("main li").filter({ hasText: "classtest2" }).waitFor();
+      await frame.getByRole("tab", {name: "Details", exact: true}).press("Enter");
       await openSection("Settings");
       await frame.getByRole("link", { name: "Device classes", exact: true }).click();
       await frame.getByRole("link", { name: "Asset sequence suffix" }).click();
@@ -346,7 +389,7 @@ async function exercise(browser, mode, scheme, host) {
       assert.equal((await post("/assets/confirm", confirmAsset)).status(), 303);
       await openSection("Settings");
       await frame.getByRole("link", { name: "Domains", exact: true }).click();
-      await frame.getByRole("link", {name: "Add record", exact: true}).click();
+      await openReferenceEditor();
       await earlyPolicy("Domains");
       await form.getByRole("textbox", { name: /^Code/ }).fill("binary_sensor");
       await form.getByRole("textbox", { name: "Display name" }).fill("Browser Domain");
@@ -390,7 +433,7 @@ async function exercise(browser, mode, scheme, host) {
       const setReference = async (label, key, code, display) => {
         await settings();
         await frame.getByRole("link", { name: label, exact: true }).click();
-        await frame.getByRole("link", {name: "Add record", exact: true}).click();
+        await openReferenceEditor();
         await earlyPolicy(label);
         await form.getByRole("textbox", { name: /^Code/ }).fill(code);
         await form.getByRole("textbox", { name: "Display name" }).fill(display);
@@ -438,6 +481,7 @@ async function exercise(browser, mode, scheme, host) {
       await earlyPolicy("Confirm direct memberships");
       assert.equal((await confirmGroup()).status(), 303);
       for (const [action, label] of [["retire", "Retire"], ["reactivate", "Reactivate"]]) {
+        await frame.locator('summary[aria-label="Group actions"]').press("Enter");
         await frame.getByRole("link", { name: `${label} Group`, exact: true }).click();
         await earlyPolicy(`${label} Group`);
         assert.equal((await post(`/${action}`, reviewGroup)).status(), 200);

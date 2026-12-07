@@ -123,13 +123,17 @@
     options.className = "picker-options";
     const status = document.createElement("p");
     status.setAttribute("role", "status");
+    const selectionNotice = document.createElement("span");
+    selectionNotice.className = "visually-hidden";
+    selectionNotice.setAttribute("role", "status");
     let buttons = [];
     function choose(value) {
       select.value = value;
       select.dispatchEvent(new Event("change", {bubbles: true}));
       disclosure.open = false;
       summary.focus();
-      status.textContent = select.selectedOptions[0]?.textContent.trim() || "Selection cleared.";
+      const selected = select.value && select.selectedOptions[0]?.textContent.trim();
+      selectionNotice.textContent = selected ? "Selected " + selected : "Selection cleared.";
     }
     function search() {
       const term = input.value.trim().toLocaleLowerCase();
@@ -166,7 +170,7 @@
       panel.append(clear);
     }
     disclosure.append(summary, panel);
-    (select.closest("label") || select).after(disclosure);
+    (select.closest("label") || select).after(disclosure, selectionNotice);
     disclosure.addEventListener("toggle", () => {
       if (disclosure.open) { search(); input.focus(); }
     });
