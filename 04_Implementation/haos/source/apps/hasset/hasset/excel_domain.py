@@ -299,6 +299,7 @@ class WorkbookDomain:
     def definition(self, command):
         old = self.row("expected_entity_definitions", command.identity) if command.operation != "Create" else None
         data = _values(command, old)
+        data["suffix"] = data.get("suffix") or ""
         if old and old["model_id"] != data["model_id"]:
             raise ValidationError("A definition cannot change its owning Model.", "model_id")
         if command.operation == "Update" and not _changed(old, data, ("domain_id", "name", "suffix", "description")):

@@ -134,6 +134,23 @@ class ExcelWorkbookTests(unittest.TestCase):
                     validate_package(long_text)
             self.assertEqual(result.exception.diagnostic.code, "workbook.limit")
 
+    def test_excel_default_document_metadata_does_not_enable_workbook_features(self):
+        metadata = (
+            b'<extLst><ext uri="{B58B0392-4F1F-4190-BB64-5DF3571DCE5F}">'
+            b'<x:calcFeatures xmlns:x="http://schemas.microsoft.com/office/spreadsheetml/2018/calcfeatures">'
+            b'<x:feature name="microsoft.com:RD"/></x:calcFeatures></ext></extLst>'
+        )
+        with workbook_with() as stream:
+            def insert(xml):
+                return xml.replace(b"</workbook>", metadata + b"</workbook>")
+            with rewrite(stream, replace=("xl/workbook.xml", insert)) as native:
+                self.assertEqual(read_catalogue(native), ([], []))
+            with rewrite(stream, replace=(
+                "xl/workbook.xml", lambda xml: insert(xml).replace(b"</x:calcFeatures>", b"<x:formula/></x:calcFeatures>"),
+            )) as disallowed:
+                with self.assertRaises(WorkbookError):
+                    validate_package(disallowed)
+
     def test_external_relationship_and_dtd_are_rejected(self):
         with workbook_with() as stream:
             relationship = lambda xml: xml.replace(

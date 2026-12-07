@@ -68,11 +68,27 @@ _FILTER = re.compile(r"(?:'[^'\[\]]+(?:''[^'\[\]]+)*'|[\w.]+)!\$[A-Z]{1,3}\$[1-9
 _REJECT_TAGS = {
     "externalReferences", "externalReference", "hyperlink", "hyperlinks",
     "conditionalFormatting", "dataValidations", "oleObjects", "controls",
-    "drawing", "legacyDrawing", "legacyDrawingHF", "picture", "extLst",
+    "drawing", "legacyDrawing", "legacyDrawingHF", "picture",
     "pivotTableParts", "pivotCaches", "webPublishItems", "queryTable",
     "mergeCells",
 }
 _FORMULA_TAGS = {"f", "formula", "formula1", "formula2", "calculatedColumnFormula", "totalsRowFormula"}
+_CALC = "http://schemas.microsoft.com/office/spreadsheetml/2018/calcfeatures"
+_X14 = "http://schemas.microsoft.com/office/spreadsheetml/2009/9/main"
+_X15 = "http://schemas.microsoft.com/office/spreadsheetml/2010/11/main"
+# MS-XLSX defines these as workbook engine and default style metadata. No
+# cache, slicer, timeline, calculation chain or worksheet extension is allowed.
+_INERT_EXTENSIONS = {
+    "workbook": {
+        "{B58B0392-4F1F-4190-BB64-5DF3571DCE5F}": (f"{{{_CALC}}}calcFeatures", set()),
+        "{140A7094-0E35-4892-8432-C4D2E57EDEB5}": (f"{{{_X15}}}workbookPr", {"chartTrackingRefBase"}),
+    },
+    "styleSheet": {
+        "{EB79DEF2-80B8-43E5-95BD-54CBDDF9020C}": (f"{{{_X14}}}slicerStyles", {"defaultSlicerStyle"}),
+        "{9260A510-F301-46A8-8635-F512D64BE5F5}": (f"{{{_X15}}}timelineStyles", {"defaultTimelineStyle"}),
+    },
+}
+
 
 
 def _invalid():
@@ -183,12 +199,33 @@ def _content_type(entry, tag, parts, seen):
     seen.add(name)
 
 
+def _extension_start(stack, role):
+    item = stack[-1]
+    level = len(stack)
+    if level == 2 and item.tag == f"{{{_MAIN}}}extLst" and role in _INERT_EXTENSIONS and not item.attrib:
+        return
+    if level == 3 and item.tag == f"{{{_MAIN}}}ext" and set(item.attrib) == {"uri"}:
+        if item.attrib["uri"].upper() in _INERT_EXTENSIONS[role]:
+            return
+    if level == 4:
+        tag, allowed = _INERT_EXTENSIONS[role][stack[2].attrib["uri"].upper()]
+        if item.tag == tag and item.attrib.keys() <= allowed and all(
+            len(value) <= 256 for value in item.attrib.values()
+        ):
+            return
+    if level == 5 and stack[3].tag == f"{{{_CALC}}}calcFeatures" and item.tag == f"{{{_CALC}}}feature":
+        if set(item.attrib) == {"name"} and re.fullmatch(r"[A-Za-z0-9_.:-]{1,256}", item.attrib["name"]):
+            return
+    raise _invalid()
+
+
 def _inspect(binary, name, parts, max_columns, max_sheets):
     namespace, role, _ = parts[name]
     stack = []
     seen = set()
     row_number = column = cell_count = row_count = string_length = 0
     sheet_count = 0
+    in_extension = False
     in_cell = in_string = False
     for event, item in iterparse(binary, events=("start", "end"), forbid_dtd=True):
         tag = item.tag.rsplit("}", 1)[-1]
@@ -198,6 +235,12 @@ def _inspect(binary, name, parts, max_columns, max_sheets):
             stack.append(item)
             if len(stack) > 48:
                 raise _limit()
+            if tag == "extLst":
+                if len(stack) != 2 or in_extension:
+                    raise _invalid()
+                in_extension = True
+            if in_extension:
+                _extension_start(stack, role)
             if role == "workbook" and tag == "sheet":
                 sheet_count += 1
                 if sheet_count > max_sheets:
@@ -248,6 +291,11 @@ def _inspect(binary, name, parts, max_columns, max_sheets):
                 in_string, string_length = True, 0
             continue
 
+        if in_extension:
+            if (item.text or "").strip() or (item.tail or "").strip():
+                raise _invalid()
+            if tag == "extLst":
+                in_extension = False
         if (in_cell and tag in {"t", "v"}) or (in_string and tag == "t"):
             string_length += len(item.text or "")
             if string_length > MAX_TEXT:
