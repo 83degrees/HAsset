@@ -134,7 +134,7 @@ class GroupCatalogue:
             ("edit", "retire", "delete") if current["status"] == "active" else ("reactivate", "delete")
         )
         if action not in allowed:
-            raise ValidationError("Choose an action available for the GroupÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢s current status.")
+            raise ValidationError("Choose an action available for the Group’s current status.")
         proposed = None
         if action in ("create", "edit", "reactivate"):
             values = current if action == "reactivate" else submitted
@@ -158,7 +158,7 @@ class GroupCatalogue:
             if db.execute("SELECT 1 FROM group_memberships WHERE owner_group_id=?", (group_id,)).fetchone():
                 if current["status"] == "retired":
                     raise ValidationError("Reactivate this Group, then remove its outgoing memberships before deleting.")
-                raise ValidationError("Remove this GroupÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢s outgoing memberships before deleting.")
+                raise ValidationError("Remove this Group’s outgoing memberships before deleting.")
             if db.execute("SELECT 1 FROM group_memberships WHERE member_group_id=?", (group_id,)).fetchone():
                 raise ValidationError("Remove incoming memberships from their owning Groups before deleting.")
         event = {"create": "created", "edit": "edited", "retire": "retired",

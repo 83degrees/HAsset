@@ -187,7 +187,7 @@ async function exercise(browser, mode, scheme, host) {
     if (!baseline && mode === "core-policy" && scheme === "https") {
       await frame.getByRole("link", { name: "Models", exact: true }).click();
       await frame.getByRole("link", { name: "Add model" }).click();
-      await form.locator('[name="manufacturer_id"]').selectOption({ label: "Browser fixture (-100â€“100)" });
+      await form.locator('[name="manufacturer_id"]').selectOption({ label: "Browser fixture (-100–100)" });
       await form.locator('[name="device_class_id"]').selectOption({ label: "Browser class" });
       await form.locator('[name="model_number"]').fill("101");
       await form.locator('[name="display_name"]').fill("Browser model");
@@ -212,7 +212,7 @@ async function exercise(browser, mode, scheme, host) {
       assert.equal((await post("/delete", () => form.getByRole("button", { name: "Confirm deletion" }).click())).status(), 303);
       await frame.getByText("No models match this view.").waitFor();
       await frame.getByRole("link", { name: "Add model" }).click();
-      await form.locator('[name="manufacturer_id"]').selectOption({ label: "Browser fixture (-100â€“100)" });
+      await form.locator('[name="manufacturer_id"]').selectOption({ label: "Browser fixture (-100–100)" });
       await form.locator('[name="device_class_id"]').selectOption({ label: "Browser class" });
       await form.locator('[name="model_number"]').fill("2");
       await form.locator('[name="display_name"]').fill("Rename fixture");
@@ -244,7 +244,7 @@ async function exercise(browser, mode, scheme, host) {
       await frame.getByRole("link", { name: "Physical Assets", exact: true }).click();
       await frame.getByRole("link", { name: "Add physical asset" }).click();
       await earlyPolicy("Add physical asset");
-      await form.getByLabel("Model", { exact: true }).selectOption({ label: "classtestn2 Â· Rename fixture" });
+      await form.getByLabel("Model", { exact: true }).selectOption({ label: "classtestn2 · Rename fixture" });
       await form.getByRole("textbox", { name: "Sequence", exact: true }).fill("0");
       const reviewAsset = () => form.getByRole("button", { name: "Review change" }).click();
       assert.equal((await post("/assets/preview", reviewAsset)).status(), 400);
@@ -300,7 +300,7 @@ async function exercise(browser, mode, scheme, host) {
       await frame.getByRole("link", { name: "Add definition", exact: true }).click();
       await earlyPolicy("Add Expected Entity Definition");
       await form.getByLabel("Name", { exact: true }).fill("Browser expected entity");
-      await form.getByLabel("Domain", { exact: true }).selectOption({ label: "Browser Domain Â· binary_sensor" });
+      await form.getByLabel("Domain", { exact: true }).selectOption({ label: "Browser Domain · binary_sensor" });
       const changeDefinition = () => form.getByRole("button", { name: "Review change" }).press("Enter");
       await form.getByRole("textbox", { name: "Suffix", exact: true }).fill("bad_");
       assert.equal((await post("/entity-definitions/new", changeDefinition)).status(), 409);
@@ -340,9 +340,9 @@ async function exercise(browser, mode, scheme, host) {
       await frame.getByRole("link", { name: "Groups", exact: true }).click();
       await frame.getByRole("link", { name: "Add Group", exact: true }).click();
       await earlyPolicy("Add Group");
-      await form.getByLabel("Group class", { exact: true }).selectOption({ label: "Browser Group class Â· gr" });
-      await form.getByLabel("Controller", { exact: true }).selectOption({ label: "Browser controller Â· ct" });
-      await form.getByLabel("Domain", { exact: true }).selectOption({ label: "Browser Domain Â· binary_sensor" });
+      await form.getByLabel("Group class", { exact: true }).selectOption({ label: "Browser Group class · gr" });
+      await form.getByLabel("Controller", { exact: true }).selectOption({ label: "Browser controller · ct" });
+      await form.getByLabel("Domain", { exact: true }).selectOption({ label: "Browser Domain · binary_sensor" });
       await form.getByLabel("Display name", { exact: true }).fill("Browser Group");
       await form.getByLabel("Technical ID", { exact: true }).fill("bad_");
       const reviewGroup = () => form.getByRole("button", { name: "Review change", exact: true }).click();

@@ -519,7 +519,7 @@ class ModelCatalogue:
         }
         supplied = values.get("attributes", {})
         if any(key not in {definition["id"] for definition in definitions} for key, value in supplied.items() if value not in (None, "")):
-            raise ValidationError("Load the selected classÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢s fields and submit values for that class.", "device_class_id")
+            raise ValidationError("Load the selected class’s fields and submit values for that class.", "device_class_id")
         normalised = self._normalise_values(definitions, choices, mask_ids, supplied)
         identifier = self._identifier(db, manufacturer_id, device_class_id, model_number, normalised)
         return {
