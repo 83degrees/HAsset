@@ -679,7 +679,19 @@ async function exercise(browser, mode, scheme, host) {
       assert.equal((await post("/continuity", () =>
         frame.getByRole("button", {name: "Confirm continuity break"}).click())).status(), 303);
       await frame.getByText("Home Assistant continuity break recorded.").waitFor();
-      await page.setViewportSize({width: 1280, height: 720});
+      // Wait for navigation's media-query handler as well as the CSS viewport change.
+      const desktopNavigation = await navToggle.evaluateHandle(toggle => {
+        const media = toggle.ownerDocument.defaultView.matchMedia("(max-width: 42rem)");
+        return {ready: media.matches
+          ? new Promise(resolve => media.addEventListener("change", () => resolve(), {once: true}))
+          : Promise.resolve()};
+      });
+      try {
+        await page.setViewportSize({width: 1280, height: 720});
+        await desktopNavigation.evaluate(({ready}) => ready);
+      } finally {
+        await desktopNavigation.dispose();
+      }
       await navToggle.waitFor({ state: "hidden" });
       await openSection("Expected Entities", "Catalogue");
       await frame.getByRole("link", { name: expected, exact: true }).press("Enter");
