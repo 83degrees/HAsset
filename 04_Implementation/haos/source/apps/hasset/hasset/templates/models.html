@@ -5,6 +5,17 @@
 {% block document_policy %}<meta name="referrer" content="same-origin">{% endblock %}
 {% from 'register_controls.html' import heading, filters_open, filters_close, actions_open, actions_close with context %}
 {% block title_actions %}{% if view == 'index' %}<a class="title-action" href="{{ url_for('model_new') }}">Add model</a>{% endif %}{% endblock %}
+{% from 'presentation.html' import record_header, panel, timestamp with context %}
+{% block page_heading %}
+{% if view == 'detail' %}
+{% call record_header('Model', model.generated_identifier, model.display_name, none, url_for('model_index'), 'Models') %}
+<a class="title-action" href="{{ url_for('model_edit',model_id=model.id) }}">Edit model</a>
+{{ actions_open("Model actions") }}
+<form class="inline" method="post" action="{{ url_for('model_delete',model_id=model.id) }}"><input type="hidden" name="_csrf" value="{{ csrf_token() }}"><input type="hidden" name="revision" value="{{ model.revision }}"><button class="danger">Delete model</button></form>
+{{ actions_close() }}
+{% endcall %}
+{% else %}{{ super() }}{% endif %}
+{% endblock %}
 {% block content %}
 {% if notice %}<p role="status" data-command-notice>{{ notice }}</p>{% endif %}
 {% if error %}<div class="errors" role="alert"><h2>There is a problem</h2><a href="#{{ error.field or 'form' }}">{{ error }}</a>{{ collision_links(error) }}</div>{% endif %}
@@ -61,8 +72,10 @@
   <label id="description">Description <textarea name="description">{{ values.get('description','') or '' }}</textarea></label>
   <div data-model-fields>{% include "model_fields.html" %}</div>
   <p data-editor-preview role="status"></p>
-  <button>Review generated identifier</button>
-  {% if model %}<a href="{{ url_for('model_detail',model_id=model.id) }}">Cancel</a>{% else %}<a href="{{ url_for('model_index') }}">Cancel</a>{% endif %}
+  <div class="editor-actions">
+    <a href="{{ url_for('model_detail',model_id=model.id) if model else url_for('model_index') }}">Cancel</a>
+    <button>Review generated identifier</button>
+  </div>
 </form>
 {% if not definitions and values.get('device_class_id') %}<p>No attributes are defined for this class.</p>{% endif %}
 
@@ -79,15 +92,25 @@
 <div class="record-content" data-record-tabs>
 <section data-record-panel="Details">
 
-<p><strong>Identifier:</strong> {{ model.generated_identifier }}</p><p><strong>Name:</strong> {{ model.display_name }}</p><p><strong>Manufacturer:</strong> {{ model.manufacturer_name }}</p><p><strong>Device class:</strong> {{ model.device_class_name }}</p><p><strong>Model number:</strong> {{ model.model_number }}</p><p>{{ model.description or 'No description.' }}</p>
-<h2>{{ model.display_name }}</h2>
-<h3>Attributes</h3><dl>{% for definition in definitions %}{% set value=stored.get(definition.id) %}<dt>{{ definition.display_name }}</dt><dd>{% if not value %}—{% elif value.text_value is not none %}{{ value.text_value }}{% elif value.number_value is not none %}{{ value.number_value }}{% elif value.boolean_value is not none %}{{ 'True' if value.boolean_value else 'False' }}{% else %}{% for choice in choices.get(definition.id,[]) %}{% if choice.id==value.choice_id %}{{ choice.display_label }}{% endif %}{% endfor %}{% endif %}</dd>{% endfor %}</dl>
-<p><a href="{{ url_for('model_edit',model_id=model.id) }}">Edit model</a></p>
-{{ actions_open("Model actions") }}
-<form class="inline" method="post" action="{{ url_for('model_delete',model_id=model.id) }}"><input type="hidden" name="_csrf" value="{{ csrf_token() }}"><input type="hidden" name="revision" value="{{ model.revision }}"><button class="danger">Delete model</button></form>
-{{ actions_close() }}
+{% call panel('Model information','model-information') %}
+<dl class="record-fields">
+  <dt>Model number</dt><dd>{{ model.model_number }}</dd>
+  <dt>Description</dt><dd>{{ model.description or '—' }}</dd>
+</dl>
+{% endcall %}
+{% call panel('Related records','model-relationships') %}
+<dl class="record-fields">
+  <dt>Manufacturer</dt><dd><a href="{{ url_for('reference_detail',name='manufacturers',record_id=model.manufacturer_id) }}">{{ model.manufacturer_name }}</a></dd>
+  <dt>Device class</dt><dd><a href="{{ url_for('reference_detail',name='device_classes',record_id=model.device_class_id) }}">{{ model.device_class_name }}</a></dd>
+  <dt>Physical Assets</dt><dd><a href="{{ url_for('asset_index',model_id=model.id,status='all',q=none,page=none) }}">View associated Physical Assets</a></dd>
+</dl>
+{% endcall %}
+{% call panel('Attributes','model-attributes') %}
+<dl>{% for definition in definitions %}{% set value=stored.get(definition.id) %}<dt>{{ definition.display_name }}</dt><dd>{% if not value %}—{% elif value.text_value is not none %}{{ value.text_value }}{% elif value.number_value is not none %}{{ value.number_value }}{% elif value.boolean_value is not none %}{{ 'True' if value.boolean_value else 'False' }}{% else %}{% for choice in choices.get(definition.id,[]) %}{% if choice.id==value.choice_id %}{{ choice.display_label }}{% endif %}{% endfor %}{% endif %}</dd>{% endfor %}</dl>
 
 
+
+{% endcall %}
 {% if entity_definitions is defined %}
 <section aria-labelledby="expected-definitions">
 <h2 id="expected-definitions">Expected Entity Definitions</h2>
@@ -113,7 +136,7 @@
 </section>
 {% if history %}
 <section data-record-panel="History">
-<h2>Identifier history</h2><ul>{% for item in history %}<li>{{ item.prior_identifier }} — {{ item.replaced_at }}</li>{% else %}<li>No prior identifiers.</li>{% endfor %}</ul>
+<h2>Identifier history</h2><ul>{% for item in history %}<li>{{ item.prior_identifier }} — {{ timestamp(item.replaced_at) }}</li>{% else %}<li>No prior identifiers.</li>{% endfor %}</ul>
 </section>
 {% endif %}
 </div>

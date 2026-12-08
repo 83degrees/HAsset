@@ -1,20 +1,13 @@
 {% extends 'shell.html' %}
 {% block document_policy %}<meta name="referrer" content="same-origin">{% endblock %}
 {% from 'register_controls.html' import heading, filters_open, filters_close, actions_open, actions_close with context %}
+{% from 'presentation.html' import observation, timestamp with context %}
 {% block content %}
 {% if notice %}<p role="status" data-command-notice>{{ notice }}</p>{% endif %}
-{% if view.capture.generation %}
-<p>Capture {{ view.capture.generation.id }} · {{ view.capture.generation.capture_finished_at }} · Epoch {{ view.capture.epoch }}</p>
-<p>Continuity {{ view.capture.continuity | replace('_', ' ') }}.
-  {% if view.capture.coverage.group_membership is defined %}Group coverage
-  {{ view.capture.coverage.group_membership.direct }} direct, {{ view.capture.coverage.group_membership.expanded }} expanded,
-  {{ view.capture.coverage.group_membership.unavailable }} unavailable.{% endif %}</p>
-{% if view.capture.freshness == 'stale' %}<p role="status">Stale observation. Reconciliation uses the last successful capture.</p>{% endif %}
-{% if view.capture.running %}<p role="status">Refresh in progress. Results use the last successful capture.</p>{% endif %}
-{% else %}
-<p>No successful observation in epoch {{ view.capture.epoch }}. Continuity status {{ view.capture.continuity | replace('_', ' ') }}.</p>
-{% endif %}
-<form data-register-form="reconciliation" method="get" class="filters">
+{% call observation(view.capture, 'Observation used for comparison', 'reconciliation-observation') %}
+<p>Identity epoch {{ view.capture.epoch }} · Continuity {{ view.capture.continuity|replace('_',' ') }}.</p>
+{% endcall %}
+<form data-register-form="reconciliation" data-default-view="Outstanding findings" method="get" class="filters">
   <label>Search <input name="q" value="{{ view.filters.get('q', '') }}" maxlength="128"></label>
 {{ filters_open() }}
 
@@ -29,7 +22,7 @@
     ('direction', 'Order', [('asc', 'Ascending'), ('desc', 'Descending')], 'asc')
   ] %}
   <label>{{ label }}
-    <select name="{{ name }}">
+    <select name="{{ name }}" data-filter-default="{{ default }}">
       {% for value, option in options %}
       <option value="{{ value }}"{% if view.filters.get(name, default) == value %} selected{% endif %}>{{ option }}</option>
       {% endfor %}
@@ -80,9 +73,10 @@
     </td>
     <td>{% if row.pending_acceptance %}Prior accepted expected value<br>{% endif %}{{ row.expected_value if row.expected_value is not none else '—' }}</td>
     <td>{% if row.pending_acceptance %}Prior accepted observed value<br>{% endif %}{{ row.observed_value if row.observed_value is not none else '—' }}</td>
-    <td>{{ row.classification | capitalize }} · {{ ('Outstanding' if row.status == 'open' else row.status | capitalize) }}
+    <td><div class="result-status"><span class="status-pill{% if row.classification in ('discrepancy','incomplete') %} status-warning{% endif %}">{{ row.classification|capitalize }}</span>
+      <span class="status-pill">{{ 'Outstanding' if row.status == 'open' else row.status|capitalize }}</span></div>
       {% if row.acceptance_id %}
-      <p>{{ 'Pending acceptance recorded' if row.pending_acceptance else 'Accepted' }} {{ row.acceptance_date }}{% if row.acceptance_note %}<br>{{ row.acceptance_note }}{% endif %}</p>
+      <p>{{ 'Pending acceptance recorded' if row.pending_acceptance else 'Accepted' }} {{ timestamp(row.acceptance_date) }}{% if row.acceptance_note %}<br>{{ row.acceptance_note }}{% endif %}</p>
       {% endif %}
       {% if row.kind and (row.status == 'open' or row.acceptance_id) %}
       {{ actions_open("Finding actions") }}

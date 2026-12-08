@@ -2,6 +2,7 @@
 
 from collections.abc import Callable
 from dataclasses import asdict
+from datetime import UTC, datetime
 import json
 from pathlib import Path
 from tempfile import gettempdir
@@ -166,6 +167,16 @@ def create_app(build=None, *, database_path: Path = DATABASE_PATH):
             "frame-ancestors 'self'; form-action 'self'"
         )
         return response
+
+    @app.template_filter("display_time")
+    def display_time(value):
+        try:
+            moment = datetime.fromisoformat(value)
+        except (TypeError, ValueError):
+            return value
+        if moment.tzinfo is None:
+            return value
+        return moment.astimezone(UTC).strftime("%d %b %Y, %H:%M UTC")
 
     def page_context(title, active="settings", **extra):
         return {

@@ -9,6 +9,21 @@
 {% block document_policy %}<meta name="referrer" content="same-origin">{% endblock %}
 {% from 'register_controls.html' import heading, filters_open, filters_close, actions_open, actions_close with context %}
 {% block title_actions %}{% if view == 'index' %}<a class="title-action" href="{{ url_for('group_editor',action='create') }}">Add Group</a>{% endif %}{% endblock %}
+{% from 'presentation.html' import record_header, panel, timestamp with context %}
+{% block page_heading %}
+{% if view == 'detail' %}
+{% call record_header('Group', group.group_identifier, group.display_name, group.status|capitalize, url_for('group_index'), 'Groups', group.retired_at) %}
+
+  {% if group.status == 'active' %}<a class="title-action" href="{{ url_for('group_editor',group_id=group.id,action='edit') }}">Edit Group</a>{% endif %}
+  {{ actions_open("Group actions") }}
+  {% for action,label in ([('retire','Retire')] if group.status == 'active' else [('reactivate','Reactivate')]) + [('delete','Delete')] %}
+  <a href="{{ url_for('group_editor',group_id=group.id,action=action) }}">{{ label }} Group</a>
+  {% endfor %}
+  {{ actions_close() }}
+
+{% endcall %}
+{% else %}{{ super() }}{% endif %}
+{% endblock %}
 {% block content %}
 {% set refs = [('group_class_id','Group class'),('controller_id','Controller'),('domain_id','Domain')] %}
 {% if notice %}<p role="status" data-command-notice>{{ notice }}</p>{% endif %}
@@ -59,28 +74,27 @@
 <div class="record-content" data-record-tabs>
 <section data-record-panel="Details">
 
-<p><a href="{{ url_for('group_index') }}">Groups</a></p>
-<dl>
+{% call panel('Group information','group-information') %}
+<dl class="record-fields">
   <dt>Expected entity ID</dt><dd>{{ group.expected_entity_id }}</dd>
-  <dt>Display name</dt><dd>{{ group.display_name }}</dd><dt>Description</dt><dd>{{ group.description or '—' }}</dd>
   <dt>Technical ID</dt><dd>{{ group.technical_id }}</dd>
-  <dt>Group class</dt><dd><a href="{{ url_for('register',name='group_classes',edit=group.group_class_id) }}">{{ group.group_class_name }} · {{ group.group_class_code }}</a></dd>
-  <dt>Controller</dt><dd><a href="{{ url_for('register',name='controllers',edit=group.controller_id) }}">{{ group.controller_name }} · {{ group.controller_code }}</a></dd>
-  <dt>Domain</dt><dd><a href="{{ url_for('register',name='domains',edit=group.domain_id) }}">{{ group.domain_code }}</a></dd>
-  <dt>Status</dt><dd>{{ group.status|capitalize }}{% if group.retired_at %} · <time>{{ group.retired_at }}</time>{% endif %}</dd>
+  <dt>Description</dt><dd>{{ group.description or '—' }}</dd>
 </dl>
-<div class="record-actions">
-  {% if group.status == 'active' %}<a class="title-action" href="{{ url_for('group_editor',group_id=group.id,action='edit') }}">Edit Group</a>{% endif %}
-  {{ actions_open("Group actions") }}
-  {% for action,label in ([('retire','Retire')] if group.status == 'active' else [('reactivate','Reactivate')]) + [('delete','Delete')] %}
-  <a href="{{ url_for('group_editor',group_id=group.id,action=action) }}">{{ label }} Group</a>
-  {% endfor %}
-  {{ actions_close() }}
-</div>
+{% endcall %}
+{% call panel('Related records','group-relationships') %}
+<dl class="record-fields">
+  <dt>Group class</dt><dd><a href="{{ url_for('reference_detail',name='group_classes',record_id=group.group_class_id) }}">{{ group.group_class_name }} · {{ group.group_class_code }}</a></dd>
+  <dt>Controller</dt><dd><a href="{{ url_for('reference_detail',name='controllers',record_id=group.controller_id) }}">{{ group.controller_name }} · {{ group.controller_code }}</a></dd>
+  <dt>Domain</dt><dd><a href="{{ url_for('reference_detail',name='domains',record_id=group.domain_id) }}">{{ group.domain_code }}</a></dd>
+</dl>
+
+
 {% include "ha_catalogue_links.html" %}
 <p><a href="{{ url_for('reconciliation_index', expected_kind='group', expected_id=group.id, status='all') }}">Reconciliation findings for this Group</a></p>
 {% if evidence and evidence.warnings %}{{ group_impact({"observation_evidence": evidence}) }}{% endif %}
-<h2>Direct members</h2>
+{% endcall %}
+{% call panel("Membership","group-membership") %}
+<h3>Direct members</h3>
 {% if group.status == 'active' %}<p><a href="{{ url_for('group_membership',group_id=group.id) }}">Edit direct members</a></p>
 {% else %}<p>Reactivate this Group before changing its outgoing memberships.</p>{% endif %}
 <ul>{% for row in group.members %}
@@ -89,17 +103,18 @@
       · {{ row.name }} · {{ membership_status(row) }}</li>
 {% else %}<li>None</li>{% endfor %}</ul>
 {{ containing_groups(group.containing) }}
+{% endcall %}
 
 </section>
 {% if group.history or group.events or group.membership_history %}
 <section data-record-panel="History">
 <h2>Identifier change history</h2>
-<ul>{% for row in group.history %}<li><time>{{ row.occurred_at }}</time> · {{ row.prior_group_identifier }} → {{ row.resulting_group_identifier }} · {{ row.prior_expected_entity_id }} → {{ row.resulting_expected_entity_id }}</li>
+<ul>{% for row in group.history %}<li>{{ timestamp(row.occurred_at) }} · {{ row.prior_group_identifier }} → {{ row.resulting_group_identifier }} · {{ row.prior_expected_entity_id }} → {{ row.resulting_expected_entity_id }}</li>
 {% else %}<li>No identifier changes</li>{% endfor %}</ul>
 <h2>Group activity</h2>
-<ul>{% for event in group.events %}<li>{{ event.event_kind|replace('_',' ')|capitalize }} · <time>{{ event.occurred_at }}</time></li>{% endfor %}</ul>
+<ul>{% for event in group.events %}<li>{{ event.event_kind|replace('_',' ')|capitalize }} · {{ timestamp(event.occurred_at) }}</li>{% endfor %}</ul>
 {% if group.membership_history %}<details><summary>Membership audit</summary>
-<ul>{% for row in group.membership_history %}<li>{{ row.event_kind|capitalize }} · <time>{{ row.occurred_at }}</time> ·
+<ul>{% for row in group.membership_history %}<li>{{ row.event_kind|capitalize }} · {{ timestamp(row.occurred_at) }} ·
   {% if row.member_group_id %}Group {{ row.member_group_id }}{% else %}Asset-derived Entity {{ row.asset_entity_id }}{% endif %}</li>
 {% endfor %}</ul></details>{% endif %}
 
@@ -108,7 +123,6 @@
 {% endif %}
 </div>
 {% elif view == 'editor' %}
-<p><a href="{{ url_for('group_detail',group_id=group.id) if group else url_for('group_index') }}">Cancel</a></p>
 {% if action == 'retire' %}<p>Retiring {{ group.display_name }} freezes its identifiers and makes its memberships inactive. The links and audit remain.</p>
 {% elif action == 'reactivate' %}<p>Reactivating {{ group.display_name }} uses the current reference codes. Active members become active again.</p>
 {% elif action == 'delete' %}<p>Delete {{ group.display_name }} and release its live identifier reservation. Identifier history or incoming and outgoing memberships prevent deletion.</p>{% endif %}
@@ -118,18 +132,18 @@
   {% if group %}<input type="hidden" name="revision" value="{{ values.get('revision') }}">{% endif %}
   {% if action in ('create','edit') %}
   {% for field,label in refs %}
-  <label for="{{ field }}">{{ label }}</label>
-  <select id="{{ field }}" name="{{ field }}" required{% if error and error.field == field %} aria-invalid="true"{% endif %}>
+  <label for="{{ field }}">{{ label }}
+  <select id="{{ field }}" name="{{ field }}" required data-record-picker{% if error and error.field == field %} aria-invalid="true"{% endif %}>
     <option value="">Choose {{ label|lower }}</option>
     {% for row in options[field] %}<option value="{{ row.id }}"{% if values.get(field) == row.id %} selected{% endif %}>{{ row.display_name }} · {{ row.code }}</option>{% endfor %}
-  </select>
+  </select></label>
   {% endfor %}
   <label for="technical_id">Technical ID <input id="technical_id" name="technical_id" required maxlength="255" aria-describedby="technical-id-help" value="{{ values.get('technical_id') or '' }}"{% if error and error.field == 'technical_id' %} aria-invalid="true"{% endif %}></label>
   <p id="technical-id-help">Use lowercase letters, digits and internal underscores. The Group class and Controller codes supply the prefix.</p>
   <label for="display_name">Display name <input id="display_name" name="display_name" required value="{{ values.get('display_name') or '' }}"{% if error and error.field == 'display_name' %} aria-invalid="true"{% endif %}></label>
   <label for="description">Description <textarea id="description" name="description">{{ values.get('description') or '' }}</textarea></label>
   {% endif %}
-  <button>{{ 'Save or review changes' if action == 'edit' else 'Review change' }}</button>
+  <div class="editor-actions"><a href="{{ url_for('group_detail',group_id=group.id) if group else url_for('group_index') }}">Cancel</a> <button>{{ 'Save or review changes' if action == 'edit' else 'Review change' }}</button></div>
 </form>
 
 {% elif view == 'membership' %}

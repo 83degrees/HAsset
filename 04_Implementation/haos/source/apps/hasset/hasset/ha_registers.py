@@ -195,6 +195,9 @@ def list_observed(db, kind, args, *, count_only=False):
     if (scope := args.get("scope")) in ("in", "out"):
         filters.append(_IN_SCOPE if scope == "in" else f"NOT ({_IN_SCOPE})")
     params = []
+    if kind != "integrations" and (integration_id := args.get("integration_id")) and len(integration_id) == 36:
+        filters.append("integration_id=?")
+        params.append(integration_id)
     for key, (_, column, choices) in observed_filters(kind).items():
         value = args.get(key, "").strip()
         if choices and value in ("0", "1"):
@@ -301,6 +304,10 @@ def observation_details(db, kind, row):
         }
     if kind == "devices":
         return {
+            "children": db.execute(
+                _register("devices") + " SELECT id,identifier,display_name,presence FROM records"
+                " WHERE parent_device_id=? ORDER BY identifier LIMIT 100", (row["id"],)
+            ).fetchall(),
             "entities": db.execute(
                 _register("entities") + " SELECT id,identifier,display_name,presence FROM records"
                 " WHERE device_id=? ORDER BY identifier LIMIT 100", (row["id"],)

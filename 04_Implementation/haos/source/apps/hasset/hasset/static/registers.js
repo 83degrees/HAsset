@@ -1,6 +1,11 @@
 (() => {
   const surface = "details[data-overlay]";
-  const fieldText = field => (field.labels?.[0]?.textContent || field.name).trim();
+  function fieldText(field) {
+    const label = field.labels?.[0]?.cloneNode(true);
+    if (!label) return field.name;
+    label.querySelectorAll("input,select,textarea,datalist,button,output").forEach(control => control.remove());
+    return label.textContent.trim().replace(/\s+/g, " ");
+  }
 
   function close(disclosure, restoreFocus = false) {
     if (!disclosure.open) return;
@@ -71,8 +76,25 @@
   function register(form) {
     const name = form.dataset.registerForm;
     const table = document.querySelector('table[data-register-table="' + CSS.escape(name) + '"]');
-    if (!table) return;
     const params = new URLSearchParams(window.location.search);
+    const criteria = document.createElement("p");
+    criteria.className = "applied-criteria";
+    const labels = [...form.elements].flatMap(field => {
+      if (field.type === "hidden" || ["q", "sort", "direction"].includes(field.name)) return [];
+      const submitted = params.get(field.name)?.trim();
+      if (!submitted || submitted === field.dataset.filterDefault) return [];
+      const value = field instanceof HTMLSelectElement
+        ? [...field.options].find(option => option.value === submitted)?.textContent
+        : submitted;
+      return value ? [fieldText(field) + ": " + value.trim()] : [];
+    });
+    if (labels.length || form.dataset.defaultView) {
+      criteria.textContent = labels.length ? "Applied filters: " + labels.join(" · ")
+        : "Default view: " + form.dataset.defaultView;
+      form.after(criteria);
+    }
+
+    if (!table) return;
     const headings = [...table.tHead.rows[0].cells];
     const sortKeys = headings.flatMap(th => th.querySelector("[data-sort-key]")?.dataset.sortKey || []);
     const sortKey = "hasset.sort." + name;
@@ -93,18 +115,6 @@
       }
     }
 
-    const criteria = document.createElement("p");
-    criteria.className = "applied-criteria";
-    const labels = [...form.elements].flatMap(field => {
-      if (field.type === "hidden" || ["q", "sort", "direction"].includes(field.name) || !params.get(field.name)) return [];
-      const value = field.selectedOptions?.[0]?.textContent || field.value;
-      return value ? [fieldText(field) + ": " + value.trim()] : [];
-    });
-    if (labels.length) {
-      criteria.textContent = labels.join(" · ");
-      form.after(criteria);
-    }
-
     const optional = headings.flatMap((th, index) => th.hasAttribute("data-essential") ? [] : [index]);
     if (!optional.length && !sortKeys.length) return;
     const panel = document.createElement("details");
@@ -115,7 +125,7 @@
     const body = document.createElement("div");
     body.className = "surface-panel column-options";
     panel.append(summary, body);
-    (labels.length ? criteria : form).after(panel);
+    (criteria.isConnected ? criteria : form).after(panel);
 
     const savedCols = load(columnsKey);
     const hidden = new Set(Array.isArray(savedCols) ? savedCols.filter(index => optional.includes(index)) : []);

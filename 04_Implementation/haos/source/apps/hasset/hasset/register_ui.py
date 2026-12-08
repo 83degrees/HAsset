@@ -14,7 +14,7 @@ _ARGUMENTS = {
     "q", "sort", "direction", "page", "status", "scope", "preset", "category", "classification",
     "field", "manufacturer_id", "device_class_id", "model_number_exact", "model_number_min",
     "model_number_max", "model_id", "asset_id", "group_class_id", "controller_id", "domain_id",
-    "source_type", "domain", "integration", "area", "association", "disabled", "hidden", "unresolved",
+    "source_type", "domain", "integration", "integration_id", "area", "association", "disabled", "hidden", "unresolved",
     "expected_kind", "expected_id", "observed_id",
 }
 _RECORD_PATHS = {

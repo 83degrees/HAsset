@@ -1086,6 +1086,45 @@ class DiscoveryTests(unittest.TestCase):
         with connect(self.path) as db:
             self.assertGreater(list_observed(db, "entities", {"preset": "history"})[3], 0)
 
+    def test_observed_details_expose_reciprocal_relationships_and_readable_capture_time(self):
+        from html import unescape
+
+        self.publish()
+        prefix = "/api/hassio_ingress/synthetic"
+        ingress = dict(headers={"X-Ingress-Path": prefix, "X-Remote-User-ID": "synthetic"},
+                       environ_overrides={"REMOTE_ADDR": "172.30.32.2"})
+        app = create_app(
+            {"architecture": "amd64", "version": "1.0.0-beta.2", "input_digest": "a" * 64},
+            database_path=self.path,
+        )
+        bridge = self.row("integrations", "bridge")
+        parent = self.row("devices", "parent")
+        child = self.row("devices", "child")
+        with app.test_client() as client:
+            integration = client.get(f"/home-assistant/integrations/{bridge['id']}", **ingress)
+            self.assertEqual(integration.status_code, 200)
+            html = integration.get_data(as_text=True)
+            self.assertIn("Home Assistant Integration</p>", html)
+            link = re.search(r'href="([^"]+)">View integration Devices</a>', html)
+            self.assertIsNotNone(link)
+            destination = unescape(link[1]).removeprefix(prefix)
+            self.assertIn(f"integration_id={bridge['id']}", destination)
+            listing = client.get(destination, **ingress).get_data(as_text=True)
+            parent_url = f"/home-assistant/devices/{parent['id']}"
+            child_url = f"/home-assistant/devices/{child['id']}"
+            self.assertIn(prefix + parent_url, listing)
+            self.assertIn(prefix + child_url, listing)
+            self.assertIn(prefix + child_url, client.get(parent_url, **ingress).get_data(as_text=True))
+            self.assertIn(prefix + parent_url, client.get(child_url, **ingress).get_data(as_text=True))
+            observation = client.get("/home-assistant", **ingress).get_data(as_text=True)
+            self.assertRegex(observation, r'<time datetime="20[^"]+" data-local-time data-relative-time>[^<]+ UTC</time>')
+            self.assertIn("Review a Home Assistant continuity break", observation)
+            diagnostics = client.get("/settings/diagnostics", **ingress).get_data(as_text=True)
+            with connect(self.path) as db:
+                generation_id = capture_status(db)["generation"]["id"]
+            self.assertIn(generation_id, diagnostics)
+            self.assertNotIn(generation_id, observation)
+
     def test_refresh_only_starts_on_authenticated_post_and_register_renders(self):
         self.publish()
         self.include("lights")
