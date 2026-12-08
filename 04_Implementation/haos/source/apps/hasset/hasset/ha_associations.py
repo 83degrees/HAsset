@@ -30,7 +30,7 @@ def _target_query(kind):
     table, _, full_id, name, _ = _TARGETS[kind]
     if kind == "entity":
         return """
-            SELECT r.id,r.expected_entity_id AS identifier,d.name,r.status,r.revision
+            SELECT r.id,r.expected_entity_id AS identifier,d.name,r.status,r.revision,k.asset_id
             FROM expected_entities AS r
             JOIN expected_entity_identities AS k ON k.id=r.id
             JOIN expected_entity_definitions AS d ON d.id=k.definition_id
@@ -95,7 +95,7 @@ def _material_observation(record, kind):
     return {key: record[key] for key in keys}
 
 
-def _plan(db, command):
+def _plan(db, command, *, capture=None):
     kind = command["kind"]
     if kind not in ("devices", "entities"):
         raise ValidationError("Choose an observed Device or Entity.")
@@ -144,7 +144,7 @@ def _plan(db, command):
             "expected": old_expected,
         })
 
-    current = capture_status(db) if target else None
+    current = (capture if capture is not None else capture_status(db)) if target else None
     if target and current["generation"] is None:
         raise ValidationError("A successful observation in the current identity epoch is required.")
     evidence = {
@@ -209,7 +209,14 @@ def apply_association(db, preview):
         )
     if action == "remove":
         return None
-    identifier = str(uuid4())
+    return create_association(db, fresh, str(uuid4()), now)
+
+
+def create_association(db, plan, identifier, now):
+    """Insert a validated link and its audit event in the caller's transaction."""
+    command, evidence = plan["command"], plan["evidence"]
+    action, kind = command["action"], command["kind"]
+    table = "ha_device_associations" if kind == "devices" else "ha_entity_associations"
     db.execute(
         "INSERT INTO ha_association_identities(id,kind) VALUES (?,?)",
         (identifier, "device" if kind == "devices" else "entity"),

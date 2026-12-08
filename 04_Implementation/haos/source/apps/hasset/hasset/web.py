@@ -22,6 +22,7 @@ from .database import DATABASE_PATH, SCHEMA_VERSION, DatabaseError, connect, rea
 from .ha_catalogue_impact import CatalogueResult, catalogue_result
 from .ha_refresh import capture_status, recover_on_startup, start_manual_refresh
 from .ha_routes import register_ha_routes
+from .ha_bulk_routes import register_bulk_routes
 from .models import ModelCatalogue, PAGE_SIZE
 from .observation_continuity import ContinuityImpact, ContinuityPreviewChanged, declare_break, preview_break
 from .overview import overview
@@ -209,6 +210,7 @@ def create_app(build=None, *, database_path: Path = DATABASE_PATH):
         return sign_context({key: preview[key] for key in ("command", "digest", "pair") if key in preview})
 
     register_ha_routes(app, database_path, page_context, completed, load_confirmation, sign_context)
+    register_bulk_routes(app, database_path, page_context, completed, load_confirmation, sign_context)
     register_asset_routes(app, database_path, page_context, completed, bind_preview, load_confirmation)
     stage_path = (
         Path(gettempdir()) / "hasset-excel-staging" if build is None else database_path.parent / "excel-stages"

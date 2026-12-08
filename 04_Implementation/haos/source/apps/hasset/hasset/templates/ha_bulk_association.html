@@ -1,0 +1,197 @@
+{% extends "shell.html" %}
+{% block document_policy %}<meta name="referrer" content="same-origin">{% endblock %}
+{% from 'presentation.html' import observation with context %}
+
+{% macro draft_fields() %}
+  <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+  <input type="hidden" name="generation" value="{{ state.generation }}">
+  <input type="hidden" name="suggested" value="{{ state.suggested | int }}">
+  {% for pair in state.pairs %}
+  <input type="hidden" name="selected" value="{{ pair | join(':') }}">
+  {% endfor %}
+{% endmacro %}
+
+{% macro expected(row, kind=none) %}
+  {% if kind == 'asset' %}{% set detail = url_for('asset_detail',asset_id=row.id) %}
+  {% elif kind == 'group' %}{% set detail = url_for('group_detail',group_id=row.id) %}
+  {% elif kind == 'entity' %}{% set detail = url_for('entity_detail',entity_id=row.id) %}{% endif %}
+  {% if detail %}<a href="{{ detail }}" target="_blank" rel="noopener">{{ row.identifier }}</a>{% else %}{{ row.identifier }}{% endif %}{% if row.name and row.name != row.identifier %} · {{ row.name }}{% endif %}
+{% endmacro %}
+
+{% macro actual(row, target) %}
+  <a href="{{ url_for('ha_detail',kind='devices' if target == 'asset' else 'entities',identifier=row.id) }}" target="_blank" rel="noopener">{{ row.identifier }}</a>
+  {% if row.display_name and row.display_name != row.identifier %} · {{ row.display_name }}{% endif %}
+{% endmacro %}
+
+{% macro evidence(rows) %}
+  {% if rows %}
+  <ul>
+    {% for row in rows %}
+    <li>{{ row.source }} · {{ row.expected }} → {{ row.actual }} · Asset {{ row.asset_identifier }}</li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+{% endmacro %}
+
+{% macro selected(kind, editable) %}
+  {% set ns = namespace(visible=false) %}
+  {% for item in result["items"] if (item.pair[1] == 'asset') == (kind == 'Device') %}
+  {% if not ns.visible %}<h3>{{ kind }} pairs</h3><div class="table-wrap"><table>
+    <thead><tr><th scope="col">Expected</th><th scope="col">Observed</th><th scope="col">Matching basis and evidence</th>{% if editable %}<th scope="col">Selection</th>{% endif %}</tr></thead>
+    <tbody>{% set ns.visible = true %}{% endif %}
+    <tr>
+      <td>{{ expected(item.expected, item.pair[1]) }} <small>{{ targets[item.pair[1]] }}</small></td>
+      <td>{{ actual(item.actual, item.pair[1]) }}</td>
+      <td>
+        {{ {'exact':'Exact Entity ID','manual':'Manual selection','derived':'Device derived from selected exact Entity pairs'}[item.pair[0]] }}
+        {% if item.pair in changed %}<p>Evidence changed since the last review.</p>{% endif %}
+        {% if item.note %}<p>{{ item.note }}</p>{% endif %}
+        {{ evidence(item.evidence) }}
+      </td>
+      {% if editable %}<td><button name="action" value="remove:{{ item.pair | join(':') }}" aria-label="Deselect {{ item.actual.identifier }} from {{ item.expected.identifier }}">Deselect</button></td>{% endif %}
+    </tr>
+  {% endfor %}
+  {% if ns.visible %}</tbody></table></div>{% endif %}
+{% endmacro %}
+
+{% block content %}
+{% if notice %}
+<p role="status">{{ notice }}</p>
+<p><a href="{{ url_for('reconciliation_index') }}">View Reconciliation</a> · <a href="{{ url_for('ha_bulk_association') }}">Back to Bulk Association</a></p>
+{% endif %}
+{% if error or errors %}
+<div class="errors" role="alert" tabindex="-1">
+  <h2>Review needed</h2>
+  {% if error %}<p>{{ error }}</p>{% endif %}
+  {% if errors %}
+  <ul>{% for pair, reason, target_row, actual_row in errors %}
+    <li>
+      {% if target_row %}{{ expected(target_row, pair[1]) }}{% else %}{{ pair[2] }}{% endif %} →
+      {% if actual_row %}{{ actual(actual_row, pair[1]) }}{% else %}{{ pair[3] }}{% endif %} · {{ reason }}
+      {% if actual_row and actual_row.association_id %}
+      <p>Current link to {{ actual_row.expected_identifier }}.
+        <a href="{{ url_for('ha_detail',kind='devices' if pair[1] == 'asset' else 'entities',identifier=actual_row.id) }}" target="_blank" rel="noopener">View current association and history</a>
+      </p>
+      {% endif %}
+    </li>
+  {% endfor %}</ul>
+  {% endif %}
+</div>
+{% endif %}
+{% call observation(capture, 'Observation', 'ha-bulk-observation', false) %}
+{% if capture.freshness == 'stale' %}<p>Review this selection against the last successful observation. Home Assistant may have changed since then.</p>{% endif %}
+{% if not capture.generation %}<p><a href="{{ url_for('page',section='home-assistant') }}">View Observation</a></p>{% endif %}
+{% endcall %}
+
+{% if token %}
+<h2>Selected associations</h2>
+<p>{{ entity_count }} Entity pairs · {{ device_count }} Device pairs</p>
+{{ selected('Entity', false) }}
+{{ selected('Device', false) }}
+<form method="post" action="{{ url_for('ha_bulk_confirm') }}">
+  <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+  <input type="hidden" name="preview" value="{{ token }}">
+  <button class="primary" type="submit">Confirm {{ state.pairs | length }} new associations</button>
+</form>
+<form method="post" action="{{ url_for('ha_bulk_edit') }}">
+  {{ draft_fields() }}
+  <button name="action" value="edit">Edit selection</button>
+  <a href="{{ url_for('ha_bulk_association') }}">Cancel</a>
+</form>
+{% elif capture.generation or state.pairs %}
+<form method="post" action="{{ url_for('ha_bulk_edit') }}">
+  {{ draft_fields() }}
+  <input type="hidden" name="view" value="{{ state.view }}">
+  <input type="hidden" name="page" value="{{ state.page }}">
+  {% if state.view not in ('expected', 'observed') %}
+  <input type="hidden" name="target" value="{{ state.target }}">
+  {% endif %}
+  {% for side, id in state.manual.items() %}<input type="hidden" name="{{ side }}" value="{{ id }}">{% endfor %}
+  <div class="observation-actions">
+    <button name="action" value="suggest"{% if not capture.generation %} disabled{% endif %}>Suggest exact matches</button>
+    <button name="action" value="manual"{% if not capture.generation %} disabled{% endif %}>Add manual pair</button>
+    {% if state.suggested and state.view != 'exact' %}<button name="action" value="exact">Entity suggestions</button>{% endif %}
+    {% if result.proposals and state.view != 'devices' %}<button name="action" value="devices">Device suggestions</button>{% endif %}
+  </div>
+
+  {% if state.view in ('expected', 'observed') %}
+  <h2>Add manual pair</h2>
+  <label for="bulk-target">Expected record type</label>
+  <select name="target" id="bulk-target">
+    {% for key, label in targets.items() %}<option value="{{ key }}"{% if state.target == key %} selected{% endif %}>{{ label }}</option>{% endfor %}
+  </select>
+  <input type="hidden" name="target_context" value="{{ state.target }}">
+  <button name="action" value="target">Change record type</button>
+  <dl>
+    <dt>Expected record <button name="action" value="expected">Find expected record</button></dt>
+    <dd>{% if manual.expected %}{{ expected(manual.expected) }}{% else %}Choose a record{% endif %}</dd>
+    <dt>Observed record <button name="action" value="observed">Find observed record</button></dt>
+    <dd>{% if manual.observed %}{{ actual(manual.observed, state.target) }}{% else %}Choose a record{% endif %}</dd>
+  </dl>
+  <button name="action" value="add-manual"{% if not manual.expected or not manual.observed %} disabled{% endif %}>Add to selection</button>
+  <h3>{{ 'Expected' if state.view == 'expected' else 'Observed' }} records</h3>
+  {% elif state.view == 'exact' and state.suggested %}
+  <h2>Exact Entity matches</h2>
+  {% elif state.view == 'devices' %}
+  <h2>Derived Device suggestions</h2>
+  {% endif %}
+
+  {% if state.view in ('expected','observed') or (state.view == 'exact' and state.suggested) %}
+  <label for="bulk-query">Search {{ 'Entity matches' if state.view == 'exact' else state.view ~ ' records' }}</label>
+  <input type="search" id="bulk-query" name="q" value="{{ state.query }}" maxlength="128">
+  <button name="action" value="search">Search</button>
+  {% endif %}
+  {% if rows and state.view in ('expected','observed') %}
+  <div class="table-wrap"><table>
+    <thead><tr><th scope="col">ID and name</th><th scope="col">Selection</th></tr></thead>
+    <tbody>{% for row in rows %}
+      <tr><td>{{ expected(row) }}</td><td><button name="action" value="pick:{{ row.id }}" aria-label="Choose {{ row.identifier }}">Choose</button></td></tr>
+    {% endfor %}</tbody>
+  </table></div>
+  {% elif rows %}
+  <div class="observation-actions" role="group" aria-label="Suggestion page selection">
+    <input type="hidden" name="page_query" value="{{ state.query }}">
+    <input type="hidden" name="page_stamp" value="{{ page_selection.stamp }}">
+    <button name="action" value="select-page"{% if not page_selection.add %} disabled{% endif %}>Select all eligible suggestions on this page</button>
+    <button name="action" value="deselect-page"{% if not page_selection.remove %} disabled{% endif %}>Deselect all suggestions on this page</button>
+  </div>
+  <div class="table-wrap"><table>
+    <thead><tr><th scope="col">Expected</th><th scope="col">Observed</th><th scope="col">Evidence and availability</th><th scope="col">Selection</th></tr></thead>
+    <tbody>{% for row in rows %}
+    <tr>
+      <td>{{ expected(row.expected, row.pair[1]) }} <small>{{ targets[row.pair[1]] }}</small></td>
+      <td>{% if row.actual %}{{ actual(row.actual, row.pair[1]) }}{% else %}{{ row.expected.identifier }}{% endif %}</td>
+      <td>{{ row.reason or ('Exact Entity ID' if state.view == 'exact' else 'Derived from selected exact Entity pairs') }}{{ evidence(row.evidence) }}</td>
+      <td>
+        {% if row.pair in state.pairs %}
+        <button name="action" value="remove:{{ row.pair | join(':') }}" aria-label="Deselect {{ row.actual.identifier }} from {{ row.expected.identifier }}">Deselect</button>
+        {% elif not row.reason %}
+        <button name="action" value="add:{{ row.pair | join(':') }}" aria-label="Select {{ row.actual.identifier }} for {{ row.expected.identifier }}">Select</button>
+        {% endif %}
+      </td>
+    </tr>
+    {% endfor %}</tbody>
+  </table></div>
+  {% elif state.suggested or state.view != 'exact' %}<p>No matching rows on this page.</p>{% endif %}
+  {% if state.page > 1 or more %}
+  <div aria-label="Bulk Association pages">
+    {% if state.page > 1 %}<button name="action" value="previous">Previous page</button>{% endif %}
+    <span>Page {{ state.page }}</span>
+    {% if more %}<button name="action" value="next">Next page</button>{% endif %}
+  </div>
+  {% endif %}
+
+  <h2>Selected associations</h2>
+  <p role="status">{{ entity_count }} Entity pairs · {{ device_count }} Device pairs</p>
+  {{ selected('Entity', true) }}
+  {{ selected('Device', true) }}
+  {% for pair, reason, target_row, actual_row in errors if pair in state.pairs %}
+  <p>{{ target_row.identifier if target_row else pair[2] }} → {{ actual_row.identifier if actual_row else pair[3] }}
+    <button name="action" value="remove:{{ pair | join(':') }}">Remove unavailable pair</button>
+  </p>
+  {% endfor %}
+  <button class="primary" name="action" value="review"{% if not state.pairs or errors %} disabled{% endif %}>Review batch</button>
+  <a href="{{ url_for('ha_bulk_association') }}">Cancel</a>
+</form>
+{% endif %}
+{% endblock %}
