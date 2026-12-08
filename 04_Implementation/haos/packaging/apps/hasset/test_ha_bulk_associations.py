@@ -16,12 +16,13 @@ from hasset.catalogue import ValidationError
 from hasset.database import connect, initialize, read_snapshot
 from hasset.ha_associations import AssociationPreviewChanged, commit_association, preview_association
 from hasset.ha_bulk_associations import (
-    MAX_PROOF, build_proof, canonical, commit_bulk, exact_page, inspect_selection,
+    MAX_PROOF, _exact, build_proof, canonical, commit_bulk, exact_page, inspect_selection,
 )
 from hasset.ha_refresh import begin_refresh, capture_status, fail_refresh
 from hasset.ha_registers import edit_scope
 from hasset.observation_continuity import declare_break, preview_break
 from hasset.reconciliation import findings_view
+from hasset.reconciliation_acceptances import action_preview, commit_action
 from hasset.web import create_app
 import test_ha_discovery
 
@@ -101,6 +102,17 @@ class BulkTests(unittest.TestCase):
         with read_snapshot(self.path) as db:
             rows, _ = exact_page(db, capture_status(db), "", 1)
         self.assertEqual(rows[0]["reason"], "Already associated")
+
+    def test_exact_claim_comparison_preserves_case_and_whitespace(self):
+        entity, _ = self.basic()
+        actual = self.row("entities", "exact")
+        identifier = self.expected()["expected_entity_id"]
+        self.assertEqual(entity[3], actual["id"])
+        with read_snapshot(self.path) as db:
+            generation = capture_status(db)["generation"]
+            self.assertTrue(_exact(db, generation, identifier, actual))
+            for changed in (identifier.upper(), " " + identifier, identifier + " "):
+                self.assertFalse(_exact(db, generation, changed, actual))
 
     def test_device_evidence_conflicts_and_loss(self):
         expected = self.expected()
@@ -188,6 +200,30 @@ class BulkTests(unittest.TestCase):
         with self.assertRaisesRegex(AssociationPreviewChanged, "epoch changed"):
             commit_bulk(proof, self.path)
         self.assertEqual(self.counts(), (0, 0, 0, 0))
+
+    def test_final_reconciliation_preserves_existing_acceptance_and_shows_device_conflict(self):
+        old = self.expected()
+        other = self.fixture.fixture.create(sequence=2)
+        new = self.expected(other)
+        self.matching(new["expected_entity_id"], "exact")
+        self.collect()
+        command = dict(kind="entities", action="create", target_kind="entity", target_id=old["id"],
+                       observation_id=self.row("entities", "e1")["id"])
+        identity = commit_association(preview_association(command, self.path), self.path)
+        _, acceptance = action_preview("accept", ("entity_id", None, identity, None, None, None, None), self.path)
+        self.assertTrue(commit_action(acceptance, note="Synthetic accepted identifier", path=self.path))
+
+        entity = self.pair(new["id"], "exact")
+        manual = self.pair(other, "child", "manual", "asset")
+        selected = self.review([entity, manual])
+        conflict = next(item for item in selected["items"] if item["pair"] == manual)
+        self.assertIn("Existing link", [row["source"] for row in conflict["evidence"]])
+        self.assertEqual(commit_bulk(self.review([entity, manual], proof=True), self.path), (1, 1))
+        result = findings_view({"expected_id": old["id"], "status": "all"}, self.path)
+        self.assertTrue(any(row.acceptance_note == "Synthetic accepted identifier" for row in result["rows"]))
+        self.assertTrue(any(row.kind == "entity_device_consistency" for row in result["rows"]))
+        new_result = findings_view({"expected_id": new["id"], "status": "all"}, self.path)
+        self.assertFalse(any(row.kind == "entity_device_consistency" for row in new_result["rows"]))
 
     def test_transaction_rollback_after_insert_audit_and_final_revalidation(self):
         from hasset import ha_associations

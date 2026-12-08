@@ -182,20 +182,23 @@ def _device_evidence(db, device, selected):
                                  expected=expected["identifier"], pair=item["pair"][1:],
                                  source="Selected exact" if item["exact"] else "Selected manual",
                                  material=item["plan"]["digest"]))
-    for link in db.execute("""
-        SELECT l.id,l.entity_id,l.expected_entity_id,l.revision
-        FROM ha_entities e JOIN ha_entity_associations l ON l.entity_id=e.id
-        WHERE e.device_id=? AND l.expected_entity_id IS NOT NULL ORDER BY l.id
+    for link in db.execute(_register("entities") + """
+        SELECT l.id,l.revision,r.id AS actual_id,r.identifier,r.display_name,r.flag_revision,r.integration_id,
+               e.id AS expected_id,e.expected_entity_id,e.revision AS expected_revision,e.asset_id
+        FROM records r
+        JOIN ha_entity_associations l ON l.id=r.association_id
+        JOIN expected_entities e ON e.id=l.expected_entity_id
+        WHERE r.device_id=? AND r.presence='Present' AND r.scope_reason='In scope'
+            AND NOT r.unresolved_link AND e.status='active'
+        ORDER BY l.id
         """, (device,)):
-        actual = observed(db, "entities", link["entity_id"])
-        if not _eligible(actual):
-            continue
-        expected = _lookup_target(db, "entity", link["expected_entity_id"])
-        if expected["status"] == "active" and _same_domain(actual["identifier"], expected["identifier"]):
-            evidence.append(dict(asset=expected["asset_id"], actual=actual["identifier"],
-                                 expected=expected["identifier"], pair=("entity", expected["id"], actual["id"]),
-                                 source="Existing link", material=(tuple(link), expected["revision"],
-                                     actual["display_name"], actual["flag_revision"], actual["integration_id"])))
+        if _same_domain(link["identifier"], link["expected_entity_id"]):
+            evidence.append(dict(asset=link["asset_id"], actual=link["identifier"],
+                                 expected=link["expected_entity_id"],
+                                 pair=("entity", link["expected_id"], link["actual_id"]),
+                                 source="Existing link",
+                                 material=(link["id"], link["revision"], link["expected_revision"],
+                                           link["display_name"], link["flag_revision"], link["integration_id"])))
     owners = {asset: _lookup_target(db, "asset", asset) for asset in {row["asset"] for row in evidence}}
     for row in evidence:
         owner = owners[row["asset"]]

@@ -36,7 +36,7 @@
 {% macro selected(kind, editable) %}
   {% set ns = namespace(visible=false) %}
   {% for item in result["items"] if (item.pair[1] == 'asset') == (kind == 'Device') %}
-  {% if not ns.visible %}<h3>{{ kind }} pairs</h3><div class="table-scroll"><table>
+  {% if not ns.visible %}<h3>{{ kind }} pairs</h3><div class="table-wrap"><table>
     <thead><tr><th scope="col">Expected</th><th scope="col">Observed</th><th scope="col">Matching basis and evidence</th>{% if editable %}<th scope="col">Selection</th>{% endif %}</tr></thead>
     <tbody>{% set ns.visible = true %}{% endif %}
     <tr>
@@ -65,7 +65,15 @@
   {% if error %}<p>{{ error }}</p>{% endif %}
   {% if errors %}
   <ul>{% for pair, reason, target_row, actual_row in errors %}
-    <li>{{ target_row.identifier if target_row else pair[2] }} → {{ actual_row.identifier if actual_row else pair[3] }} · {{ reason }}</li>
+    <li>
+      {% if target_row %}{{ expected(target_row, pair[1]) }}{% else %}{{ pair[2] }}{% endif %} →
+      {% if actual_row %}{{ actual(actual_row, pair[1]) }}{% else %}{{ pair[3] }}{% endif %} · {{ reason }}
+      {% if actual_row and actual_row.association_id %}
+      <p>Current link to {{ actual_row.expected_identifier }}.
+        <a href="{{ url_for('ha_detail',kind='devices' if pair[1] == 'asset' else 'entities',identifier=actual_row.id) }}" target="_blank" rel="noopener">View current association and history</a>
+      </p>
+      {% endif %}
+    </li>
   {% endfor %}</ul>
   {% endif %}
 </div>
@@ -134,14 +142,14 @@
   <button name="action" value="search">Search</button>
   {% endif %}
   {% if rows and state.view in ('expected','observed') %}
-  <div class="table-scroll"><table>
+  <div class="table-wrap"><table>
     <thead><tr><th scope="col">ID and name</th><th scope="col">Selection</th></tr></thead>
     <tbody>{% for row in rows %}
       <tr><td>{{ expected(row) }}</td><td><button name="action" value="pick:{{ row.id }}" aria-label="Choose {{ row.identifier }}">Choose</button></td></tr>
     {% endfor %}</tbody>
   </table></div>
   {% elif rows %}
-  <div class="table-scroll"><table>
+  <div class="table-wrap"><table>
     <thead><tr><th scope="col">Expected</th><th scope="col">Observed</th><th scope="col">Evidence and availability</th><th scope="col">Selection</th></tr></thead>
     <tbody>{% for row in rows %}
     <tr>
