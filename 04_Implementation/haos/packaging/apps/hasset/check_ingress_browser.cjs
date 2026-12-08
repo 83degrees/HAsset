@@ -187,16 +187,17 @@ async function exercise(browser, mode, scheme, host) {
         const rejected = await post("/groups/new", () => form.evaluate(element => element.submit()));
         assert.equal(rejected.status(), 403);
         assert.match(await rejected.text(), /The form expired/);
-        await reloadFixtureFrame();
-        await openSection("Observation", "Home Assistant");
+        // Exercise the HTTP write boundary independently of the disclosure navigation tests.
+        const visitObservation = () => page.frames().find(item => item.parentFrame() === page.mainFrame())
+          .goto(new URL("/api/hassio_ingress/fixture/home-assistant", origin).href);
+        await visitObservation();
         await earlyPolicy("Home Assistant");
         const refresh = await post("/home-assistant/refresh", () =>
           frame.getByRole("button", {name: "Refresh from Home Assistant"}).click());
         assert.equal(refresh.status(), 403);
         assert.match(await refresh.text(), /The form expired/);
         for (const route of ["preview", "confirm"]) {
-          await reloadFixtureFrame();
-          await openSection("Observation", "Home Assistant");
+          await visitObservation();
           await earlyPolicy("Home Assistant");
           const blocked = await post('/reconciliation/' + route, () =>
             frame.locator('form[action$="/home-assistant/refresh"]').evaluate((element, suffix) => {
@@ -601,7 +602,7 @@ async function exercise(browser, mode, scheme, host) {
       const locationFinding = frame.getByRole("row").filter({ hasText: "Synthetic shelf" });
       await locationFinding.locator('summary[aria-label="Finding actions"]').press("Enter");
       assert.equal((await post("/reconciliation/preview", () =>
-        locationFinding.getByRole("button", {name: "Review acceptance"}).click())).status(), 200);
+        locationFinding.getByRole("button", {name: "Review acceptance"}).press("Enter"))).status(), 200);
       await earlyPolicy("Confirm acceptance");
       await frame.getByRole("checkbox", {name: /reviewed the stale observation/}).check();
       await frame.getByRole("textbox", {name: "Private note (optional)"}).fill("Intentional browser fixture");
