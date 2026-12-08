@@ -16,6 +16,23 @@
 
 {% from 'register_controls.html' import heading, filters_open, filters_close, actions_open, actions_close with context %}
 {% block title_actions %}{% if view == 'index' %}<a class="title-action" href="{{ url_for('asset_new') }}">Add physical asset</a>{% endif %}{% endblock %}
+{% from 'presentation.html' import record_header, panel, timestamp with context %}
+{% block page_heading %}
+{% if view == 'detail' %}
+{% call record_header('Physical Asset', asset.generated_identifier, asset.display_name, asset.status|capitalize, url_for('asset_index'), 'Physical Assets', asset.retired_at) %}
+
+  {% if asset.status == 'active' %}<a class="title-action" href="{{ url_for('asset_action',asset_id=asset.id,action='edit') }}">{{ actions.edit }}</a>{% endif %}
+  {{ actions_open("Asset actions") }}
+<ul>
+  {% for key in (['model_reassigned','sequence_amended','retire'] if asset.status == 'active' else ['reactivated']) %}
+  <li><a href="{{ url_for('asset_action', asset_id=asset.id, action=key) }}">{{ actions[key] }}</a></li>
+  {% endfor %}
+  {% if not asset.history %}<li><a href="{{ url_for('asset_action', asset_id=asset.id, action='delete') }}">Delete asset</a></li>{% endif %}
+</ul>
+{{ actions_close() }}
+{% endcall %}
+{% else %}{{ super() }}{% endif %}
+{% endblock %}
 {% block content %}
 {% if notice %}<p role="status" data-command-notice>{{ notice }}</p>{% endif %}
 {% if error %}
@@ -73,21 +90,24 @@
 <div class="record-content" data-record-tabs>
 <section data-record-panel="Details">
 
-<p><a href="{{ url_for('asset_index') }}">Physical Assets</a></p>
-<dl>
-  <dt>Model</dt><dd><a href="{{ url_for('model_detail', model_id=asset.model_id) }}">{{ asset.model_identifier }} · {{ asset.model_name }}</a></dd>
+{% call panel('Asset information','asset-information') %}
+<dl class="record-fields">
   <dt>Manufacturer</dt><dd>{{ asset.manufacturer }}</dd>
   <dt>Device class</dt><dd>{{ asset.device_class }}</dd>
   <dt>Sequence</dt><dd>{{ asset.sequence }}</dd>
-  <dt>Lifecycle</dt><dd>{{ asset.status|capitalize }}{% if asset.retired_at %} · {{ asset.retired_at }}{% endif %}</dd>
-  <dt>Display name</dt><dd>{{ asset.display_name or '—' }}</dd>
   <dt>Serial number</dt><dd>{{ asset.serial_number or '—' }}</dd>
   <dt>Location</dt><dd>{{ asset.location or '—' }}</dd>
   <dt>Notes</dt><dd>{{ asset.notes or '—' }}</dd>
-  <dt>Asset ID</dt><dd>{{ asset.id }}</dd>
 </dl>
-<p><a href="{{ url_for('reconciliation_index', expected_kind='asset', expected_id=asset.id, status='all') }}">Reconciliation findings for this Asset</a></p>
+{% endcall %}
+{% call panel('Related records','asset-relationships') %}
+<dl class="record-fields">
+  <dt>Model</dt><dd><a href="{{ url_for('model_detail',model_id=asset.model_id) }}">{{ asset.model_identifier }} · {{ asset.model_name }}</a></dd>
+  <dt>Expected Entities</dt><dd><a href="{{ url_for('entity_index',asset_id=asset.id,status='all') }}">View generated entities</a></dd>
+  <dt>Reconciliation</dt><dd><a href="{{ url_for('reconciliation_index',expected_kind='asset',expected_id=asset.id,status='all') }}">Reconciliation findings for this Asset</a></dd>
+</dl>
 {% include "ha_catalogue_links.html" %}
+{% endcall %}
 {% if asset.attributes %}
 <h2>Model attributes</h2>
 <dl>{% for value in asset.attributes %}
@@ -95,26 +115,17 @@
   <dd>{% if value.boolean_value is not none %}{{ 'True' if value.boolean_value else 'False' }}{% else %}{{ value.display_label or value.text_value or value.number_value }}{% endif %}{% if value.numeric_unit %} {{ value.numeric_unit }}{% endif %}</dd>
 {% endfor %}</dl>
 {% endif %}
-<div class="record-actions">
-  {% if asset.status == 'active' %}<a class="title-action" href="{{ url_for('asset_action',asset_id=asset.id,action='edit') }}">{{ actions.edit }}</a>{% endif %}
-  {{ actions_open("Asset actions") }}
-<ul>
-  {% for key in (['model_reassigned','sequence_amended','retire'] if asset.status == 'active' else ['reactivated']) %}
-  <li><a href="{{ url_for('asset_action', asset_id=asset.id, action=key) }}">{{ actions[key] }}</a></li>
-  {% endfor %}
-  {% if not asset.history %}<li><a href="{{ url_for('asset_action', asset_id=asset.id, action='delete') }}">Delete asset</a></li>{% endif %}
-</ul>
-{{ actions_close() }}</div>
-<p><a href="{{ url_for('entity_index',asset_id=asset.id,status='all') }}">View generated entities</a></p>
+
+
 </section>
 {% if asset.history or asset.events %}
 <section data-record-panel="History">
 <h2>Identifier history</h2>
-<ul>{% for entry in asset.history %}<li>{{ entry.prior_identifier }} · replaced {{ entry.replaced_at }}</li>
+<ul>{% for entry in asset.history %}<li>{{ entry.prior_identifier }} · replaced {{ timestamp(entry.replaced_at) }}</li>
   {% else %}<li>No previous identifiers.</li>{% endfor %}</ul>
 <h2>Lifecycle and allocation history</h2>
 <ul>{% for entry in asset.events %}
-  <li>{{ entry.event_kind|replace('_', ' ')|capitalize }} · {{ entry.occurred_at }}
+  <li>{{ entry.event_kind|replace('_', ' ')|capitalize }} · {{ timestamp(entry.occurred_at) }}
     {% if entry.prior_model %} · Previous allocation {{ entry.prior_model }} / {{ entry.prior_sequence }}{% endif %}
     {% if entry.resulting_model %} · Resulting allocation {{ entry.resulting_model }} / {{ entry.resulting_sequence }}{% endif %}
   </li>
@@ -126,7 +137,6 @@
 {% endif %}
 </div>
 {% elif view == "editor" %}
-<p><a href="{{ url_for('asset_detail', asset_id=asset.id) if asset else url_for('asset_index') }}">Cancel</a></p>
 {% if asset %}<p>Asset <strong>{{ asset.generated_identifier }}</strong> · {{ asset.status|capitalize }}</p>{% endif %}
 {% set needs_preview = action in ['created', 'model_reassigned', 'sequence_amended', 'reactivated'] %}
 {% if action == 'retire' %}<p>Retirement preserves the identifier and allocation. A retired asset stays read-only until reactivation.</p>{% endif %}
@@ -139,6 +149,9 @@
   <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
   {% if asset %}<input type="hidden" name="asset_id" value="{{ asset.id }}"><input type="hidden" name="revision" value="{{ values.get('revision', '') }}">{% endif %}
   <input type="hidden" name="{{ 'event' if needs_preview else 'action' }}" value="{{ action }}">
+  {% if action in ['created','model_reassigned','sequence_amended'] %}
+  <fieldset><legend>Allocation</legend><div class="editor-fields">
+  {% endif %}
   {% if action in ['created','model_reassigned'] %}
   <label for="model_id"><strong id="asset-model-label">Model</strong> {{ model_select(values.get('model_id'), required=true) }}</label>
   {% endif %}
@@ -150,16 +163,19 @@
   <button type="submit" name="intent" value="suggest" formnovalidate>Suggest a sequence</button>
   <p data-editor-preview role="status"></p>
   {% if show_suggestion %}<p role="status">{% if not values.get('model_id') %}Choose a model to get a suggestion.{% elif suggestion is none %}Automatic suggestion unavailable. Enter an unallocated sequence.{% else %}Suggested sequence {{ suggestion }}.{% endif %}</p>{% endif %}
+  </div></fieldset>
   {% endif %}
   {% if action in ['created','edit'] %}
+    <fieldset><legend>Descriptive details</legend><div class="editor-fields">
     {% for field in fields %}
     <label for="{{ field }}">{{ field|replace('_', ' ')|capitalize }}
       {% if field == 'notes' %}<textarea id="{{ field }}" name="{{ field }}">{{ values.get(field) or '' }}</textarea>
       {% else %}<input id="{{ field }}" name="{{ field }}" value="{{ values.get(field) or '' }}">{% endif %}
     </label>
     {% endfor %}
+    </div></fieldset>
   {% endif %}
-  <button{% if action == 'delete' %} class="danger"{% endif %}>{{ 'Review change' if needs_preview else {'edit':'Save details','retire':'Confirm retirement','delete':'Confirm deletion'}[action] }}</button>
+  <div class="editor-actions"><a href="{{ url_for('asset_detail', asset_id=asset.id) if asset else url_for('asset_index') }}">Cancel</a> <button{% if action == 'delete' %} class="danger"{% endif %}>{{ 'Review change' if needs_preview else {'edit':'Save details','retire':'Confirm retirement','delete':'Confirm deletion'}[action] }}</button></div>
 </form>
 
 {% elif view == "suffix" %}

@@ -170,7 +170,15 @@
       panel.append(clear);
     }
     disclosure.append(summary, panel);
-    (select.closest("label") || select).after(disclosure, selectionNotice);
+    const labelControl = select.closest("label") || select;
+    if (labelControl.parentElement.matches(".editor, .editor-fields, [data-model-fields]")) {
+      const field = document.createElement("div");
+      field.className = "editor-field";
+      labelControl.before(field);
+      field.append(labelControl, disclosure, selectionNotice);
+    } else {
+      labelControl.after(disclosure, selectionNotice);
+    }
     disclosure.addEventListener("toggle", () => {
       if (disclosure.open) { search(); input.focus(); }
     });

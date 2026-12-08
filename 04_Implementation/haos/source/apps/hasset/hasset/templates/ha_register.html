@@ -1,17 +1,16 @@
 {% extends "shell.html" %}
 {% block document_policy %}<meta name="referrer" content="same-origin">{% endblock %}
 {% from 'register_controls.html' import heading, filters_open, filters_close, actions_open, actions_close with context %}
+{% from 'presentation.html' import observation, record_header, panel, timestamp with context %}
+{% block page_heading %}
+{% if row is defined and row %}
+{{ record_header({'integrations':'Home Assistant Integration','devices':'Home Assistant Device','entities':'Home Assistant Entity'}[kind], row.display_name, row.identifier, row.presence, url_for('ha_register',kind=kind), registers[kind]) }}
+{% else %}{{ super() }}{% endif %}
+{% endblock %}
 {% block content %}
 {% if notice %}<p role="status" data-command-notice>{{ notice }}</p>{% endif %}
 {% if error %}<p role="alert">{{ error }}</p>{% endif %}
-{% if capture %}
-  {% if capture.generation %}
-    <p>{{ "Stale observation" if capture.freshness == "stale" else "Last successful observation" }}.
-      <time datetime="{{ capture.generation.capture_finished_at }}">{{ capture.generation.capture_finished_at }}</time>.
-      Generation {{ capture.generation.id }}.</p>
-  {% else %}<p>No successful observation in this identity epoch.</p>{% endif %}
-  {% if capture.running %}<p role="status">Refresh in progress.</p>{% endif %}
-{% endif %}
+{% if capture %}{{ observation(capture, 'Observation status', 'ha-observation-status', show_coverage=false) }}{% endif %}
 {% if scope_review %}
   <p>{{ 'Set Included' if kind == 'integrations' else 'Set Excluded' }} to {{ 'Yes' if scope_flag else 'No' }} for these records.</p>
   <ul>{% for item in scope_review %}<li>{{ item.display_name }} ({{ item.identifier }})</li>{% endfor %}</ul>
@@ -27,8 +26,7 @@
     <p role="alert">This observation is stale. Home Assistant may have changed since capture.</p>
   {% endif %}
   {% if plan.evidence %}
-    <p>Generation {{ plan.evidence.generation }}.
-      Captured <time datetime="{{ plan.evidence.captured_at }}">{{ plan.evidence.captured_at }}</time>.
+    <p>Captured {{ timestamp(plan.evidence.captured_at) }}.
       {{ plan.evidence.freshness|capitalize }}.</p>
   {% endif %}
   {% if plan.impact.removed %}
@@ -51,14 +49,10 @@
 <div data-record-tabs>
 <section data-record-panel="Details">
   {% if kind != 'integrations' %}<p><a href="{{ url_for('reconciliation_index', observed_id=row.id, status='all') }}">Reconciliation findings for this record</a></p>{% endif %}
-  <h2>{{ row.display_name }}</h2>
-  <dl>
-    <dt>Identifier</dt><dd>{{ row.identifier }}</dd>
-    <dt>Presence</dt><dd>{{ row.presence }} (epoch {{ row.epoch }})</dd>
+  {% call panel('Observation details','ha-details') %}
+  <dl class="record-fields">
+    <dt>Identity epoch</dt><dd>{{ row.epoch }}</dd>
     <dt>Scope</dt><dd>{{ row.scope_reason }}</dd>
-    {% if row.integration_id is defined and row.integration_id %}
-      <dt>Integration</dt><dd><a href="{{ url_for('ha_detail',kind='integrations',identifier=row.integration_id) }}">{{ row.integration_name }}</a></dd>
-    {% endif %}
     {% if row.entry_title is defined %}
       <dt>Config entry</dt><dd>{{ row.entry_title or row.entry_key or 'None' }}</dd>
       <dt>Area</dt><dd>{{ row.area_display or 'None' }}{% if row.area_source %} ({{ row.area_source }}){% endif %}</dd>
@@ -68,15 +62,27 @@
       <dt>Assigned name</dt><dd>{{ row.name_by_user or 'None' }}</dd>
       <dt>Manufacturer and model</dt><dd>{{ 'Unavailable for child devices' if row.is_child else (row.manufacturer or 'None') ~ ' / ' ~ (row.model or 'None') }}</dd>
       <dt>Registry disabled by</dt><dd>{{ row.disabled_by or 'None' }}</dd>
-      {% if row.parent_device_id %}
-        <dt>Parent device</dt><dd><a href="{{ url_for('ha_detail',kind='devices',identifier=row.parent_device_id) }}">{{ row.parent_name or row.parent_device_key }}</a></dd>
-      {% endif %}
+
     {% elif kind == 'entities' %}
       <dt>Original name</dt><dd>{{ row.original_name or 'None' }}</dd>
       <dt>Assigned name</dt><dd>{{ row.name or 'None' }}</dd>
       <dt>Registry platform</dt><dd>{{ row.platform }}</dd>
       <dt>Device classes</dt><dd>{{ row.device_class or 'None assigned' }} (original {{ row.original_device_class or 'none' }})</dd>
       <dt>Registry disabled / hidden by</dt><dd>{{ row.disabled_by or 'None' }} / {{ row.hidden_by or 'None' }}</dd>
+
+    {% endif %}
+  </dl>
+  {% endcall %}
+  {% call panel('Related records','ha-relationships') %}
+  <dl class="record-fields">
+    {% if row.integration_id is defined and row.integration_id %}
+      <dt>Integration</dt><dd><a href="{{ url_for('ha_detail',kind='integrations',identifier=row.integration_id) }}">{{ row.integration_name }}</a></dd>
+    {% endif %}
+    {% if kind == 'devices' %}
+      {% if row.parent_device_id %}
+        <dt>Parent device</dt><dd><a href="{{ url_for('ha_detail',kind='devices',identifier=row.parent_device_id) }}">{{ row.parent_name or row.parent_device_key }}</a></dd>
+      {% endif %}
+    {% elif kind == 'entities' %}
       {% if row.device_id %}
         <dt>Device</dt><dd><a href="{{ url_for('ha_detail',kind='devices',identifier=row.device_id) }}">{{ row.device_name }}</a></dd>
       {% endif %}
@@ -89,8 +95,18 @@
       </dd>
     {% endif %}
   </dl>
+  {% if kind == 'integrations' %}
+  <div class="related-actions">
+    <a href="{{ url_for('ha_register',kind='devices',integration=row.identifier,integration_id=row.id,preset={'Present':'current','Missing':'missing','Historical':'history'}[row.presence]) }}">View integration Devices</a>
+    <a href="{{ url_for('ha_register',kind='entities',integration=row.identifier,integration_id=row.id,preset={'Present':'current','Missing':'missing','Historical':'history'}[row.presence]) }}">View integration Entities</a>
+  </div>
+  {% endif %}
   {% if entries %}
     <h3>Config entries</h3><ul>{% for entry in entries %}<li>{{ entry.title }} ({{ entry.native_key }})</li>{% endfor %}</ul>
+  {% endif %}
+  {% if children %}
+    <h3>Child devices</h3><ul>{% for child in children %}<li>
+      <a href="{{ url_for('ha_detail',kind='devices',identifier=child.id) }}">{{ child.display_name }}</a> ({{ child.presence }})</li>{% endfor %}</ul>
   {% endif %}
   {% if entities %}
     <h3>HA Entities</h3><ul>{% for entity in entities %}<li>
@@ -104,6 +120,7 @@
       {% else %}{{ membership.member_entity_id }} (unresolved){% endif %}</li>{% endfor %}</ul>
     {% endif %}
   {% endif %}
+  {% endcall %}
   {% if kind != 'integrations' and row.association_id %}
     <form method="post" action="{{ url_for('ha_association_preview',kind=kind,identifier=row.id) }}">
       <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
@@ -148,8 +165,8 @@
 <section data-record-panel="History">
   <h2>Observation history</h2>
   <ul>{% for event in observation_events %}
-    <li>{{ event.event|capitalize }} · <time datetime="{{ event.occurred_at }}">{{ event.occurred_at }}</time>
-      {% if event.generation_id %} · Capture {{ event.generation_id }}{% endif %}</li>
+    <li>{{ event.event|capitalize }} · {{ timestamp(event.occurred_at) }}
+      {% if event.generation_id %} · <a href="{{ url_for('settings_diagnostics') }}">Capture diagnostics</a>{% endif %}</li>
   {% endfor %}</ul>
 </section>
 {% endif %}
@@ -157,6 +174,7 @@
 {% else %}
   <form data-register-form="{{ kind }}" method="get" action="{{ url_for('ha_register',kind=kind) }}">
     <label>Search <input name="q" value="{{ filters.get('q', '') }}" maxlength="128"></label>
+{% if filters.get('integration_id') %}<input type="hidden" name="integration_id" value="{{ filters['integration_id'] }}">{% endif %}
 {{ filters_open() }}
 
     <label for="ha-view">View</label> <select id="ha-view" name="preset">

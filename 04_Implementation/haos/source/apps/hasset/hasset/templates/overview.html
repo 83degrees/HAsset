@@ -1,5 +1,6 @@
 {% extends "shell.html" %}
 {% block document_policy %}<meta name="referrer" content="same-origin">{% endblock %}
+{% from 'presentation.html' import observation with context %}
 {% block content %}
 {% if notice %}<p role="status">{{ notice }}</p>{% endif %}
 <section aria-labelledby="catalogue-counts">
@@ -14,20 +15,14 @@
   </ul>
 </section>
 <section aria-labelledby="observation-counts">
-  <h2 id="observation-counts">Home Assistant</h2>
   {% set capture = summary.capture %}
-  {% if capture.generation %}
-  <p>{{ "Stale observation" if capture.freshness == "stale" else "Last successful observation" }}.
-    Captured <time datetime="{{ capture.generation.capture_finished_at }}">{{ capture.generation.capture_finished_at }}</time>.</p>
-  {% else %}
-  <p>No successful observation is available for this identity epoch.</p>
-  {% endif %}
-  {% if capture.running %}<p role="status">Refresh in progress.</p>{% endif %}
+  {% call observation(capture, 'Home Assistant', 'observation-counts', show_coverage=false) %}
   <form method="post" action="{{ url_for('refresh_home_assistant') }}">
     <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
     <input type="hidden" name="return_to" value="overview">
     <button type="submit"{% if capture.running %} disabled{% endif %}>Refresh from Home Assistant</button>
   </form>
+  {% endcall %}
   <ul class="stat-grid">
     {% for kind, in_scope, present in summary.observed %}
     <li class="stat-card">

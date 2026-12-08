@@ -5,6 +5,12 @@
 {% from "group_changes.html" import collision_links, containing_groups %}
 {% block document_policy %}{% if active in ['models','settings'] %}<meta name="referrer" content="same-origin">{% endif %}{% endblock %}
 {% from 'register_controls.html' import heading, filters_open, filters_close, actions_open, actions_close with context %}
+{% from 'presentation.html' import record_header, panel, timestamp with context %}
+{% block page_heading %}
+{% if view == 'detail' %}
+{{ record_header('Expected Entity', entity.expected_entity_id, entity.name, entity.status|capitalize, url_for('entity_index'), 'Expected Entities', entity.retired_at) }}
+{% else %}{{ super() }}{% endif %}
+{% endblock %}
 {% block content %}
 {% if notice %}<p role="status" data-command-notice>{{ notice }}</p>{% endif %}
 {% if error %}<div class="error" role="alert">
@@ -63,11 +69,11 @@
 <div class="record-content" data-record-tabs>
 <section data-record-panel="Details">
 
-<p><a href="{{ url_for('entity_index') }}">Expected Entities</a></p>
-<dl>
-  <dt>Name</dt><dd>{{ entity.name }}</dd>
-  <dt>Description</dt><dd>{{ entity.description or '—' }}</dd>
-  <dt>Status</dt><dd>{{ entity.status|capitalize }}{% if entity.retired_at %} · {{ entity.retired_at }}{% endif %}</dd>
+{% call panel('Entity information','entity-information') %}
+<dl class="record-fields"><dt>Description</dt><dd>{{ entity.description or '—' }}</dd></dl>
+{% endcall %}
+{% call panel('Related records','entity-relationships') %}
+<dl class="record-fields">
   <dt>Asset</dt><dd><a href="{{ url_for('asset_detail',asset_id=entity.asset_id) }}">{{ entity.asset_identifier }}</a></dd>
   <dt>Definition-owning Model</dt><dd><a href="{{ url_for('model_detail',model_id=entity.model_id,_anchor='expected-definitions') }}">{{ entity.model_identifier }}</a></dd>
 </dl>
@@ -75,12 +81,13 @@
 <p><a href="{{ url_for('reconciliation_index', expected_kind='entity', expected_id=entity.id, status='all') }}">Reconciliation findings for this Entity</a></p>
 {% if evidence and evidence.warnings %}{{ group_impact({"observation_evidence": evidence}) }}{% endif %}
 {{ containing_groups(entity.containing) }}
+{% endcall %}
 </section>
 {% if entity.history %}
 <section data-record-panel="History">
 <h2>Identifier and lifecycle history</h2>
 <ul>{% for event in entity.history %}<li>
-  {{ event.event_kind|replace('_',' ')|capitalize }} · {{ event.cause|replace('_',' ') }} · <time>{{ event.occurred_at }}</time>
+  {{ event.event_kind|replace('_',' ')|capitalize }} · {{ event.cause|replace('_',' ') }} · {{ timestamp(event.occurred_at) }}
   {% if event.prior_identifier %} · Previous {{ event.prior_identifier }}{% endif %}
   {% if event.resulting_identifier %} · Result {{ event.resulting_identifier }}{% endif %}
 </li>{% endfor %}</ul>
@@ -91,7 +98,7 @@
 {% endif %}
 </div>
 {% elif view == 'editor' %}
-<p><a href="{{ url_for('model_detail',model_id=model.id,_anchor='expected-definitions') }}">Back to {{ model.generated_identifier }}</a></p>
+
 {% if action == 'retire' %}<p>Retiring {{ definition.name }} freezes its current entity IDs and reserves its Domain and suffix.</p>
 {% elif action == 'restore' %}<p>Restoring {{ definition.name }} reapplies it to active assets and reuses existing entity identities.</p>{% endif %}
 <form class="editor" id="form" method="post" action="{{ url_for('entity_definition',model_id=model.id,definition_id=definition.id if definition else none,action=action) }}">
@@ -100,16 +107,17 @@
   {% if definition %}<input type="hidden" name="revision" value="{{ values.get('revision') }}">{% endif %}
   {% if action in ['create','edit'] %}
   <label for="name">Name <input id="name" name="name" required value="{{ values.get('name') or '' }}"{% if error and error.field == 'name' %} aria-invalid="true"{% endif %}></label>
-  <label for="domain_id">Domain</label><select id="domain_id" name="domain_id" required{% if error and error.field == 'domain_id' %} aria-invalid="true"{% endif %}>
+  <label for="domain_id"><span id="definition-domain-label">Domain</span> <select id="domain_id" name="domain_id" aria-labelledby="definition-domain-label" required data-record-picker{% if error and error.field == 'domain_id' %} aria-invalid="true"{% endif %}>
     <option value="">Choose a Domain</option>
     {% for domain in domains %}<option value="{{ domain.id }}"{% if values.get('domain_id') == domain.id %} selected{% endif %}>{{ domain.display_name }} · {{ domain.code }}</option>{% endfor %}
-  </select>
+  </select></label>
   {% if not domains %}<p><a href="{{ url_for('register',name='domains') }}">Add a Domain in Settings</a></p>{% endif %}
   <label for="suffix">Suffix <input id="suffix" name="suffix" aria-describedby="suffix-help" value="{{ values.get('suffix') or '' }}"{% if error and error.field == 'suffix' %} aria-invalid="true"{% endif %}></label>
   <p id="suffix-help">Optional. Use lowercase letters, digits and underscores. End with a letter or digit.</p>
   <label for="description">Description <textarea id="description" name="description">{{ values.get('description') or '' }}</textarea></label>
   {% endif %}
-  <button>{{ 'Save or review changes' if action == 'edit' else 'Review change' }}</button>
+  <div class="editor-actions"><a href="{{ url_for('model_detail',model_id=model.id,_anchor='expected-definitions') }}">Cancel</a>
+  <button>{{ 'Save or review changes' if action == 'edit' else 'Review change' }}</button></div>
 </form>
 
 {% elif view == 'preview' %}

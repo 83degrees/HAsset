@@ -9,6 +9,7 @@
   <script src="{{ url_for('static', filename='navigation.js') }}" defer></script>
   <script src="{{ url_for('static', filename='registers.js') }}" defer></script>
   <script src="{{ url_for('static', filename='editors.js') }}" defer></script>
+  <script src="{{ url_for('static',filename='timestamps.js') }}" defer></script>
   <link rel="stylesheet" href="{{ url_for('static', filename='shell.css') }}">
 </head>
 <body>
@@ -41,7 +42,7 @@
     </nav>
   </header>
   <main id="content">
-    <div class="page-heading"><h1>{{ title }}</h1>{% block title_actions %}{% endblock %}</div>
+    {% block page_heading %}<div class="page-heading"><h1>{{ title }}</h1>{% block title_actions %}{% endblock %}</div>{% endblock %}
     {% block content %}
     <p class="placeholder">This section is reserved for a future update.</p>
     {% endblock %}

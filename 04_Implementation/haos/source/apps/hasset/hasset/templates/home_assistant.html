@@ -1,5 +1,7 @@
 {% extends "shell.html" %}
 {% block document_policy %}<meta name="referrer" content="same-origin">{% endblock %}
+{% from 'presentation.html' import observation with context %}
+{% from 'register_controls.html' import actions_open, actions_close with context %}
 {% block content %}
 {% if notice %}<p role="status">{{ notice }}</p>{% endif %}
 {% if impact %}
@@ -21,32 +23,17 @@
     <a href="{{ url_for('page', section='home-assistant') }}">Cancel</a>
   </form>
 {% else %}
-  <section aria-labelledby="ha-refresh">
-    <h2 id="ha-refresh">Observation</h2>
-    {% if capture.generation %}
-      <p>{{ "Stale observation" if capture.freshness == "stale" else "Last successful observation" }}.
-         Captured <time datetime="{{ capture.generation.capture_finished_at }}">{{ capture.generation.capture_finished_at }}</time>.
-         Generation {{ capture.generation.id }}.</p>
-      <p>{{ capture.coverage.registered_entities }} registry entities and
-         {{ capture.coverage.source_only_claims }} source-only identifiers.
-         {{ capture.coverage.group_membership.unavailable }} Groups have unavailable membership.</p>
-      <p>Coverage is limited to supported registry metadata. State-machine-only entities may be absent.</p>
-    {% else %}
-      <p>No successful observation is available for this identity epoch.</p>
-    {% endif %}
-    {% if capture.running %}<p role="status">Refresh in progress. Reload this page to check its status.</p>{% endif %}
-    {% if capture.expired %}<p role="status">The previous refresh expired. Start another refresh to retry.</p>{% endif %}
-    {% if capture.terminal and capture.terminal.failure_code %}
-      <p>The last refresh was unsuccessful. <a href="{{ url_for('settings_diagnostics') }}">View diagnostics</a>.</p>
-    {% endif %}
-    {% if capture.last_failed_at %}
-      <p>Last unsuccessful refresh: <time datetime="{{ capture.last_failed_at }}">{{ capture.last_failed_at }}</time>.</p>
-    {% endif %}
+  {% call observation(capture, 'Observation', 'ha-refresh') %}
+    <p>Coverage includes supported registry metadata. State-machine-only entities may be absent.</p>
+    <div class="observation-actions">
     <form method="post" action="{{ url_for('refresh_home_assistant') }}">
       <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
-      <button type="submit"{% if capture.running %} disabled{% endif %}>Refresh from Home Assistant</button>
+      <button class="primary" type="submit"{% if capture.running %} disabled{% endif %}>Refresh from Home Assistant</button>
     </form>
-  </section>
-  <a href="{{ url_for('continuity_preview') }}">Review a Home Assistant continuity break</a>
+    {{ actions_open('Observation actions') }}
+    <a href="{{ url_for('continuity_preview') }}">Review a Home Assistant continuity break</a>
+    {{ actions_close() }}
+    </div>
+  {% endcall %}
 {% endif %}
 {% endblock %}

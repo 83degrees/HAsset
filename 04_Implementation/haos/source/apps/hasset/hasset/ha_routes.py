@@ -31,7 +31,7 @@ def register_ha_routes(app, path, page_context, completed, load_confirmation, si
 
     def list_view(kind, error=None):
         structured = observed_filters(kind)
-        keys = ("q", "preset", "scope", "sort", "direction", *structured)
+        keys = ("q", "preset", "scope", "sort", "direction", "integration_id", *structured)
         filters = {key: request.args[key] for key in keys if request.args.get(key)}
         with connect(path) as db:
             db.execute("BEGIN")
