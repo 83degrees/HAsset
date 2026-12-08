@@ -1,0 +1,9 @@
+  {% for definition in definitions %}
+    {% set current=values.get('attributes',{}).get(definition.id,'') %}
+    <label id="value_{{ definition.id }}">{{ definition.display_name }}{% if definition.is_required or definition.id in mask_ids %} (required){% endif %}
+    {% if definition.value_type == 'boolean' %}<select name="value_{{ definition.id }}"><option value="">Choose</option><option value="1"{% if current|string=='1' %} selected{% endif %}>True</option><option value="0"{% if current|string=='0' %} selected{% endif %}>False</option></select>
+    {% elif definition.value_type == 'choice' %}<select name="value_{{ definition.id }}"><option value="">Choose</option>{% for choice in choices.get(definition.id,[]) %}<option value="{{ choice.id }}"{% if current==choice.id %} selected{% endif %}>{{ choice.display_label }}</option>{% endfor %}</select>
+    {% elif definition.value_type == 'number' %}<input inputmode="decimal" name="value_{{ definition.id }}" value="{{ current }}">{% if definition.numeric_unit %}<span>{{ definition.numeric_unit }}</span>{% endif %}
+    {% else %}<input name="value_{{ definition.id }}" value="{{ current }}">{% endif %}
+    </label>
+  {% endfor %}

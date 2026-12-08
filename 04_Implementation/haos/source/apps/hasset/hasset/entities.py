@@ -202,7 +202,7 @@ class EntityCatalogue:
             }
             return {key: db.execute(sql + " ORDER BY label,id").fetchall() for key, sql in sources.items()}
 
-    def list_entities(self, filters):
+    def list_entities(self, filters, *, db=None, count_only=False, with_count=False):
         clauses, params = [], []
         status = filters.get("status", "active")
         if status not in ("active", "retired", "all"):
@@ -235,9 +235,10 @@ class EntityCatalogue:
         direction = "DESC" if filters.get("direction") == "desc" else "ASC"
         page = integer(filters.get("page", "1"), "page", 1)
         where = " WHERE " + " AND ".join(clauses) if clauses else ""
-        with connect(self.path) as db:
-            db.execute("BEGIN")
+        with read_snapshot(self.path, db=db) as db:
             count = db.execute(f"SELECT count(*) FROM ({_ENTITY_REGISTER}) e{where}", params).fetchone()[0]
+            if count_only:
+                return count
             pages = max(1, (count + _PAGE_SIZE - 1) // _PAGE_SIZE)
             page = min(page, pages)
             rows = db.execute(
@@ -245,7 +246,7 @@ class EntityCatalogue:
                     ORDER BY {sort} {direction},e.source_type,e.id LIMIT ? OFFSET ?""",
                 (*params, _PAGE_SIZE, (page - 1) * _PAGE_SIZE),
             ).fetchall()
-        return rows, page, pages
+        return (rows, page, pages, count) if with_count else (rows, page, pages)
 
     def get(self, entity_id):
         with connect(self.path) as db:

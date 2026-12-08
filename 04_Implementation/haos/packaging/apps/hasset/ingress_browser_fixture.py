@@ -16,6 +16,7 @@ from hasset.database import initialize
 from hasset.web import create_app
 
 PREFIX = "/api/hassio_ingress/fixture"
+initial_editor = "" if os.environ.get("ASTV_BASELINE") == "1" else "/new"
 PRIVATE_NETWORKS = tuple(
     map(IPv4Network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
 )
@@ -123,7 +124,7 @@ def main(mode, scheme, cert, key, browser_host="127.0.0.1"):
                     if path == "/":
                         start("200 OK", [("Content-Type", "text/html")])
                         return [
-                            f'<iframe title="HAsset" src="{PREFIX}/settings/controllers"></iframe>'.encode()
+                            f'<iframe title="HAsset" src="{PREFIX}/settings/controllers{initial_editor}"></iframe>'.encode()
                         ]
                     if not path.startswith(PREFIX + "/"):
                         start("404 Not Found", [])
@@ -156,7 +157,8 @@ def main(mode, scheme, cert, key, browser_host="127.0.0.1"):
                     def fixture_evidence(status, response_headers):
                         # Record the actual outer hop without trusting browser
                         # protocol metadata or exposing cookie contents.
-                        if environ["REQUEST_METHOD"] == "POST":
+                        if (environ["REQUEST_METHOD"] == "POST"
+                                and not path.endswith("/editor-identifier")):
                             print(json.dumps({
                                 "path": path[len(PREFIX):],
                                 "status": int(status.partition(" ")[0]),

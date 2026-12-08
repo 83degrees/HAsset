@@ -1,0 +1,29 @@
+{% extends "shell.html" %}
+{% from 'presentation.html' import timestamp with context %}
+{% block content %}
+<section class="settings-section" aria-labelledby="refresh-diagnostics">
+<h2 id="refresh-diagnostics">Home Assistant refresh</h2>
+<dl class="record-fields">
+  <dt>Identity epoch</dt><dd>{{ capture.epoch }}</dd>
+  {% if capture.generation %}
+  <dt>Last successful capture</dt><dd>{{ timestamp(capture.generation.capture_finished_at) }}</dd>
+  <dt>Capture identifier</dt><dd><code>{{ capture.generation.id }}</code></dd>
+  {% endif %}
+  {% if capture.last_failed_at %}
+  <dt>Last unsuccessful attempt</dt><dd>{{ timestamp(capture.last_failed_at) }}</dd>
+  {% endif %}
+</dl>
+{% if capture.terminal and capture.terminal.failure_code %}
+<p>Last attempt: {{ capture.terminal.failure_code | replace('_', ' ') }}.</p>
+{% if capture.terminal.failure_summary %}
+<p>Projection diagnostic <code>{{ capture.terminal.failure_summary }}</code></p>
+{% endif %}
+{% else %}
+<p>No failed refresh details are available for the latest attempt.</p>
+{% endif %}
+</section>
+<section class="settings-section" aria-labelledby="app-identity">
+<h2 id="app-identity">Application identity</h2>
+<div class="related-actions"><a href="{{ url_for('diagnostics') }}">App and schema identity</a></div>
+</section>
+{% endblock %}

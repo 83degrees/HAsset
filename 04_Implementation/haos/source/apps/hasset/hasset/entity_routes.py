@@ -1,6 +1,10 @@
 """Ingress UI for Model definition review and read-only Expected Entities."""
 
-from flask import abort, render_template, request, url_for
+from .register_ui import contextual_url_for as url_for
+
+from .database import read_snapshot
+
+from flask import abort, render_template, request
 from itsdangerous import BadSignature, URLSafeTimedSerializer
 
 from .catalogue import Catalogue, ValidationError
@@ -29,12 +33,14 @@ def register_entity_routes(app, path, page_context, completed, bind_preview, loa
         filters = request.args.to_dict()
         filters.setdefault("status", "active")
         try:
-            rows, page, pages = catalogue.list_entities(filters)
+            with read_snapshot(path) as db:
+                rows, page, pages, filtered_count = catalogue.list_entities(filters, db=db, with_count=True)
+                base_count = catalogue.list_entities({"status": "all"}, db=db, count_only=True)
         except ValidationError as error:
-            return screen("Expected Entities", "index", filters=filters, rows=[], page=1,
+            return screen("Expected Entities", "index", filtered_count=0, base_count=0, filters=filters, rows=[], page=1,
                           pages=1, options=catalogue.options(), error=error, code=400)
         filters.pop("page", None)
-        return screen("Expected Entities", "index", filters=filters, rows=rows, page=page,
+        return screen("Expected Entities", "index", filtered_count=filtered_count, base_count=base_count, filters=filters, rows=rows, page=page,
                       pages=pages, options=catalogue.options())
 
     @app.get("/entities/<entity_id>")

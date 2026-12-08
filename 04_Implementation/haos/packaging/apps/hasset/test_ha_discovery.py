@@ -24,6 +24,7 @@ from hasset.ha_registers import edit_scope, list_observed, observed
 from hasset.ha_registration import commit_registration, pair_preview
 from hasset.groups import GroupCatalogue
 from hasset.observation_continuity import ContinuityPreviewChanged, declare_break, preview_break
+from hasset.overview import overview
 from hasset.reconciliation import findings_view
 from hasset.reconciliation_acceptances import FindingChanged, action_preview, commit_action
 from hasset.web import create_app
@@ -414,11 +415,15 @@ class DiscoveryTests(unittest.TestCase):
             {"architecture": "amd64", "version": "0.7.0-beta.2", "input_digest": "a" * 64},
             database_path=self.path,
         ).test_client()
-        page = client.get(
-            "/home-assistant",
+        ingress = dict(
             headers={"X-Ingress-Path": "/api/hassio_ingress/synthetic", "X-Remote-User-ID": "synthetic"},
             environ_overrides={"REMOTE_ADDR": "172.30.32.2"},
-        ).get_data(as_text=True)
+        )
+        observation = client.get("/home-assistant", **ingress).get_data(as_text=True)
+        self.assertIn("/settings/diagnostics", observation)
+        self.assertNotIn(detail_command, observation)
+        self.assertEqual(client.get("/settings/diagnostics").status_code, 403)
+        page = client.get("/settings/diagnostics", **ingress).get_data(as_text=True)
         self.assertIn(detail_command, page)
         self.assertIn("wrong_type", page)
         self.assertNotIn("private-key", page)
@@ -456,6 +461,58 @@ class DiscoveryTests(unittest.TestCase):
         with connect(self.path) as db:
             rows, _, _, _ = list_observed(db, "entities", {"preset": "discovery"})
             self.assertNotIn(entity["id"], {row["id"] for row in rows})
+
+    def test_observed_register_filters_use_local_registry_relationships_and_flags(self):
+        devices = self.core.rows["config/device_registry/list"]
+        entities = self.core.rows["config/entity_registry/list"]
+        devices[0]["manufacturer"] = "Synthetic Instruments"
+        devices[1]["disabled_by"] = "user"
+        entities[0]["hidden_by"] = "user"
+        entities[1]["area_id"] = "unresolved-room"
+        self.publish()
+        self.include("lights")
+        self.fixture.definition(self.fixture.domain("light"))
+        self.fixture.fixture.create()
+        with connect(self.path) as db:
+            expected_id = db.execute("SELECT id FROM expected_entities LIMIT 1").fetchone()[0]
+        observation = self.row("entities", "e1")
+        association = {
+            "kind": "entities", "observation_id": observation["id"], "action": "create",
+            "target_kind": "entity", "target_id": expected_id,
+        }
+        commit_association(preview_association(association, self.path), self.path)
+
+        with connect(self.path) as db:
+            for kind, filters, expected in (
+                ("devices", {"integration": "bridge", "area": "landing"}, {"parent", "child"}),
+                ("devices", {"disabled": "1"}, {"child"}),
+                ("devices", {"q": "instruments"}, {"parent"}),
+                ("entities", {"area": "landing", "integration": "lights", "association": "1"}, {"e1"}),
+                ("entities", {"hidden": "1", "disabled": "0"}, {"e1"}),
+                ("entities", {"disabled": "1", "association": "0", "unresolved": "1"}, {"e2"}),
+                ("entities", {"area": "unresolved-room", "unresolved": "0"}, set()),
+            ):
+                with self.subTest(kind=kind, filters=filters):
+                    rows, _, _, count = list_observed(db, kind, filters)
+                    self.assertEqual({row["native_key"] for row in rows}, expected)
+                    self.assertEqual(count, len(expected))
+
+        app = create_app(
+            {"architecture": "amd64", "version": "0.9.0-beta.1", "input_digest": "a" * 64},
+            database_path=self.path,
+        )
+        with app.test_client() as client:
+            response = client.get(
+                "/home-assistant/entities?integration=lights&area=landing&association=1&hidden=1",
+                headers={"X-Ingress-Path": "/api/hassio_ingress/synthetic", "X-Remote-User-Id": "synthetic"},
+                environ_overrides={"REMOTE_ADDR": "172.30.32.2"},
+            )
+        self.assertEqual(response.status_code, 200)
+        html = response.get_data(as_text=True)
+        self.assertIn('name="integration" value="lights"', html)
+        self.assertIn('name="area" value="landing"', html)
+        self.assertIn("light.example</a>", html)
+        self.assertNotIn("light.disabled</a>", html)
 
     def test_stale_reconfirmation_and_advisory_claims(self):
         self.publish()
@@ -581,6 +638,7 @@ class DiscoveryTests(unittest.TestCase):
         self.assertFalse(commit_action(proof, note="Duplicate must not replace note", path=self.path))
         saved = findings_view({"status": "accepted"}, self.path)
         self.assertEqual(saved["counts"]["accepted"], 1)
+        self.assertEqual(overview(self.path)["findings"]["accepted"], saved["counts"]["accepted"])
         self.assertEqual(saved["counts"]["affected"], 0)
         self.assertEqual(saved["rows"][0].acceptance_note, "Intentional difference")
 
@@ -967,6 +1025,105 @@ class DiscoveryTests(unittest.TestCase):
             self.assertEqual(client.post("/reconciliation/confirm", data={"_csrf": token, "preview": signed}, **ingress).status_code, 303)
             self.assertFalse(any(row.pending_acceptance for row in findings_view({"status": "suspended"}, self.path)["rows"]))
             refresh.assert_not_called()
+
+    def test_overview_counts_active_observations_and_uses_protected_refresh(self):
+        self.fixture.definition(self.fixture.domain("light"))
+        self.fixture.fixture.create()
+        self.publish()
+        self.include("lights")
+        self.core.rows["config/entity_registry/list"] = [
+            row for row in self.core.rows["config/entity_registry/list"] if row["id"] != "e1"
+        ]
+        self.publish()
+        failed = begin_refresh(self.path)
+        fail_refresh(failed, "timeout", None, self.path)
+        prefix = "/api/hassio_ingress/synthetic"
+        client = create_app(
+            {"architecture": "amd64", "version": "0.9.0-beta.1", "input_digest": "a" * 64},
+            database_path=self.path,
+        ).test_client()
+        ingress = dict(headers={"X-Ingress-Path": prefix, "X-Remote-User-Id": "synthetic"},
+                       environ_overrides={"REMOTE_ADDR": "172.30.32.2"})
+        summary = overview(self.path)
+        self.assertTrue(all(count for label, _, count in summary["catalogue"] if label != "Groups"))
+        self.assertEqual(summary["capture"]["freshness"], "stale")
+        self.assertEqual(summary["findings"], findings_view({"status": "all"}, self.path)["counts"])
+        with connect(self.path) as db:
+            self.assertGreater(list_observed(db, "entities", {"preset": "missing"})[3], 0)
+            for kind, in_scope, present in summary["observed"]:
+                self.assertEqual(in_scope, list_observed(db, kind, {"scope": "in"})[3])
+                self.assertEqual(present, list_observed(db, kind, {})[3])
+        with patch("hasset.web.start_manual_refresh", return_value=True) as refresh:
+            page = client.get("/", **ingress)
+            self.assertEqual(page.status_code, 200)
+            html = page.get_data(as_text=True)
+            self.assertIn("Stale observation", html)
+            self.assertIn("Distinct catalogue records affected", html)
+            for kind, in_scope, present in summary["observed"]:
+                self.assertIn(f'aria-label="{in_scope} present {kind} in scope"', html)
+                self.assertIn(f'aria-label="{present} present {kind} across all scopes"', html)
+                self.assertEqual(client.get(f"/home-assistant/{kind}?preset=current&scope=in", **ingress).status_code, 200)
+            self.assertIn("timeout", client.get("/settings/diagnostics", **ingress).get_data(as_text=True))
+            refresh.assert_not_called()
+            self.assertEqual(client.post("/home-assistant/refresh", **ingress).status_code, 403)
+            token = re.search(r'name="_csrf" value="([^"]+)"', html)[1]
+            response = client.post(
+                "/home-assistant/refresh", data={"_csrf": token, "return_to": "overview"}, **ingress,
+            )
+            self.assertEqual(response.status_code, 303)
+            self.assertEqual(response.location, prefix + "/")
+            refresh.assert_called_once_with(self.path)
+
+        pending = begin_refresh(self.path)
+        self.assertIsNotNone(pending)
+        active = overview(self.path)
+        self.assertTrue(active["capture"]["running"])
+        self.assertEqual(active["observed"], summary["observed"])
+        declare_break(preview_break(self.path), declared_by="synthetic", path=self.path)
+        new_epoch = overview(self.path)
+        self.assertIsNone(new_epoch["capture"]["generation"])
+        self.assertTrue(all(in_scope == present == 0 for _, in_scope, present in new_epoch["observed"]))
+        with connect(self.path) as db:
+            self.assertGreater(list_observed(db, "entities", {"preset": "history"})[3], 0)
+
+    def test_observed_details_expose_reciprocal_relationships_and_readable_capture_time(self):
+        from html import unescape
+
+        self.publish()
+        prefix = "/api/hassio_ingress/synthetic"
+        ingress = dict(headers={"X-Ingress-Path": prefix, "X-Remote-User-ID": "synthetic"},
+                       environ_overrides={"REMOTE_ADDR": "172.30.32.2"})
+        app = create_app(
+            {"architecture": "amd64", "version": "1.0.0-beta.2", "input_digest": "a" * 64},
+            database_path=self.path,
+        )
+        bridge = self.row("integrations", "bridge")
+        parent = self.row("devices", "parent")
+        child = self.row("devices", "child")
+        with app.test_client() as client:
+            integration = client.get(f"/home-assistant/integrations/{bridge['id']}", **ingress)
+            self.assertEqual(integration.status_code, 200)
+            html = integration.get_data(as_text=True)
+            self.assertIn("Home Assistant Integration</p>", html)
+            link = re.search(r'href="([^"]+)">View integration Devices</a>', html)
+            self.assertIsNotNone(link)
+            destination = unescape(link[1]).removeprefix(prefix)
+            self.assertIn(f"integration_id={bridge['id']}", destination)
+            listing = client.get(destination, **ingress).get_data(as_text=True)
+            parent_url = f"/home-assistant/devices/{parent['id']}"
+            child_url = f"/home-assistant/devices/{child['id']}"
+            self.assertIn(prefix + parent_url, listing)
+            self.assertIn(prefix + child_url, listing)
+            self.assertIn(prefix + child_url, client.get(parent_url, **ingress).get_data(as_text=True))
+            self.assertIn(prefix + parent_url, client.get(child_url, **ingress).get_data(as_text=True))
+            observation = client.get("/home-assistant", **ingress).get_data(as_text=True)
+            self.assertRegex(observation, r'<time datetime="20[^"]+" data-local-time data-relative-time>[^<]+ UTC</time>')
+            self.assertIn("Review a Home Assistant continuity break", observation)
+            diagnostics = client.get("/settings/diagnostics", **ingress).get_data(as_text=True)
+            with connect(self.path) as db:
+                generation_id = capture_status(db)["generation"]["id"]
+            self.assertIn(generation_id, diagnostics)
+            self.assertNotIn(generation_id, observation)
 
     def test_refresh_only_starts_on_authenticated_post_and_register_renders(self):
         self.publish()

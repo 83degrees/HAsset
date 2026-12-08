@@ -1,0 +1,51 @@
+{% macro record_header(kind, identifier, name, state, back, back_label, retired_at=none) %}
+<header class="record-header">
+  <div class="record-heading">
+    <a class="record-back" href="{{ back }}">{{ back_label }}</a>
+    <p class="record-type">{{ kind }}</p>
+    <h1>{{ identifier }}</h1>
+    {% if name and name != identifier %}<p class="record-name">{{ name }}</p>{% endif %}
+    {% if state %}<span class="status-pill">{{ state }}</span>{% endif %}
+    {% if retired_at %}{{ timestamp(retired_at) }}{% endif %}
+  </div>
+  {% if caller is defined %}
+  <div class="record-actions">{{ caller() }}</div>
+  {% endif %}
+</header>
+{% endmacro %}
+
+{% macro panel(title, id) %}
+<section class="record-section" aria-labelledby="{{ id }}">
+  <h2 id="{{ id }}">{{ title }}</h2>
+  {{ caller() }}
+</section>
+{% endmacro %}
+
+{% macro timestamp(value, age=false) %}
+{% if value %}
+<time datetime="{{ value }}" data-local-time{% if age %} data-relative-time{% endif %}>{{ value|display_time }}</time>
+{% else %}—{% endif %}
+{% endmacro %}
+
+{% macro observation(capture, heading, id, show_coverage=true) %}
+<section class="observation-summary" aria-labelledby="{{ id }}">
+  <div class="section-heading">
+    <h2 id="{{ id }}">{{ heading }}</h2>
+    {% if capture.running %}<span class="status-pill">Refresh in progress</span>{% endif %}
+    {% if capture.freshness == 'stale' %}<span class="status-pill status-warning">Stale observation</span>{% endif %}
+  </div>
+  {% if capture.generation %}
+  <p class="observation-time">Last successful observation {{ timestamp(capture.generation.capture_finished_at, age=true) }}.</p>
+  {% if show_coverage and capture.coverage.group_membership is defined %}
+  <dl class="observation-metrics">
+    <div><dt>Registry entities</dt><dd>{{ capture.coverage.registered_entities }}</dd></div>
+    <div><dt>Source-only identifiers</dt><dd>{{ capture.coverage.source_only_claims }}</dd></div>
+    <div><dt>Group coverage</dt><dd>{{ capture.coverage.group_membership.direct }} direct · {{ capture.coverage.group_membership.expanded }} expanded · {{ capture.coverage.group_membership.unavailable }} unavailable</dd></div>
+  </dl>
+  {% endif %}
+  {% else %}<p>No successful observation is available for this identity epoch.</p>{% endif %}
+  {% if capture.expired %}<p>The previous refresh expired. Start another refresh to retry.</p>{% endif %}
+  {% if capture.last_failed_at %}<p>Last unsuccessful refresh {{ timestamp(capture.last_failed_at, age=true) }}. <a href="{{ url_for('settings_diagnostics') }}">Diagnostics</a></p>{% endif %}
+  {% if caller is defined %}{{ caller() }}{% endif %}
+</section>
+{% endmacro %}

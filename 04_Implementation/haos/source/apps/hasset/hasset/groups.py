@@ -246,7 +246,7 @@ class GroupCatalogue:
         store = Catalogue(self.path)
         return {field: store.list_register(table) for table, (field, _) in REFERENCES.items()}
 
-    def list_groups(self, filters):
+    def list_groups(self, filters, *, db=None, count_only=False, with_count=False):
         conditions, params = [], []
         status = filters.get("status", "active")
         if status not in ("active", "retired", "all"):
@@ -272,9 +272,10 @@ class GroupCatalogue:
         direction = "DESC" if filters.get("direction") == "desc" else "ASC"
         page = integer(filters.get("page", "1"), "page", 1)
         select, sources = GROUP_ROWS.split("FROM groups", maxsplit=1)
-        with connect(self.path) as db:
-            db.execute("BEGIN")
+        with read_snapshot(self.path, db=db) as db:
             count = db.execute(f"SELECT count(*) FROM groups{sources}{where}", params).fetchone()[0]
+            if count_only:
+                return count
             pages = max(1, (count + _PAGE_SIZE - 1) // _PAGE_SIZE)
             page = min(page, pages)
             rows = db.execute(
@@ -288,7 +289,7 @@ class GroupCatalogue:
                     FROM groups{sources}{where} ORDER BY {sort} {direction},g.id LIMIT ? OFFSET ?""",
                 (*params, _PAGE_SIZE, (page - 1) * _PAGE_SIZE),
             ).fetchall()
-        return rows, page, pages
+        return (rows, page, pages, count) if with_count else (rows, page, pages)
 
     def get(self, group_id):
         with connect(self.path) as db:

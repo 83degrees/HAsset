@@ -7,7 +7,10 @@ from .catalogue import ValidationError
 from .database import connect
 from .ha_associations import AssociationPreviewChanged, commit_association, preview_association, target_options
 from .ha_refresh import capture_status
-from .ha_registers import edit_scope, list_observed, observation_details, observed
+from .ha_registers import (
+    edit_scope, list_observed, observation_details, observation_history, observed,
+    observed_filter_suggestions, observed_filters,
+)
 
 _LABELS = {"integrations": "HA Integrations", "devices": "HA Devices", "entities": "HA Entities"}
 
@@ -27,15 +30,20 @@ def register_ha_routes(app, path, page_context, completed, load_confirmation, si
         return kind
 
     def list_view(kind, error=None):
-        filters = {key: request.args.get(key, "") for key in ("q", "preset", "scope", "sort", "direction")}
+        structured = observed_filters(kind)
+        keys = ("q", "preset", "scope", "sort", "direction", "integration_id", *structured)
+        filters = {key: request.args[key] for key in keys if request.args.get(key)}
         with connect(path) as db:
             db.execute("BEGIN")
-            rows, page, pages, total = list_observed(db, kind, request.args)
+            rows, page, pages, total = list_observed(db, kind, filters | {"page": request.args.get("page")})
+            base = filters.get("preset", "current")
+            base_count = list_observed(db, kind, {"preset": "current" if base == "discovery" else base}, count_only=True)
+            suggestions = observed_filter_suggestions(db, kind)
             capture = capture_status(db)
         return screen(
             _LABELS[kind], 409 if error else 200,
-            kind=kind, rows=rows, page=page, pages=pages, total=total, filters=filters,
-            capture=capture, error=error,
+            kind=kind, rows=rows, page=page, pages=pages, total=total, base_count=base_count, filters=filters,
+            structured=structured, suggestions=suggestions, capture=capture, error=error,
         )
 
     @app.get("/home-assistant/<kind>")
@@ -49,6 +57,7 @@ def register_ha_routes(app, path, page_context, completed, load_confirmation, si
             if row is None:
                 abort(404)
             extra = observation_details(db, kind, row)
+            history = observation_history(db, kind, identifier)
             q = request.args.get("target_q", "")
             targets = target_options(db, kind, q) if (
                 kind != "integrations" and row["scope_reason"] == "In scope"
@@ -60,7 +69,7 @@ def register_ha_routes(app, path, page_context, completed, load_confirmation, si
         return screen(
             _LABELS[kind], 409 if error else 200,
             kind=kind, row=row, targets=targets, registration_assets=registration_assets, capture=capture, error=error,
-            target_q=q, **extra,
+            target_q=q, observation_events=history, **extra,
         )
 
     @app.get("/home-assistant/<kind>/<identifier>")
