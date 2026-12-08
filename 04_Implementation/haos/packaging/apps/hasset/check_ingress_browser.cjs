@@ -625,7 +625,7 @@ async function exercise(browser, mode, scheme, host) {
       const suspended = frame.getByRole("row").filter({hasText: "Prior accepted expected value"});
       await suspended.locator('summary[aria-label="Finding actions"]').press("Enter");
       assert.equal((await post("/reconciliation/preview", () =>
-        suspended.getByRole("button", {name: "Review withdrawal"}).click())).status(), 200);
+        suspended.getByRole("button", {name: "Review withdrawal"}).press("Enter"))).status(), 200);
       await earlyPolicy("Confirm withdrawal");
       await frame.getByText("Prior accepted observed value", {exact: true}).waitFor();
       await frame.getByText("Landing", {exact: true}).waitFor();
@@ -652,8 +652,11 @@ async function exercise(browser, mode, scheme, host) {
       await page.setViewportSize({width: 1280, height: 720});
       await navToggle.waitFor({ state: "hidden" });
       await openSection("Expected Entities", "Catalogue");
-      await frame.getByRole("link", { name: expected, exact: true }).click();
-      await frame.getByRole("link", { name: identifier, exact: true }).click();
+      await frame.getByRole("link", { name: expected, exact: true }).press("Enter");
+      await frame.locator(".record-header").getByText("Expected Entity", {exact: true}).waitFor();
+      await frame.getByRole("region", {name: "Related records", exact: true})
+        .getByRole("link", {name: identifier, exact: true}).press("Enter");
+      await frame.locator(".record-header").getByText("Physical Asset", {exact: true}).waitFor();
       await frame.locator('summary[aria-label="Asset actions"]').press("Enter");
       await frame.getByRole("link", { name: "Retire asset", exact: true }).click();
       assert.equal((await post("/save", () => form.getByRole("button", { name: "Confirm retirement" }).click())).status(), 200);

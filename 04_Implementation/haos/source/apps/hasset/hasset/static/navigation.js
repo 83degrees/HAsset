@@ -43,8 +43,11 @@
 
   document.addEventListener("click", event => {
     if (toggle.contains(event.target)) return;
-    if (!nav.contains(event.target) || event.target.closest("a[href]")) {
+    if (!nav.contains(event.target)) {
       closeNavigation(nav.contains(document.activeElement) && narrow.matches);
+    } else if (event.target.closest("a[href]")) {
+      // Keep the activated link visible until the browser has processed its default action.
+      setTimeout(() => closeNavigation(nav.contains(document.activeElement) && narrow.matches), 0);
     } else {
       sections.forEach(section => {
         if (!section.contains(event.target)) {

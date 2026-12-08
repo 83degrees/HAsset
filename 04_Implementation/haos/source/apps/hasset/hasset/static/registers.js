@@ -39,8 +39,9 @@
   }, true);
   document.addEventListener("click", event => {
     document.querySelectorAll(surface + "[open]").forEach(disclosure => {
-      if (!disclosure.contains(event.target) || event.target.closest(".contextual-actions a[href]")) {
-        close(disclosure);
+      if (!disclosure.contains(event.target)) close(disclosure);
+      else if (event.target.closest(".contextual-actions a[href]")) {
+        setTimeout(() => close(disclosure), 0);
       }
     });
   });
