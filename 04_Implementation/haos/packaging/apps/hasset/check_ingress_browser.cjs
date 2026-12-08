@@ -98,6 +98,8 @@ async function exerciseBulkPages(frame, openSection, post) {
   await frame.getByRole("button", {
     name: "Deselect light.manual_browser from " + assetEntity(104), exact: true,
   }).waitFor();
+  await click("Search");
+  await count(49, 1);
   await click("Review batch");
   await frame.getByRole("button", {name: "Confirm 50 new associations", exact: true}).waitFor();
   return "Bulk Association page actions, blocked rows, cross-page drafts, manual choices, conflicts, limits and Device dependency loss passed";
