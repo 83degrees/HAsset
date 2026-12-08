@@ -54,9 +54,13 @@ async function exercise(browser, mode, scheme, host) {
     const page = await context.newPage();
     page.setDefaultTimeout(8000);
     await page.goto(origin);
-    const fitFixtureFrame = () => page.locator('iframe[title="HAsset"]').evaluate(element => {
+    const fitFixtureFrame = () => page.locator('iframe[title="HAsset"]').evaluate(async element => {
+      const frameWindow = element.contentWindow;
       element.style.width = "100%";
       element.style.height = "80vh";
+      // Allow the resized Ingress document to process its media-query change before navigating.
+      await new Promise(resolve => frameWindow.requestAnimationFrame(() =>
+        frameWindow.requestAnimationFrame(resolve)));
     });
     const reloadFixtureFrame = async () => {
       await page.reload();
