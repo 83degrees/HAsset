@@ -132,8 +132,8 @@
   {% if group %}<input type="hidden" name="revision" value="{{ values.get('revision') }}">{% endif %}
   {% if action in ('create','edit') %}
   {% for field,label in refs %}
-  <label for="{{ field }}">{{ label }}
-  <select id="{{ field }}" name="{{ field }}" required data-record-picker{% if error and error.field == field %} aria-invalid="true"{% endif %}>
+  <label for="{{ field }}"><span id="{{ field }}-label">{{ label }}</span>
+  <select id="{{ field }}" name="{{ field }}" aria-labelledby="{{ field }}-label" required data-record-picker{% if error and error.field == field %} aria-invalid="true"{% endif %}>
     <option value="">Choose {{ label|lower }}</option>
     {% for row in options[field] %}<option value="{{ row.id }}"{% if values.get(field) == row.id %} selected{% endif %}>{{ row.display_name }} · {{ row.code }}</option>{% endfor %}
   </select></label>

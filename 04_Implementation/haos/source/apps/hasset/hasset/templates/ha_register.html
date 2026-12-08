@@ -62,18 +62,14 @@
       <dt>Assigned name</dt><dd>{{ row.name_by_user or 'None' }}</dd>
       <dt>Manufacturer and model</dt><dd>{{ 'Unavailable for child devices' if row.is_child else (row.manufacturer or 'None') ~ ' / ' ~ (row.model or 'None') }}</dd>
       <dt>Registry disabled by</dt><dd>{{ row.disabled_by or 'None' }}</dd>
-      {% if row.parent_device_id %}
-        <dt>Parent device</dt><dd><a href="{{ url_for('ha_detail',kind='devices',identifier=row.parent_device_id) }}">{{ row.parent_name or row.parent_device_key }}</a></dd>
-      {% endif %}
+
     {% elif kind == 'entities' %}
       <dt>Original name</dt><dd>{{ row.original_name or 'None' }}</dd>
       <dt>Assigned name</dt><dd>{{ row.name or 'None' }}</dd>
       <dt>Registry platform</dt><dd>{{ row.platform }}</dd>
       <dt>Device classes</dt><dd>{{ row.device_class or 'None assigned' }} (original {{ row.original_device_class or 'none' }})</dd>
       <dt>Registry disabled / hidden by</dt><dd>{{ row.disabled_by or 'None' }} / {{ row.hidden_by or 'None' }}</dd>
-      {% if row.device_id %}
-        <dt>Device</dt><dd><a href="{{ url_for('ha_detail',kind='devices',identifier=row.device_id) }}">{{ row.device_name }}</a></dd>
-      {% endif %}
+
     {% endif %}
   </dl>
   {% endcall %}
@@ -82,8 +78,16 @@
     {% if row.integration_id is defined and row.integration_id %}
       <dt>Integration</dt><dd><a href="{{ url_for('ha_detail',kind='integrations',identifier=row.integration_id) }}">{{ row.integration_name }}</a></dd>
     {% endif %}
-    {% endcall %}
-  {% if kind != 'integrations' and row.association_id %}
+    {% if kind == 'devices' %}
+      {% if row.parent_device_id %}
+        <dt>Parent device</dt><dd><a href="{{ url_for('ha_detail',kind='devices',identifier=row.parent_device_id) }}">{{ row.parent_name or row.parent_device_key }}</a></dd>
+      {% endif %}
+    {% elif kind == 'entities' %}
+      {% if row.device_id %}
+        <dt>Device</dt><dd><a href="{{ url_for('ha_detail',kind='devices',identifier=row.device_id) }}">{{ row.device_name }}</a></dd>
+      {% endif %}
+    {% endif %}
+    {% if kind != 'integrations' and row.association_id %}
       <dt>Association</dt><dd>
       {% if kind == 'devices' %}<a href="{{ url_for('asset_detail',asset_id=row.asset_id) }}">{{ row.expected_identifier }}</a>
       {% elif row.group_id %}<a href="{{ url_for('group_detail',group_id=row.group_id) }}">{{ row.expected_identifier }}</a>
@@ -116,6 +120,7 @@
       {% else %}{{ membership.member_entity_id }} (unresolved){% endif %}</li>{% endfor %}</ul>
     {% endif %}
   {% endif %}
+  {% endcall %}
   {% if kind != 'integrations' and row.association_id %}
     <form method="post" action="{{ url_for('ha_association_preview',kind=kind,identifier=row.id) }}">
       <input type="hidden" name="_csrf" value="{{ csrf_token() }}">

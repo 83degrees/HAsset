@@ -107,7 +107,7 @@
   {% if definition %}<input type="hidden" name="revision" value="{{ values.get('revision') }}">{% endif %}
   {% if action in ['create','edit'] %}
   <label for="name">Name <input id="name" name="name" required value="{{ values.get('name') or '' }}"{% if error and error.field == 'name' %} aria-invalid="true"{% endif %}></label>
-  <label for="domain_id">Domain <select id="domain_id" name="domain_id" required data-record-picker{% if error and error.field == 'domain_id' %} aria-invalid="true"{% endif %}>
+  <label for="domain_id"><span id="definition-domain-label">Domain</span> <select id="domain_id" name="domain_id" aria-labelledby="definition-domain-label" required data-record-picker{% if error and error.field == 'domain_id' %} aria-invalid="true"{% endif %}>
     <option value="">Choose a Domain</option>
     {% for domain in domains %}<option value="{{ domain.id }}"{% if values.get('domain_id') == domain.id %} selected{% endif %}>{{ domain.display_name }} · {{ domain.code }}</option>{% endfor %}
   </select></label>

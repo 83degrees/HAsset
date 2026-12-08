@@ -388,13 +388,17 @@ async function exercise(browser, mode, scheme, host) {
       await frame.getByRole("link", { name: "Edit descriptive details" }).click();
       await earlyPolicy("Edit descriptive details");
       const editorFields = form.getByRole("group", {name: "Descriptive details"});
+      const editorDocument = page.frames().find(item => item.parentFrame() === page.mainFrame());
       const gridWidth = () => editorFields.locator(".editor-fields").evaluate(element => getComputedStyle(element).gridTemplateColumns.split(" ").length);
+      await editorDocument.waitForFunction(() => {
+        const fields = document.querySelector(".editor-fields");
+        return fields && getComputedStyle(fields).gridTemplateColumns.split(" ").length === 2;
+      });
       assert.equal(await gridWidth(), 2);
       const notes = editorFields.getByLabel("Notes");
       const location = editorFields.getByLabel("Location");
       assert((await notes.boundingBox()).width > (await location.boundingBox()).width * 1.5);
       await page.setViewportSize({ width: 390, height: 850 });
-      const editorDocument = page.frames().find(item => item.parentFrame() === page.mainFrame());
       await editorDocument.waitForFunction(() => getComputedStyle(document.querySelector(".editor-fields")).gridTemplateColumns.split(" ").length === 1);
       assert.equal(await gridWidth(), 1);
       const editorActions = form.locator(".editor-actions");
