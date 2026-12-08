@@ -578,6 +578,35 @@ async function exercise(browser, mode, scheme, host) {
       await earlyPolicy("Review scope changes");
       assert.equal((await post("/integrations/scope/confirm", () =>
         frame.getByRole("button", {name: "Confirm scope change"}).click())).status(), 303);
+      await openSection("Bulk Association", "Home Assistant");
+      await earlyPolicy("Bulk Association");
+      const bulk = name => post("/home-assistant/bulk-association", () =>
+        frame.getByRole("button", {name, exact: true}).click());
+      assert.equal((await bulk("Suggest exact matches")).status(), 200);
+      await frame.getByRole("heading", {name: "Exact Entity matches"}).waitFor();
+      assert.equal((await bulk("Add manual pair")).status(), 200);
+      await frame.getByLabel("Expected record type").selectOption("asset");
+      assert.equal((await bulk("Change record type")).status(), 200);
+      assert.equal((await bulk("Choose " + identifier)).status(), 200);
+      const chooseParent = frame.getByRole("row").filter({hasText: "Parent"})
+        .getByRole("button", {name: /^Choose /});
+      assert.equal((await post("/home-assistant/bulk-association", () => chooseParent.click())).status(), 200);
+      assert.equal((await bulk("Add to selection")).status(), 200);
+      await frame.getByText("0 Entity pairs · 1 Device pairs", {exact: true}).waitFor();
+      assert.equal((await bulk("Review batch")).status(), 200);
+      await earlyPolicy("Review bulk associations");
+      await frame.getByRole("button", {name: "Confirm 1 new associations", exact: true}).waitFor();
+      assert.equal((await bulk("Edit selection")).status(), 200);
+      await frame.getByText("0 Entity pairs · 1 Device pairs", {exact: true}).waitFor();
+      assert.equal((await bulk("Review batch")).status(), 200);
+      await frame.locator('input[name="preview"]').evaluate(input => { input.value += "!"; });
+      assert.equal((await post("/home-assistant/bulk-association/confirm", () =>
+        frame.getByRole("button", {name: "Confirm 1 new associations", exact: true}).click())).status(), 400);
+      const bulkError = frame.getByRole("alert").filter({hasText: "Open a new bulk review"});
+      await bulkError.waitFor();
+      assert(await bulkError.evaluate(element => element.ownerDocument.activeElement === element));
+      assert.match(page.frames().find(item => item.parentFrame() === page.mainFrame()).url(),
+                   /\/api\/hassio_ingress\/fixture\/home-assistant\/bulk-association\/confirm$/);
       await home();
       assert.equal((await refreshHA()).status(), 303);
       await waitForHA(/Stale observation/);
@@ -686,7 +715,7 @@ async function exercise(browser, mode, scheme, host) {
         frame.getByRole("button", { name: "Confirm import", exact: true }).click())).status(), 303);
       await frame.getByRole("heading", { name: "Import committed" }).waitFor();
       await frame.getByText("Fixture.xlsx", {exact: false}).waitFor();
-      return `Origin ${originClass}; Settings, Domains, Models, Definitions, Physical Assets, Groups, membership, observed refresh, scoping, stale association, reconciliation acceptance and withdrawal, continuity, and Excel import passed`;
+      return `Origin ${originClass}; Settings, Domains, Models, Definitions, Physical Assets, Groups, membership, observed refresh, scoping, stale association, reconciliation acceptance and withdrawal, continuity, Bulk Association, and Excel import passed`;
     }
     return `Origin ${originClass}; Secure cookie sent; CRUD and cleanup passed`;
   } finally {
