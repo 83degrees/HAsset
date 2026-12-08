@@ -1,5 +1,8 @@
 """Authenticated Home Assistant Bulk Association workspace."""
 
+from hashlib import sha256
+import json
+
 from flask import abort, render_template, request
 from itsdangerous import BadData, URLSafeTimedSerializer
 
@@ -16,6 +19,7 @@ from .ha_registers import observed
 _TARGETS = {"entity": "Asset-derived Entity", "group": "Group-derived Entity", "asset": "Physical Asset"}
 _VIEWS = ("exact", "devices", "expected", "observed")
 _URL = "/home-assistant/bulk-association"
+_PAGE_ACTIONS = ("select-page", "deselect-page")
 
 
 def _parse_pair(text):
@@ -32,7 +36,9 @@ def _submission():
     if len(raw) > MAX_RAW_COMMANDS:
         raise ValidationError("Too many submitted pairs. Form a smaller batch.")
     pairs = canonical([_parse_pair(value) for value in raw])
-    query, view, target = form.get("q", ""), form.get("view", "exact"), form.get("target", "entity")
+    action = form.get("action", "")
+    query = form.get("page_query" if action in _PAGE_ACTIONS else "q", "")
+    view, target = form.get("view", "exact"), form.get("target", "entity")
     context = form.get("generation", "")
     if len(query) > 128 or view not in _VIEWS or target not in _TARGETS or len(context) > 64:
         raise ValueError("Invalid search or paging context.")
@@ -46,7 +52,6 @@ def _submission():
     page = form.get("page", "1")
     if not page.isascii() or not page.isdecimal() or len(page) > 6 or int(page) < 1:
         raise ValueError("Invalid page.")
-    action = form.get("action", "")
     if len(action) > 100:
         raise ValueError("Invalid workspace action.")
     return dict(pairs=pairs, view=view, target=target, manual=manual, query=query, page=int(page),
@@ -60,6 +65,53 @@ def _context(capture):
 
 def _initial():
     return dict(pairs=[], view="exact", target="entity", manual={}, query="", page=1, suggested=False)
+
+
+def _suggestion_page(db, state, capture, result):
+    page = state["page"]
+    if state["view"] == "exact" and state["suggested"]:
+        return exact_page(db, capture, state["query"], page)
+    if state["view"] == "devices":
+        start = (page - 1) * PAGE_SIZE
+        proposals = result["proposals"]
+        return proposals[start:start + PAGE_SIZE], len(proposals) > start + PAGE_SIZE
+    return [], False
+
+
+def _page_selection(state, rows):
+    """Identify the displayed page and its draft changes using server-side rows."""
+    selected = set(state["pairs"])
+    typed_pairs = {pair[1:] for pair in selected}
+    add = [row["pair"] for row in rows if not row["reason"] and row["pair"][1:] not in typed_pairs]
+    remove = {row["pair"] for row in rows if row["pair"] in selected}
+    # Compare the page with what was rendered before adding or removing any rows.
+    # The stamp detects changes only; it does not authorise commands.
+    material = [state["view"], state["query"], state["page"],
+                [(row["pair"], row["reason"]) for row in rows]]
+    stamp = sha256(json.dumps(material, separators=(",", ":")).encode()).hexdigest()
+    return dict(add=add, remove=remove, stamp=stamp)
+
+
+def _edit_suggestion_page(db, state, capture, action, stamp):
+    current = inspect_selection(db, state["pairs"], capture)
+    rows, _ = _suggestion_page(db, state, capture, current)
+    page = _page_selection(state, rows)
+    if not rows or stamp != page["stamp"]:
+        raise ValidationError("This suggestion page changed. Review the current results before using a page action.")
+    if action == "deselect-page":
+        return [pair for pair in state["pairs"] if pair not in page["remove"]]
+    if not page["add"]:
+        return state["pairs"]
+
+    candidate = canonical([*state["pairs"], *page["add"]])
+    checked = inspect_selection(db, candidate, capture)
+    if checked["errors"]:
+        raise ValidationError(
+            "Page selection would conflict with the batch. "
+            "Deselect conflicting pairs or select suggestions individually. "
+            + checked["errors"][0][1]
+        )
+    return checked["pairs"]
 
 
 def _manual_record(db, state, side):
@@ -93,17 +145,15 @@ def register_bulk_routes(app, path, page_context, completed, load_confirmation, 
             except ValidationError as failure:
                 error = str(failure)
         rows, more = [], False
-        manual = {}
+        manual, page_selection = {}, None
         if token is None:
-            if view == "exact" and state["suggested"]:
-                rows, more = exact_page(db, capture, state["query"], page)
-            elif view == "devices":
-                start = (page - 1) * PAGE_SIZE
-                proposals = result["proposals"]
-                rows, more = proposals[start:start + PAGE_SIZE], len(proposals) > start + PAGE_SIZE
-            elif view in ("expected", "observed"):
+            if view in ("expected", "observed"):
                 rows, more = manual_page(db, capture, state["target"], view, state["query"], page)
                 manual = {side: _manual_record(db, state, side) for side in ("expected", "observed")}
+            else:
+                rows, more = _suggestion_page(db, state, capture, result)
+                if rows:
+                    page_selection = _page_selection(state, rows)
         errors = [(pair, reason, _manual_record(db, {"target": pair[1], "manual": {"expected": pair[2]}}, "expected"),
                    observed(db, "devices" if pair[1] == "asset" else "entities", pair[3]))
                   for pair, reason in result["errors"]]
@@ -112,7 +162,8 @@ def register_bulk_routes(app, path, page_context, completed, load_confirmation, 
             "ha_bulk_association.html",
             **page_context("Review bulk associations" if token else "Bulk Association", active="ha-bulk",
                            state=state, capture=capture, targets=_TARGETS, result=result, rows=rows,
-                           more=more, manual=manual, errors=errors, error=error, token=token, changed=changed,
+                           more=more, manual=manual, page_selection=page_selection, errors=errors,
+                           error=error, token=token, changed=changed,
                            device_count=device_count, entity_count=len(state["pairs"]) - device_count),
         ), status or (409 if error or errors else 200)
 
@@ -152,6 +203,10 @@ def register_bulk_routes(app, path, page_context, completed, load_confirmation, 
                     state["page"] = max(1, state["page"] - 1)
                 elif action == "search":
                     state["page"] = 1
+                elif action in _PAGE_ACTIONS:
+                    state["pairs"] = _edit_suggestion_page(
+                        db, state, capture, action, request.form.get("page_stamp", ""),
+                    )
                 elif action.startswith("pick:") and state["view"] in ("expected", "observed"):
                     side = state["view"]
                     state["manual"][side] = uuid_text(action[5:])

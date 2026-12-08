@@ -24,21 +24,103 @@ function catalogueFixture() {
   return excelFixture;
 }
 
-async function exercise(browser, mode, scheme, host) {
+async function exerciseBulkPages(frame, openSection, post) {
+  const selectPage = "Select all eligible suggestions on this page";
+  const deselectPage = "Deselect all suggestions on this page";
+  const click = (name, status = 200) => post("/home-assistant/bulk-association", () =>
+    frame.getByRole("button", {name, exact: true}).click()).then(result => assert.equal(result.status(), status));
+  const count = (entities, devices) =>
+    frame.getByText(`${entities} Entity pairs · ${devices} Device pairs`, {exact: true}).waitFor();
+  const query = () => frame.getByRole("searchbox");
+  const search = async value => {
+    await query().fill(value);
+    await click("Search");
+  };
+  const assetEntity = index => "light.sensormaker1_" + String(index).padStart(3, "0");
+
+  async function addManual(observed) {
+    await click("Add manual pair");
+    await search(assetEntity(104));
+    await click("Choose " + assetEntity(104));
+    await search(observed);
+    await click("Choose " + observed);
+    await click("Add to selection");
+  }
+
+  await openSection("Bulk Association", "Home Assistant");
+  await addManual(assetEntity(1));
+  await click("Suggest exact matches");
+  await count(1, 0);
+  const blocked = frame.getByRole("row").filter({hasText: assetEntity(4)}).filter({hasText: "Entity excluded"});
+  await blocked.waitFor();
+  assert.equal(await blocked.getByRole("button").count(), 0);
+
+  await click(selectPage, 409);
+  await frame.getByRole("alert").filter({hasText: "Page selection would conflict with the batch"}).waitFor();
+  await count(1, 0);
+  await click("Deselect " + assetEntity(1) + " from " + assetEntity(104));
+  await addManual("light.manual_browser");
+  await click("Entity suggestions");
+  await click(selectPage);
+  await count(50, 0);
+  await click("Next page");
+  await click(selectPage);
+  await count(100, 0);
+  await click("Next page");
+  await click(selectPage, 409);
+  await frame.getByRole("alert").filter({hasText: "Review at most 100 new associations"}).waitFor();
+  await count(100, 0);
+  await click("Previous page");
+  await click("Previous page");
+  await click(deselectPage);
+  await count(51, 0);
+  await click("Next page");
+  await click(deselectPage);
+  await count(1, 0);
+  await click("Previous page");
+  await click(selectPage);
+  await count(50, 0);
+
+  await click("Device suggestions");
+  await click(selectPage);
+  await count(50, 2);
+  await click(deselectPage);
+  await count(50, 0);
+  await click(selectPage);
+  await count(50, 2);
+  await click("Entity suggestions");
+  await search(assetEntity(1));
+  await query().fill("unsubmitted search");
+  await click(deselectPage, 409);
+  assert.equal(await query().inputValue(), assetEntity(1));
+  await frame.getByRole("alert").filter({hasText: "Device selection cleared"}).waitFor();
+  await count(49, 1);
+  await frame.getByRole("button", {
+    name: "Deselect light.manual_browser from " + assetEntity(104), exact: true,
+  }).waitFor();
+  await click("Review batch");
+  await frame.getByRole("button", {name: "Confirm 50 new associations", exact: true}).waitFor();
+  return "Bulk Association page actions, blocked rows, cross-page drafts, manual choices, conflicts, limits and Device dependency loss passed";
+}
+
+async function exercise(browser, mode, scheme, host, bulkPages = false) {
   const fixture = spawn(process.env.ASTV_PY, [
     "-B", "-u", path.join(__dirname, "ingress_browser_fixture.py"),
     mode, scheme, process.env.ASTV_CERT, process.env.ASTV_KEY, host,
-  ], { stdio: ["ignore", "pipe", "inherit"] });
+  ], {
+    stdio: ["ignore", "pipe", "inherit"],
+    env: bulkPages ? {...process.env, ASTV_BULK_PAGE_CASE: "1"} : process.env,
+  });
   let context;
   const lines = readline.createInterface({ input: fixture.stdout });
   const output = lines[Symbol.asyncIterator]();
-  const nextLine = async () => {
+  const nextLine = async (limit = 10000) => {
     let timeout;
     try {
       const item = await Promise.race([
         output.next(),
         new Promise((_, reject) => {
-          timeout = setTimeout(() => reject(Error("Timed out awaiting fixture evidence")), 10000);
+          timeout = setTimeout(() => reject(Error("Timed out awaiting fixture evidence")), limit);
         }),
       ]);
       if (item.done) throw Error("Fixture closed its evidence stream");
@@ -48,7 +130,7 @@ async function exercise(browser, mode, scheme, host) {
     }
   };
   try {
-    const port = await nextLine();
+    const port = await nextLine(bulkPages ? 45000 : 10000);
     const origin = `${scheme}://${host}:${port}`;
     context = await browser.newContext({ ignoreHTTPSErrors: true });
     const page = await context.newPage();
@@ -101,6 +183,7 @@ async function exercise(browser, mode, scheme, host) {
       await destination.waitForLoadState("domcontentloaded");
       return { evidence, status: () => evidence.status, text: () => destination.locator("body").innerText() };
     };
+    if (bulkPages) return await exerciseBulkPages(frame, openSection, post);
     if (scheme === "https" && mode === "core-policy" && process.env.ASTV_BASELINE !== "1") {
       const catalogue = nav.locator("summary").filter({ hasText: "Catalogue" });
       const main = frame.getByRole("main");
@@ -759,6 +842,9 @@ async function exercise(browser, mode, scheme, host) {
       for (const [mode, scheme, host] of [...loopback, ...lan]) {
         const location = host === "127.0.0.1" ? "loopback" : "private IPv4";
         console.log(`${name} ${scheme} ${location} ${mode}: ${await exercise(browser, mode, scheme, host)}`);
+      }
+      if (process.env.ASTV_BASELINE !== "1") {
+        console.log(`${name} HTTPS bulk pages: ${await exercise(browser, "core-policy", "https", lanHost || "127.0.0.1", true)}`);
       }
     } finally {
       await browser.close();

@@ -1,15 +1,21 @@
 """Synthetic schema-9 and Ingress regression coverage for bulk association."""
 
 from concurrent.futures import ThreadPoolExecutor
+from html import unescape
+from pathlib import Path
 import re
 import shutil
 import sqlite3
 import time
 import unittest
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 from uuid import uuid4
 
 from itsdangerous import URLSafeTimedSerializer
+from werkzeug.datastructures import MultiDict
+
+from bulk_page_fixture import seed_bulk_page_fixture
 
 from ha_registry_fixture import _entity
 from hasset.catalogue import ValidationError
@@ -28,6 +34,35 @@ import test_ha_discovery
 
 URL = "/home-assistant/bulk-association"
 PREFIX = "/api/hassio_ingress/synthetic"
+
+
+class BulkDraft:
+    """Submit the rendered form, including the current page and selected pairs."""
+
+    def __init__(self, path):
+        self.client = create_app({}, database_path=path).test_client()
+        self.ingress = dict(headers={"X-Ingress-Path": PREFIX, "X-Remote-User-ID": "synthetic"},
+                            environ_overrides={"REMOTE_ADDR": "172.30.32.2"}, base_url="https://hasset.example")
+        self.response = self.client.get(URL, **self.ingress)
+
+    @property
+    def html(self):
+        return self.response.get_data(as_text=True)
+
+    def form(self):
+        return MultiDict((name, unescape(value)) for name, value in
+                         re.findall(r'<input[^>]* name="([^"]+)" value="([^"]*)"', self.html))
+
+    def post(self, action, **overrides):
+        form = self.form()
+        for name, value in overrides.items():
+            form.setlist(name, value if isinstance(value, list) else [value])
+        form["action"] = action
+        self.response = self.client.post(URL, data=form, **self.ingress)
+        return self.response.status_code
+
+    def selected(self):
+        return set(self.form().getlist("selected"))
 
 
 class BulkTests(unittest.TestCase):
@@ -323,6 +358,79 @@ class BulkTests(unittest.TestCase):
             canonical([entity] * 201)
         with self.assertRaises(ValidationError):
             canonical([("manual", "entity", str(uuid4()), str(uuid4())) for _ in range(101)])
+
+    def test_page_selection_preserves_identical_manual_pair_and_rejects_conflict_or_stale_page(self):
+        entity, _ = self.basic()
+        draft = BulkDraft(self.path)
+        self.assertEqual(draft.post("suggest"), 200)
+        identical_manual = ":".join(("manual", *entity[1:]))
+        self.assertEqual(draft.post("select-page", selected=identical_manual), 200)
+        self.assertEqual(draft.selected(), {identical_manual})
+        self.assertEqual(draft.post("deselect-page"), 200)
+        self.assertEqual(draft.selected(), {identical_manual})
+
+        conflicting = ":".join(self.pair(entity[2], "e1", "manual"))
+        self.assertEqual(draft.post("select-page", selected=conflicting), 409)
+        self.assertIn("Page selection would conflict with the batch", draft.html)
+        self.assertEqual(draft.selected(), {conflicting})
+        row = self.row("entities", "exact")
+        edit_scope("entities", [(row["id"], row["flag_revision"])], 1, self.path)
+        self.assertEqual(draft.post("select-page"), 409)
+        self.assertIn("This suggestion page changed", draft.html)
+        self.assertIn("Entity excluded", draft.html)
+        self.assertEqual(draft.selected(), {conflicting})
+        self.assertEqual(self.counts(), (0, 0, 0, 0))
+
+    def test_suggestion_page_controls_across_pages_with_limits_and_device_dependency_loss(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "pages.sqlite3"
+            initialize(path)
+            seed_bulk_page_fixture(path)
+            draft = BulkDraft(path)
+            self.assertEqual(draft.post("suggest"), 200)
+            with read_snapshot(path) as db:
+                capture = capture_status(db)
+                first, _ = exact_page(db, capture, "", 1)
+                second, _ = exact_page(db, capture, "", 2)
+                expected = db.execute(
+                    "SELECT id FROM expected_entities WHERE expected_entity_id='light.sensormaker1_104'"
+                ).fetchone()[0]
+                observed = db.execute("SELECT id FROM ha_entities WHERE native_key='bulk-manual'").fetchone()[0]
+            manual = ":".join(("manual", "entity", expected, observed))
+            first_page = {":".join(row["pair"]) for row in first if not row["reason"]}
+            second_page = {":".join(row["pair"]) for row in second if not row["reason"]}
+            self.assertEqual(len(first_page), 49)
+            self.assertEqual(draft.post("select-page", selected=manual), 200)
+            self.assertEqual(draft.selected(), first_page | {manual})
+            self.assertEqual(draft.post("next"), 200)
+            self.assertEqual(draft.post("select-page"), 200)
+            expected_selection = first_page | second_page | {manual}
+            self.assertEqual(len(expected_selection), 100)
+            self.assertEqual(draft.selected(), expected_selection)
+            self.assertEqual(draft.post("next"), 200)
+            self.assertEqual(draft.post("select-page"), 409)
+            self.assertIn("Review at most 100 new associations", draft.html)
+            self.assertEqual(draft.selected(), expected_selection)
+            self.assertEqual(draft.post("previous"), 200)
+            self.assertEqual(draft.post("deselect-page"), 200)
+            self.assertEqual(draft.selected(), first_page | {manual})
+            self.assertEqual(draft.post("devices"), 200)
+            self.assertEqual(draft.post("select-page"), 200)
+            devices = draft.selected() - first_page - {manual}
+            self.assertEqual(len(devices), 2)
+            self.assertEqual(draft.post("deselect-page"), 200)
+            self.assertEqual(draft.selected(), first_page | {manual})
+            self.assertEqual(draft.post("select-page"), 200)
+            self.assertEqual(draft.post("exact"), 200)
+            self.assertEqual(draft.post("search", q="light.sensormaker1_001"), 200)
+            self.assertEqual(draft.post("deselect-page", q="unsubmitted"), 409)
+            self.assertIn("Device selection cleared", draft.html)
+            self.assertEqual(draft.form()["q"], "light.sensormaker1_001")
+            lost = ":".join(first[0]["pair"])
+            self.assertEqual(draft.selected() & first_page, first_page - {lost})
+            self.assertEqual(len(draft.selected() & devices), 1)
+            self.assertIn(manual, draft.selected())
+            self.assertEqual(self.counts(path), (0, 0, 0, 0))
 
     def test_ingress_review_and_proof_security(self):
         entity, _ = self.basic()

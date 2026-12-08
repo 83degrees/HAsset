@@ -149,6 +149,12 @@
     {% endfor %}</tbody>
   </table></div>
   {% elif rows %}
+  <div class="observation-actions" role="group" aria-label="Suggestion page selection">
+    <input type="hidden" name="page_query" value="{{ state.query }}">
+    <input type="hidden" name="page_stamp" value="{{ page_selection.stamp }}">
+    <button name="action" value="select-page"{% if not page_selection.add %} disabled{% endif %}>Select all eligible suggestions on this page</button>
+    <button name="action" value="deselect-page"{% if not page_selection.remove %} disabled{% endif %}>Deselect all suggestions on this page</button>
+  </div>
   <div class="table-wrap"><table>
     <thead><tr><th scope="col">Expected</th><th scope="col">Observed</th><th scope="col">Evidence and availability</th><th scope="col">Selection</th></tr></thead>
     <tbody>{% for row in rows %}
