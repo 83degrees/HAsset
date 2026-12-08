@@ -2,15 +2,17 @@
 
 ## Status
 
-`Proposed`
+`Accepted`
 
 Owner is HAsset.
+
+[Owner acceptance, 8 December 2026 at 17:43:21 UTC](https://linear.app/83degrees/issue/ASTV-406/define-hasset-v11-bulk-association-and-exact-match-suggestions#comment-12ce26b0-235f-4e81-8d30-837e32f21460) covers PR #49 review head `704a945714be1817d1d68b7c6a19acf64f8aa800` and review tree `29c84a63540efb6c28214c3bfbc24d3f08c818a9`.
 
 ## Decision
 
 Provide two complementary paths in the Home Assistant Bulk Association workspace. Suggest eligible Expected Entity ↔ HA Entity pairs using exact full Entity ID equality and derive Device ↔ Physical Asset suggestions from selected exact pairs with known Asset ownership and actual Device attachment. Allow explicit manual selection for both kinds, including same-domain non-exact Entity pairs. Require one collective review and an explicit all-or-none commit of new associations.
 
-Retain typed identities, cardinality, current observation eligibility, existing associations and their continuity and lifecycle semantics. Reuse schema 9, the signed Ingress confirmation model and current association audit and reconciliation. Keep proposals ephemeral and compute them locally using the last successful committed observation. The [architecture](../01_Architecture/HASSET_ARCHITECTURE.md#64-proposed-v110-bulk-association-and-exact-match-suggestions-astv-406) defines generation, dependency, conflict and transaction behaviour.
+Retain typed identities, cardinality, current observation eligibility, existing associations and their continuity and lifecycle semantics. Reuse schema 9, the signed Ingress confirmation model and current association audit and reconciliation. Keep proposals ephemeral and compute them locally using the last successful committed observation. The [architecture](../01_Architecture/HASSET_ARCHITECTURE.md#64-approved-v110-bulk-association-and-exact-match-suggestions-astv-406) defines generation, dependency, conflict and transaction behaviour.
 
 ## Context
 
@@ -34,11 +36,9 @@ Literal equality is simple to explain and test. Combining the expected ownership
 - An ambiguous or unsupported Device relationship may require a manual decision even when all Entity IDs are exact. An explicit Entity link may still reveal an identifier, Device consistency or direct membership finding.
 - Schema 9 is sufficient because the atomic transaction writes existing typed link, identity and event rows and invokes current final-state checks. There is no new HA access or persisted proposal history.
 
-### Choices for owner acceptance
+### Owner-accepted defaults
 
-The following are proposed defaults within the six agreed decisions.
-
-| Choice | Proposed default |
+| Choice | Accepted default |
 | --- | --- |
 | Positive Device evidence and dependency loss | One or more selected exact pairs with the same eligible Device and Asset. Explicitly selected exact pairs qualify. Existing or manual non-exact links supply no positive evidence. Clear a selected Device when support, unique ownership or eligibility is lost. |
 | Conflicting ownership | Suppress suggestions for competing selected exact owners or contrary comparable existing or selected non-exact Entity links. Let the operator choose an eligible manual Device pair with the conflict visible. Existing Device links always retain their slot. |
