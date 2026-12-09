@@ -35,6 +35,7 @@
           {% for kind, label in [('integrations','HA Integrations'),('devices','HA Devices'),('entities','HA Entities')] %}
           <a href="{{ url_for('ha_register',kind=kind) }}"{% if active == 'ha-' ~ kind %} aria-current="page"{% endif %}>{{ label }}</a>
           {% endfor %}
+          <a href="{{ url_for('ha_bulk_association') }}"{% if active == 'ha-bulk' %} aria-current="page"{% endif %}>Bulk Association</a>
         </div>
       </details>
       <a href="{{ url_for('reconciliation_index') }}"{% if active == 'reconciliation' %} aria-current="page"{% endif %}>Reconciliation</a>
