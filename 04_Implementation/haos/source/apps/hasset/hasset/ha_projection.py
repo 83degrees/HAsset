@@ -291,6 +291,21 @@ def _detail(core, by_entity_id, entities, sources, candidates):
     return lock_members, reported
 
 
+def _registry_group_name(row):
+    if row is not None:
+        for key, source in (("name", "registry_name"), ("original_name", "registry_original_name")):
+            if (name := row[key]) and name.strip():
+                return name, source
+    return None, "unavailable"
+
+
+def _group_name_fields(registry_name, state=None):
+    name, source = registry_name
+    if name is None and state is not None and state.friendly_name is not None:
+        name, source = state.friendly_name, "state_friendly_name"
+    return {"effective_name": name, "name_source": source}
+
+
 def _groups(core, entities, by_entity_id, sources, lock_members):
     known = by_entity_id.keys() | sources.keys()
     projected = {}
@@ -305,21 +320,26 @@ def _groups(core, entities, by_entity_id, sources, lock_members):
         )
         if not (loaded_group or registry_group or full_id.startswith("group.")):
             continue
+        name = _registry_group_name(observed if registry_group else None)
         if not loaded_group:
             projected[full_id] = {
                 "coverage": "unavailable", "provenance": "native_source_unavailable", "members": (),
+                **(_group_name_fields(name) if registry_group else {}),
             }
             continue
         if full_id in lock_members:
+            # The current registry and source establish membership independently of the name read.
+            state = core.group_members(full_id, name_only=True) if name[0] is None else None
             projected[full_id] = {
                 "coverage": "direct", "provenance": "registry_group_entities",
-                "members": lock_members[full_id],
+                "members": lock_members[full_id], **_group_name_fields(name, state),
             }
             continue
         direct = core.group_members(full_id)
         if direct.members is not None:
             projected[full_id] = {
                 "coverage": "direct", "provenance": direct.source, "members": direct.members,
+                **_group_name_fields(name, direct),
             }
             continue
         members = ()
@@ -334,7 +354,7 @@ def _groups(core, entities, by_entity_id, sources, lock_members):
         projected[full_id] = {
             "coverage": "expanded" if members else "unavailable",
             "provenance": "extract_from_target" if members else direct.source,
-            "members": members,
+            "members": members, **_group_name_fields(name, direct),
         }
     return projected
 
@@ -367,12 +387,8 @@ def _reported_candidate(full_id, row, device, entry, source, source_entry, ident
 
 
 def _reported_group(core, full_id, row, producer, capability):
-    name = next(
-        ((row[key], provenance) for key, provenance in (
-            ("name", "registry_name"), ("original_name", "registry_original_name"),
-        ) if row[key] and row[key].strip()),
-        (None, None),
-    )
+    name = _registry_group_name(row)
+    state = None
     members = reported_member_ids(full_id, capability) if producer == "zha" else None
     if producer == "hue" or capability is _MISSING:
         provenance = "state_members_unavailable"
@@ -381,8 +397,6 @@ def _reported_group(core, full_id, row, producer, capability):
     needs_members = producer == "hue" or capability is _MISSING
     if needs_members or name[0] is None:
         state = core.group_members(full_id)
-        if name[0] is None and state.friendly_name is not None:
-            name = state.friendly_name, "state_friendly_name"
         if needs_members or state.source in {"restored", "state_not_found"}:
             members, provenance = state.members, state.source
         elif members is not None and state.members_supplied and state.members != members:
@@ -391,7 +405,7 @@ def _reported_group(core, full_id, row, producer, capability):
     return {
         "coverage": "reported" if members is not None else "unavailable",
         "producer": producer, "provenance": provenance, "members": members or (),
-        "effective_name": name[0], "name_source": name[1],
+        **_group_name_fields(name, state),
     }
 
 

@@ -256,11 +256,12 @@ class CoreReads:
     def permit_reported_groups(self, candidates):
         self._reported_groups = dict(candidates)
 
-    def group_members(self, entity_id):
+    def group_members(self, entity_id, *, name_only=False):
         if (
             not valid_entity_id(entity_id)
             or entity_id not in self._groups and entity_id not in self._reported_groups
             or entity_id in self._group_requests
+            or name_only and (not entity_id.startswith("lock.") or entity_id not in self._groups)
         ):
             raise CaptureError("unsupported_read")
         self._group_requests.add(entity_id)
@@ -291,7 +292,7 @@ class CoreReads:
                         state = _document(payload)
                         if entity_id in self._reported_groups:
                             return _reported_metadata(entity_id, state, self._reported_groups[entity_id])
-                        return _group_metadata(entity_id, state)
+                        return _group_metadata(entity_id, state, name_only=name_only)
                 finally:
                     connection.close()
         except http.client.HTTPException:
@@ -306,15 +307,27 @@ def _state_attributes(entity_id, state):
     return attrs
 
 
-def _group_metadata(entity_id, state):
+def _friendly_name(attrs):
+    value = attrs.get("friendly_name")
+    if (
+        isinstance(value, str) and value.strip() and len(value) <= 8192
+        and "\x00" not in value and not any(0xD800 <= ord(character) <= 0xDFFF for character in value)
+    ):
+        return value
+    return None
+
+
+def _group_metadata(entity_id, state, *, name_only=False):
     attrs = _state_attributes(entity_id, state)
     if attrs.get("restored") is True:
         return GroupEvidence(None, "restored")
-    if entity_id.startswith("lock.") and "group_entities" in attrs:
-        return GroupEvidence(member_ids(attrs["group_entities"]), "state_group_entities")
-    if "entity_id" in attrs:
-        return GroupEvidence(member_ids(attrs["entity_id"]), "state_entity_id")
-    return GroupEvidence(None, "state_members_unavailable")
+    name = _friendly_name(attrs)
+    if not name_only:
+        if entity_id.startswith("lock.") and "group_entities" in attrs:
+            return GroupEvidence(member_ids(attrs["group_entities"]), "state_group_entities", name)
+        if "entity_id" in attrs:
+            return GroupEvidence(member_ids(attrs["entity_id"]), "state_entity_id", name)
+    return GroupEvidence(None, "state_members_unavailable", name)
 
 
 def reported_member_ids(entity_id, value):
@@ -341,10 +354,5 @@ def _reported_metadata(entity_id, state, candidate):
         return GroupEvidence(None, "hue_markers_unavailable")
     member_field = "entity_id" if producer == "hue" else "group_entities"
     members = reported_member_ids(entity_id, attrs.get(member_field))
-    name = attrs.get("friendly_name")
-    if not isinstance(name, str) or not name.strip() or len(name) > 8192 or (
-        "\x00" in name or any(0xD800 <= ord(character) <= 0xDFFF for character in name)
-    ):
-        name = None
     source = f"state_{member_field}" if members is not None else "state_members_unavailable"
-    return GroupEvidence(members, source, name, member_field in attrs)
+    return GroupEvidence(members, source, _friendly_name(attrs), member_field in attrs)

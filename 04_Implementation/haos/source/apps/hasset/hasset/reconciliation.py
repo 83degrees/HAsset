@@ -188,7 +188,8 @@ def _device_findings(asset, observation, capture):
 
 
 def group_name(observation):
-    if observation["group_producer"] is not None:
+    # A null provenance indicates a capture made before effective names were projected.
+    if observation["group_name_source"] is not None:
         return observation["group_effective_name"]
     return _text(observation["name"]) or observation["original_name"]
 
@@ -216,7 +217,8 @@ def _entity_findings(expected, observation, capture, expected_kind):
         )
         if row is not None:
             source = observation["group_name_source"]
-            rows.append(replace(row, evidence=source.replace("_", " ").capitalize() if source else None))
+            evidence = source.replace("_", " ").capitalize() if source not in (None, "unavailable") else None
+            rows.append(replace(row, evidence=evidence))
     elif observation["device_id"] is not None:
         device_asset = observation["device_asset_id"]
         if device_asset is None:

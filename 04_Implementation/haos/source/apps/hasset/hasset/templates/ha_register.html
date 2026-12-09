@@ -117,10 +117,12 @@
     {% if group.producer %}
     <p>HA-reported Entity membership · {{ 'Hue' if group.producer == 'hue' else 'ZHA' }} · {{ group.provenance|replace('_',' ') }}</p>
     <p>The list can omit resources without Home Assistant Entity mappings.</p>
-    <dl><dt>Effective Group name</dt><dd>{{ group.effective_name or 'Unavailable' }}{% if group.name_source %} · {{ group.name_source|replace('_',' ') }}{% endif %}</dd></dl>
     {% if group.coverage == 'reported' and not members %}<p>Home Assistant reports an empty Entity list.</p>{% endif %}
     {% else %}
     <p>{{ group.coverage|capitalize }} · {{ group.provenance|replace('_',' ') }}</p>
+    {% endif %}
+    {% if group.name_source is not none %}
+    <dl><dt>Effective Group name</dt><dd>{{ group.effective_name or 'Unavailable' }}{% if group.effective_name is not none %} · {{ group.name_source|replace('_',' ') }}{% endif %}</dd></dl>
     {% endif %}
     {% if members %}<ul>{% for membership in members %}<li>
       {% if membership.member_observation_id %}<a href="{{ url_for('ha_detail',kind='entities',identifier=membership.member_observation_id) }}">{{ membership.member_entity_id }}</a>

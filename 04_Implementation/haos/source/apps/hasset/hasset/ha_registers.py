@@ -69,7 +69,7 @@ LEFT JOIN physical_assets AS a ON a.id=link.asset_id
 _ENTITIES = """
 SELECT e.*, coalesce(group_evidence.effective_name,e.name,e.original_name,e.entity_id) AS display_name,
        e.entity_id AS identifier, group_evidence.effective_name AS group_effective_name,
-       group_evidence.name_source AS group_name_source, group_evidence.producer AS group_producer,
+       group_evidence.name_source AS group_name_source,
        f.excluded AS flag,f.revision AS flag_revision,
        iscope.included AS integration_included, d.flag AS attached_device_excluded,
        d.presence AS attached_device_presence, d.asset_id AS device_asset_id,

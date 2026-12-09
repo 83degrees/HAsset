@@ -372,11 +372,10 @@ def extend_group_observation_schema(db):
                 "UNIQUE(generation_id,entity_id),",
                 """producer TEXT CHECK(producer IN ('hue','zha')),
         effective_name TEXT,
-        name_source TEXT CHECK(name_source IN ('registry_name','registry_original_name','state_friendly_name')),
+        name_source TEXT CHECK(name_source IN ('registry_name','registry_original_name','state_friendly_name','unavailable')),
         CHECK(coverage<>'reported' OR producer IS NOT NULL),
         CHECK(producer IS NULL OR (observation_id IS NOT NULL AND coverage IN ('reported','unavailable'))),
-        CHECK((effective_name IS NULL)=(name_source IS NULL)),
-        CHECK(effective_name IS NULL OR producer IS NOT NULL),
+        CHECK((effective_name IS NULL)=(name_source IS NULL OR name_source='unavailable')),
         UNIQUE(generation_id,entity_id),""",
             )
         db.execute(statement)
