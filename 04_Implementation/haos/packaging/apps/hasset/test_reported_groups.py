@@ -1,6 +1,7 @@
 """Synthetic Hue and ZHA responses and end-to-end reported membership checks."""
 
 from contextlib import closing
+from pathlib import Path
 import shutil
 import sqlite3
 import sys
@@ -9,8 +10,8 @@ from unittest.mock import Mock, patch
 
 from hasset.database import DatabaseError, connect, initialize
 from hasset.ha_client import CaptureError, CoreReads, GroupEvidence
-from hasset.ha_projection import collect_consistent
-from hasset.ha_refresh import begin_refresh, capture_status, fail_refresh
+from hasset.ha_projection import collect_consistent, collect_projection
+from hasset.ha_refresh import begin_refresh, capture_status, fail_refresh, publish_refresh
 from hasset.reconciliation import findings_view
 from hasset.reconciliation_acceptances import action_preview, commit_action
 
@@ -21,7 +22,47 @@ import test_ha_discovery
 VERSIONS = ("2026.11.0", "2026.11.3", "2026.12.0")
 
 
+def reported_source_coverage(version):
+    core = ReportedRegistry(version)
+    assert all(set(source) == {"domain"} for source in core.rows["entity/source"].values())
+    projection = collect_consistent(core).projection
+    return {key for key, row in projection.groups.items() if row["coverage"] == "reported"}, core.gets
+
+
 class ReportedProjectionTests(unittest.TestCase):
+    def test_domain_only_loaded_sources_produce_eligible_reported_groups(self):
+        for version in VERSIONS:
+            with self.subTest(version=version):
+                groups, gets = reported_source_coverage(version)
+                self.assertEqual(groups, {HUE_ROOM, HUE_ZONE, ZHA_GROUP, "switch.zha", "fan.zha"})
+                self.assertCountEqual(gets, [
+                    HUE_ROOM, HUE_ZONE, ZHA_GROUP, "switch.zha", "fan.zha",
+                    "group.house", "group.expanded", "light.expanded",
+                ] * 2)
+
+    def test_conflicting_entry_from_detail_fails_before_any_group_get(self):
+        core = ReportedRegistry()
+        read = core.read
+
+        def conflicting_detail(command, **parameters):
+            result = read(command, **parameters)
+            if command == "config/entity_registry/get_entries" and HUE_ROOM in result:
+                result[HUE_ROOM]["config_entry_id"] = "hue-other"
+            return result
+
+        core.read = conflicting_detail
+        with self.assertRaisesRegex(CaptureError, "unstable_projection"):
+            collect_projection(core)
+        self.assertEqual(core.gets, [])
+
+    def test_duplicate_config_entry_fails_before_any_group_get(self):
+        core = ReportedRegistry()
+        entries = core.rows["config_entries/get"]
+        entries.append(dict(next(row for row in entries if row["entry_id"] == "hue-entry")))
+        with self.assertRaisesRegex(CaptureError, "duplicate_registry_key"):
+            collect_projection(core)
+        self.assertEqual(core.gets, [])
+
     def test_reported_get_uses_fixed_path_and_shared_pass_budget(self):
         reader = CoreReads()
         reader.begin_pass({HUE_ROOM: "hue", "light.member": "hue"})
@@ -92,6 +133,9 @@ class ReportedProjectionTests(unittest.TestCase):
         for version in VERSIONS:
             with self.subTest(version=version):
                 core = ReportedRegistry(version)
+                core.rows["config_entries/get"].append({
+                    "entry_id": "hue-other", "domain": "hue", "title": "Other Hue entry",
+                })
                 core.registry(ZHA_GROUP)["name"] = "Assigned"
                 core.registry(ZHA_GROUP)["original_name"] = "Original"
                 core.registry("switch.zha")["original_name"] = "Original switch"
@@ -103,7 +147,15 @@ class ReportedProjectionTests(unittest.TestCase):
                     "disabled": {"disabled_by": "user"},
                     "unloaded": {"source": None},
                     "wrong_source": {"source": "other"},
-                    "wrong_entry": {"config_entry": "wrong"},
+                    "wrong_entry": {"entity_entry": "hue-other"},
+                    "missing_entry": {"entity_entry": None},
+                    "unresolved_entry": {"entity_entry": "no-such-entry"},
+                    "wrong_producer": {"entity_entry": "bridge", "device_entry": "bridge"},
+                    "wrong_device_entry": {"device_entry": "hue-other"},
+                    "missing_device_entry": {"device_entry": None},
+                    "disabled_device": {"device_disabled": "user"},
+                    "child_device": {"child": True},
+                    "ambiguous_device": {"duplicate_device": True},
                     "wrong_model": {"model": "Entertainment"},
                     "missing_service": {"entry_type": None},
                     "wrong_namespace": {"identifiers": [["other", "synthetic"]]},
@@ -119,8 +171,17 @@ class ReportedProjectionTests(unittest.TestCase):
                     for field in ("model", "entry_type", "identifiers"):
                         if field in bad:
                             device[field] = bad[field]
-                    if "config_entry" in bad:
-                        core.rows["entity/source"][identifier]["config_entry"] = bad["config_entry"]
+                    if "entity_entry" in bad:
+                        row["config_entry_id"] = bad["entity_entry"]
+                    if "device_entry" in bad:
+                        device["config_entry_id"] = bad["device_entry"]
+                    if "device_disabled" in bad:
+                        device["disabled_by"] = bad["device_disabled"]
+                    if bad.get("child"):
+                        device.update(parent_device_id="synthetic-hue-hub", via_device_id=None,
+                                      model=None, manufacturer=None, entry_type=None)
+                    if bad.get("duplicate_device"):
+                        core.rows["config/device_registry/list"].append(dict(device, id="ambiguous-device-holder"))
                     if "source" in bad:
                         if bad["source"] is None:
                             del core.rows["entity/source"][identifier]
@@ -132,7 +193,7 @@ class ReportedProjectionTests(unittest.TestCase):
                     ("light.wrong_unique_id", "light_zha_group_ab"),
                 ):
                     core.add_group(identifier, "zha", "Group", "zha-entry_group_0x00ab")["unique_id"] = unique_id
-                core.rows["entity/source"]["light.source_only_hue"] = {"domain": "hue", "config_entry": "hue-entry"}
+                core.rows["entity/source"]["light.source_only_hue"] = {"domain": "hue"}
 
                 projection = collect_consistent(core).projection
                 groups = projection.groups
@@ -319,7 +380,7 @@ class ReportedLifecycleTests(unittest.TestCase):
         self.core.registry(ZHA_GROUP).update(
             platform="zha", device_id="synthetic-zha-entry_group_0x00ab", config_entry_id="zha-entry",
         )
-        self.core.rows["entity/source"][ZHA_GROUP] = {"domain": "zha", "config_entry": "zha-entry"}
+        self.core.rows["entity/source"][ZHA_GROUP] = {"domain": "zha"}
         self.publish()
         self.assertEqual({row.kind for row in rows()}, {"missing_reported_edge", "unexpected_reported_edge"})
         self.assertFalse(any(row.acceptance_id for row in rows()))
@@ -329,7 +390,7 @@ class ReportedLifecycleTests(unittest.TestCase):
         self.core.registry(ZHA_GROUP).update(
             platform="hue", device_id="synthetic-hue-room", config_entry_id="hue-entry",
         )
-        self.core.rows["entity/source"][ZHA_GROUP] = {"domain": "hue", "config_entry": "hue-entry"}
+        self.core.rows["entity/source"][ZHA_GROUP] = {"domain": "hue"}
         self.core.translation[ZHA_GROUP] = "hue_grouped_light"
         self.core.state[ZHA_GROUP] = self.core.reply(
             ZHA_GROUP, entity_id=["light.extra"], is_hue_group=True, hue_type="room",
@@ -369,11 +430,13 @@ class ReportedLifecycleTests(unittest.TestCase):
         self.assertEqual(initialize(cold), 10)
 
 
-def seed_native_backup(path):
+def seed_native_backup(path, *, domain_only=False):
     """Use the exact prior image's runtime to populate a synthetic App-only backup."""
     fixture = ReportedLifecycleTests()
     try:
         fixture.setUp()
+        if domain_only:
+            fixture.core = ReportedRegistry("2026.11.3")
         member, _ = fixture.reconciliation_entity()
         fixture.include("group")
         groups, owner = fixture.create_reconciliation_group()
@@ -388,10 +451,49 @@ def seed_native_backup(path):
         rows = findings_view(options, fixture.path)["rows"]
         fixture.assertEqual([row.kind for row in rows], ["missing_direct_edge"])
         fixture.accept(rows[0])
+        if domain_only:
+            with connect(fixture.path) as db:
+                coverage = capture_status(db)["coverage"]["group_membership"]
+                fixture.assertEqual(coverage["reported"], 0)
         shutil.copyfile(fixture.path, path)
     finally:
         fixture.doCleanups()
 
 
-if __name__ == "__main__" and len(sys.argv) == 3 and sys.argv[1] == "seed-native":
-    seed_native_backup(sys.argv[2])
+def refresh_corrected_backup(path):
+    def retained_rows(db):
+        return tuple(
+            tuple(db.execute(f"SELECT * FROM {table} ORDER BY id"))
+            for table in ("ha_entity_associations", "reconciliation_acceptances")
+        )
+
+    with connect(path) as db:
+        initial = capture_status(db)
+        expected = retained_rows(db)
+        assert initial["coverage"]["group_membership"]["reported"] == 0
+        assert len(expected[0]) == 2 and len(expected[1]) == 1
+    core = ReportedRegistry(initial["terminal"]["core_version"])
+    core.rest["group.house"] = GroupEvidence((), "state_entity_id")
+    assert publish_refresh(begin_refresh(path), collect_consistent(core), core.version, path)
+    with connect(path) as db:
+        after = capture_status(db)
+        assert after["generation"]["id"] != initial["generation"]["id"]
+        assert after["coverage"]["group_membership"]["reported"] == 5
+        assert retained_rows(db) == expected
+    print("Corrected beta.2 published five reported Groups on the failed beta.1 fixture and retained links and native acceptance bytes.")
+
+
+if __name__ == "__main__":
+    if sys.argv[1:2] == ["seed-native"]:
+        seed_native_backup(sys.argv[2])
+    elif sys.argv[1:2] == ["refresh-corrected"]:
+        refresh_corrected_backup(Path(sys.argv[2]))
+    elif sys.argv[1:2] == ["seed-failed-beta"]:
+        for version in VERSIONS:
+            groups, gets = reported_source_coverage(version)
+            assert not groups and gets, (version, groups, gets)
+            assert set(gets) == {"group.house", "group.expanded", "light.expanded"}, (version, gets)
+        print("Failed beta.1 reproduced zero reported Group coverage for all three tagged domain-only fixtures.")
+        seed_native_backup(sys.argv[2], domain_only=True)
+    else:
+        unittest.main()

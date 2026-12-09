@@ -1,7 +1,7 @@
 name: HAsset
 slug: hasset
 description: HAsset asset catalogue
-version: "1.2.0-beta.1"
+version: "1.2.0-beta.2"
 arch:
   - amd64
   - aarch64

@@ -206,15 +206,11 @@ def _entity(read, row):
 def _entity_sources(core):
     read = _Read(core, "entity/source")
     sources = {}
-    source_entries = {}
     for entity_id, source in read.container(core.read(read.command), dict, "result").items():
         read.checked("result.key", entity_id, valid_entity_id)
         source = read.container(source, dict, "result.entry")
         sources[entity_id] = read.field(source, "domain", valid_domain)
-        if sources[entity_id] in {"hue", "zha"}:
-            entry = source.get("config_entry")
-            source_entries[entity_id] = entry if _key(entry) else None
-    return sources, source_entries
+    return sources
 
 
 def _manifest(read, row):
@@ -359,17 +355,19 @@ def _groups(core, entities, by_entity_id, sources, lock_members):
     return projected
 
 
-def _reported_candidate(full_id, row, device, entry, source, source_entry, identifier_counts):
+def _reported_candidate(full_id, row, device, entry, source, identifier_counts):
     producer = row["platform"]
+    # Core serializes only the loaded domain in entity/source. Registry records establish entry ownership.
+    entry_key = row["entry_key"]
     if (
-        source != producer or source_entry is None or source_entry != row["entry_key"]
+        source != producer or entry_key is None
         or entry is None or entry["native_integration_key"] != producer or row["disabled_by"] is not None
         or device is None or device["disabled_by"] is not None or not device["is_service"]
-        or device["is_child"] or device["entry_key"] != source_entry
+        or device["is_child"] or device["entry_key"] != entry_key
     ):
         return None
     identifiers = [item for item in device["identifiers"] if item[0] == producer]
-    if len(identifiers) != 1 or len(identifiers[0]) != 2 or identifier_counts[source_entry, identifiers[0]] != 1:
+    if len(identifiers) != 1 or len(identifiers[0]) != 2 or identifier_counts[entry_key, identifiers[0]] != 1:
         return None
     domain = full_id.partition(".")[0]
     model = device["model"]
@@ -381,7 +379,7 @@ def _reported_candidate(full_id, row, device, entry, source, source_entry, ident
         unique_id = row["unique_id"]
         prefix = f"{domain}_zha_group_0x"
         group_id = unique_id.removeprefix(prefix) if isinstance(unique_id, str) and unique_id.startswith(prefix) else ""
-        if re.fullmatch(r"[0-9a-f]{4}", group_id) and identifiers[0][1] == f"{source_entry}_group_0x{group_id}":
+        if re.fullmatch(r"[0-9a-f]{4}", group_id) and identifiers[0][1] == f"{entry_key}_group_0x{group_id}":
             return producer, None
     return None
 
@@ -409,18 +407,20 @@ def _reported_group(core, full_id, row, producer, capability):
     }
 
 
-def _reported_candidates(by_entity_id, entities, devices, entries, sources, source_entries):
+def _reported_candidates(by_entity_id, entities, devices, entries, sources):
     counts = Counter(
         (device["entry_key"], identifier)
         for device in devices.values() for identifier in device["identifiers"]
         if identifier[0] in {"hue", "zha"}
     )
     candidates = {}
-    for full_id in source_entries.keys() & by_entity_id.keys():
+    for full_id, source in sources.items():
+        if source not in {"hue", "zha"} or full_id not in by_entity_id:
+            continue
         row = entities[by_entity_id[full_id]]
         candidate = _reported_candidate(
             full_id, row, devices.get(row["device_key"]), entries.get(row["entry_key"]),
-            sources[full_id], source_entries[full_id], counts,
+            source, counts,
         )
         if candidate is not None:
             candidates[full_id] = candidate
@@ -443,9 +443,9 @@ def collect_projection(core):
     areas = _Read(core, "config/area_registry/list").indexed(
         "area_id", lambda read, row: read.field(row, "name")
     )
-    sources, source_entries = _entity_sources(core)
+    sources = _entity_sources(core)
     core.begin_pass(sources)
-    candidates = _reported_candidates(by_entity_id, entities, devices, entries, sources, source_entries)
+    candidates = _reported_candidates(by_entity_id, entities, devices, entries, sources)
     lock_members, reported = _detail(core, by_entity_id, entities, sources, candidates)
     if reported:
         core.permit_reported_groups({full_id: candidate for full_id, (candidate, _) in reported.items()})

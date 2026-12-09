@@ -33,19 +33,21 @@ receipt_restore=hasset-schema9-receipt-restore
 prior9=hasset-schema9-prior
 upgrade10=hasset-schema10-upgrade
 rollback9=hasset-schema9-rollback
+failed10=hasset-schema10-failed
+corrected10=hasset-schema10-corrected
 hot=hasset-restore-hot-journal
 fresh=hasset-first-install
 
 cleanup() {
     docker logs "$container" || true
     docker rm -f "$container" || true
-    docker volume rm "$volume" "$readable" "$private" "$populated" "$schema2" "$schema3" "$upgrade" "$rollback" "$schema4" "$upgrade4" "$rollback4" "$schema5" "$upgrade5" "$rollback5" "$schema6" "$upgrade6" "$rollback6" "${schema7_volumes[@]}" "$schema8" "$schema9" "$rollback8" "$receipt_restore" "$prior9" "$upgrade10" "$rollback9" "$hot" "$fresh" || true
+    docker volume rm "$volume" "$readable" "$private" "$populated" "$schema2" "$schema3" "$upgrade" "$rollback" "$schema4" "$upgrade4" "$rollback4" "$schema5" "$upgrade5" "$rollback5" "$schema6" "$upgrade6" "$rollback6" "${schema7_volumes[@]}" "$schema8" "$schema9" "$rollback8" "$receipt_restore" "$prior9" "$upgrade10" "$rollback9" "$failed10" "$corrected10" "$hot" "$fresh" || true
     docker network rm "$network" || true
 }
 trap cleanup EXIT
 
 docker network create --subnet 172.30.32.0/24 "$network"
-for name in "$volume" "$readable" "$private" "$populated" "$schema2" "$schema3" "$upgrade" "$rollback" "$schema4" "$upgrade4" "$rollback4" "$schema5" "$upgrade5" "$rollback5" "$schema6" "$upgrade6" "$rollback6" "${schema7_volumes[@]}" "$schema8" "$schema9" "$rollback8" "$receipt_restore" "$prior9" "$upgrade10" "$rollback9" "$hot" "$fresh"; do
+for name in "$volume" "$readable" "$private" "$populated" "$schema2" "$schema3" "$upgrade" "$rollback" "$schema4" "$upgrade4" "$rollback4" "$schema5" "$upgrade5" "$rollback5" "$schema6" "$upgrade6" "$rollback6" "${schema7_volumes[@]}" "$schema8" "$schema9" "$rollback8" "$receipt_restore" "$prior9" "$upgrade10" "$rollback9" "$failed10" "$corrected10" "$hot" "$fresh"; do
     docker volume create "$name"
 done
 
@@ -363,6 +365,35 @@ test "$(check_ingress 172.30.32.2 hasset-schema9-accepted-check allowed 9)" = "$
 test "$(store_operation fingerprint-schema-nine-rows)" = "$prior_rows9"
 stop_app
 echo "Schema 10 preserved exact schema 9 rows and native operand bytes. Matching v1.1.0 App-only recovery passed."
+
+seed_schema1 "$failed10" >/dev/null
+docker run --rm --user 10001:10001 \
+    --mount "type=volume,source=$failed10,target=/data" \
+    --mount "type=bind,source=$checks,target=/checks,readonly" \
+    -e PYTHONPATH=/opt/hasset --entrypoint python hasset-schema10-failed-check \
+    /checks/test_reported_groups.py seed-failed-beta /data/hasset/hasset.sqlite3
+fixture "$failed10" configure 0600
+start_app hasset-schema10-failed-check "$failed10"
+marker10="$(check_ingress 172.30.32.2 hasset-schema10-failed-check allowed 10)"
+stop_app
+prior_rows10="$(fixture "$failed10" fingerprint-schema-ten-rows)"
+restore_copy "$failed10" "$corrected10"
+start_app hasset-check "$corrected10"
+test "$(check_ingress 172.30.32.2 hasset-check allowed 10)" = "$marker10"
+test "$(store_operation fingerprint-schema-ten-rows)" = "$prior_rows10"
+docker restart -t 45 "$container"
+test "$(check_ingress 172.30.32.2 hasset-check allowed 10)" = "$marker10"
+test "$(store_operation fingerprint-schema-ten-rows)" = "$prior_rows10"
+stop_app
+echo "Schema 10 to 10 restart preserved the failed beta.1 fixture exactly."
+docker run --rm --user 10001:10001 \
+    --mount "type=volume,source=$corrected10,target=/data" \
+    --mount "type=bind,source=$checks,target=/checks,readonly" \
+    -e PYTHONPATH=/opt/hasset --entrypoint python hasset-check \
+    /checks/test_reported_groups.py refresh-corrected /data/hasset/hasset.sqlite3
+start_app hasset-check "$corrected10"
+test "$(check_ingress 172.30.32.2 hasset-check allowed 10)" = "$marker10"
+stop_app
 
 
 docker run --rm --user 10001:10001 \
