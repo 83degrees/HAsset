@@ -2,17 +2,21 @@
 
 ## Status
 
-`Proposed`
+`Accepted`
+
+Owner product: HAsset.
+
+[Owner acceptance, 9 December 2026 at 12:35:16 UTC](https://linear.app/83degrees/issue/ASTV-410/define-hasset-hue-and-zha-group-observation-and-reconciliation#comment-a2a5787e-ffaa-4b20-b582-592267456761) at [PR #54 head `3efad63c96604ab3196062aa3262ca837b3ef3ec`](https://github.com/83degrees/HAsset/commit/3efad63c96604ab3196062aa3262ca837b3ef3ec), based on `main` at `924a04945a59000023ae1fe3850038ee7aa07373`.
 
 ## Decision
 
 Extend the existing manual Home Assistant observation to Hue v2 Rooms and Zones and ZHA light, switch and fan Groups through explicit, registry-first producer rules. Use the existing bounded state GET for eligible Groups where membership or Group name requires it. Preserve native Group coverage and semantics. Use registry assigned name, registry original name, then verified state friendly name for Group reconciliation and retain the selected source.
 
-Compare Hue and ZHA membership within the resolved Entity list published by Home Assistant. A valid list can support matches and differences within that scope, including comparison against an explicit empty list. Missing, invalid or contradictory evidence yields incomplete coverage. Keep the producer and evidence source distinct from native Direct evidence. Use current typed associations for identity and show the comparison scope in findings. The [proposed architecture](../01_Architecture/HASSET_ARCHITECTURE.md#633-proposed-hue-and-zha-group-observation-astv-410) defines eligibility, fields, consistency, findings and validation.
+Compare Hue and ZHA membership within the resolved Entity list published by Home Assistant. A valid list can support matches and differences within that scope, including comparison against an explicit empty list. Missing, invalid or contradictory evidence yields incomplete coverage. Keep the producer and evidence source distinct from native Direct evidence. Use current typed associations for identity and show the comparison scope in findings. The [approved architecture](../01_Architecture/HASSET_ARCHITECTURE.md#633-approved-hue-and-zha-group-observation-astv-410) defines eligibility, fields, consistency, findings and validation.
 
 ## Context
 
-[DDR-08-014](DDR-08-014-home-assistant-observation-and-association.md) records the original native Group read boundary. [DDR-08-015](DDR-08-015-home-assistant-registry-continuity.md) preserves observation identity, atomic refresh and continuity. [DDR-08-016](DDR-08-016-current-reconciliation-findings-and-acceptances.md) establishes typed membership reconciliation and current-only acceptances. The v1.1.0 evidence retained on ASTV-410 shows that the selected integrations publish candidate Group names and resolved member IDs. Candidate evidence by itself establishes neither eligibility for the proposed reads nor comparison outcomes.
+[DDR-08-014](DDR-08-014-home-assistant-observation-and-association.md) records the original native Group read boundary. [DDR-08-015](DDR-08-015-home-assistant-registry-continuity.md) preserves observation identity, atomic refresh and continuity. [DDR-08-016](DDR-08-016-current-reconciliation-findings-and-acceptances.md) establishes typed membership reconciliation and current-only acceptances. The v1.1.0 evidence retained on ASTV-410 shows that the selected integrations publish candidate Group names and resolved member IDs. Candidate evidence by itself establishes neither eligibility for the bounded reads nor comparison outcomes.
 
 The owner approved integration-specific coverage, registry-first acquisition and Group name precedence on 9 December 2026. The owner then approved the HA-reported resolved Entity comparison scope and the design-only review handoff at 12:13:58 UTC. [Owner decision](https://linear.app/83degrees/issue/ASTV-410/define-hasset-hue-and-zha-group-observation-and-reconciliation#comment-0d2dd8d9-1e5c-4bf7-8acc-f117e0cf85b9).
 
