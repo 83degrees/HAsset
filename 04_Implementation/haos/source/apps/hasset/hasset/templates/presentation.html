@@ -40,7 +40,7 @@
   <dl class="observation-metrics">
     <div><dt>Registry entities</dt><dd>{{ capture.coverage.registered_entities }}</dd></div>
     <div><dt>Source-only identifiers</dt><dd>{{ capture.coverage.source_only_claims }}</dd></div>
-    <div><dt>Group coverage</dt><dd>{{ capture.coverage.group_membership.direct }} direct · {{ capture.coverage.group_membership.expanded }} expanded · {{ capture.coverage.group_membership.unavailable }} unavailable</dd></div>
+    <div><dt>Group coverage</dt><dd>{{ capture.coverage.group_membership.direct }} direct · {{ capture.coverage.group_membership.expanded }} expanded · {% if capture.coverage.group_membership.reported is defined %}{{ capture.coverage.group_membership.reported }} HA-reported · {% endif %}{{ capture.coverage.group_membership.unavailable }} unavailable</dd></div>
   </dl>
   {% endif %}
   {% else %}<p>No successful observation is available for this identity epoch.</p>{% endif %}

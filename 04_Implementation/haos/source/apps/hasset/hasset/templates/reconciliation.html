@@ -63,6 +63,10 @@
       {% if row.observed_area %}<br>Observed area {{ row.observed_area }}{% endif %}
     </td>
     <td>{{ row.comparison }}{% if row.reason %}<br>{{ row.reason }}{% endif %}
+      {% if row.evidence %}<br>{{ row.evidence }}{% endif %}
+      {% if row.category == 'membership' and 'HA-reported' in row.comparison %}
+      <br>The list can omit resources without Home Assistant Entity mappings.
+      {% endif %}
       {% if row.pending_acceptance and row.prior_member_evidence %}
       <br>Prior accepted member evidence
       {% for member in row.prior_member_evidence %}<br>{{ member }}{% endfor %}

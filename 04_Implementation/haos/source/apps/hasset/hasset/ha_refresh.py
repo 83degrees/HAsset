@@ -184,7 +184,8 @@ def _resolved_rows(projection, identities):
         entry = entries.get(row["entry_key"])
         area = row["native_area_id"]
         devices[key] = {
-            **row, "identifiers": _json(row["identifiers"]),
+            **{key: value for key, value in row.items() if key != "is_service"},
+            "identifiers": _json(row["identifiers"]),
             "entry_id": identities["entries"].get(row["entry_key"]),
             "integration_id": entry["integration_id"] if entry else None,
             "parent_device_id": identities["devices"].get(row["parent_device_key"]),
@@ -286,6 +287,8 @@ def _publish_auxiliary(db, epoch, generation, previous, ids, projection):
             "id": identifier, "generation_id": generation, "epoch": epoch, "entity_id": full_id,
             "observation_id": entity_ids.get(full_id),
             "coverage": group["coverage"], "provenance": group["provenance"],
+            "producer": group.get("producer"), "effective_name": group.get("effective_name"),
+            "name_source": group.get("name_source"),
         })
         db.executemany(
             """INSERT INTO ha_group_members(group_id,epoch,member_entity_id,member_observation_id)

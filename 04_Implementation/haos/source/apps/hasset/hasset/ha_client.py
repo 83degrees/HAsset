@@ -49,6 +49,8 @@ class CaptureError(Exception):
 class GroupEvidence:
     members: tuple[str, ...] | None
     source: str
+    friendly_name: str | None = None
+    members_supplied: bool = False
 
 
 def valid_domain(value):
@@ -120,6 +122,7 @@ class CoreReads:
         self._socket = None
         self._groups = frozenset()
         self._group_requests = set()
+        self._reported_groups = {}
         self.version = None
 
     def _remaining(self):
@@ -248,9 +251,17 @@ class CoreReads:
             entity_id for entity_id, source in native_sources.items() if native_group(entity_id, source)
         )
         self._group_requests.clear()
+        self._reported_groups.clear()
+
+    def permit_reported_groups(self, candidates):
+        self._reported_groups = dict(candidates)
 
     def group_members(self, entity_id):
-        if not valid_entity_id(entity_id) or entity_id not in self._groups or entity_id in self._group_requests:
+        if (
+            not valid_entity_id(entity_id)
+            or entity_id not in self._groups and entity_id not in self._reported_groups
+            or entity_id in self._group_requests
+        ):
             raise CaptureError("unsupported_read")
         self._group_requests.add(entity_id)
         self._consume_request()
@@ -277,7 +288,10 @@ class CoreReads:
                         if expected_length is not None and len(payload) != expected_length:
                             raise CaptureError("malformed_reply")
                         self._count_bytes(len(payload))
-                        return _group_metadata(entity_id, _document(payload))
+                        state = _document(payload)
+                        if entity_id in self._reported_groups:
+                            return _reported_metadata(entity_id, state, self._reported_groups[entity_id])
+                        return _group_metadata(entity_id, state)
                 finally:
                     connection.close()
         except http.client.HTTPException:
@@ -285,10 +299,15 @@ class CoreReads:
             raise CaptureError("group_read_failed") from None
 
 
-def _group_metadata(entity_id, state):
+def _state_attributes(entity_id, state):
     attrs = state.get("attributes")
     if state.get("entity_id") != entity_id or not isinstance(attrs, dict):
         raise CaptureError("malformed_reply")
+    return attrs
+
+
+def _group_metadata(entity_id, state):
+    attrs = _state_attributes(entity_id, state)
     if attrs.get("restored") is True:
         return GroupEvidence(None, "restored")
     if entity_id.startswith("lock.") and "group_entities" in attrs:
@@ -296,3 +315,36 @@ def _group_metadata(entity_id, state):
     if "entity_id" in attrs:
         return GroupEvidence(member_ids(attrs["entity_id"]), "state_entity_id")
     return GroupEvidence(None, "state_members_unavailable")
+
+
+def reported_member_ids(entity_id, value):
+    domain = entity_id.partition(".")[0]
+    if (
+        not isinstance(value, list) or len(value) > 50_000
+        or any(
+            not valid_entity_id(member) or member.partition(".")[0] != domain or member == entity_id
+            for member in value
+        )
+    ):
+        return None
+    return tuple(sorted(set(value)))
+
+
+def _reported_metadata(entity_id, state, candidate):
+    attrs = _state_attributes(entity_id, state)
+    if attrs.get("restored") is True:
+        return GroupEvidence(None, "restored")
+    producer, device_type = candidate
+    if producer == "hue" and (
+        attrs.get("is_hue_group") is not True or attrs.get("hue_type") != device_type
+    ):
+        return GroupEvidence(None, "hue_markers_unavailable")
+    member_field = "entity_id" if producer == "hue" else "group_entities"
+    members = reported_member_ids(entity_id, attrs.get(member_field))
+    name = attrs.get("friendly_name")
+    if not isinstance(name, str) or not name.strip() or len(name) > 8192 or (
+        "\x00" in name or any(0xD800 <= ord(character) <= 0xDFFF for character in name)
+    ):
+        name = None
+    source = f"state_{member_field}" if members is not None else "state_members_unavailable"
+    return GroupEvidence(members, source, name, member_field in attrs)

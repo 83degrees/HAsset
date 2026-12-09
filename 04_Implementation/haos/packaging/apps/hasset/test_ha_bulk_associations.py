@@ -1,4 +1,4 @@
-"""Synthetic schema-9 and Ingress regression coverage for bulk association."""
+"""Synthetic schema-10 and Ingress regression coverage for bulk association."""
 
 from concurrent.futures import ThreadPoolExecutor
 from html import unescape
@@ -296,7 +296,7 @@ class BulkTests(unittest.TestCase):
         shutil.copyfile(self.path, backup)
         initialize(backup)
         with connect(backup) as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 9)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 10)
         self.assertEqual(self.counts(backup), (1, 1, 2, 2))
         self.assertIsInstance(findings_view({}, backup)["rows"], list)
         for kind, pair in (("entities", entity), ("devices", device)):
