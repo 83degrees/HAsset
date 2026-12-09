@@ -663,9 +663,15 @@ async function exercise(browser, mode, scheme, host, bulkPages = false) {
       await openSection("HA Entities", "Home Assistant");
       await frame.getByText("Filters", {exact: true}).press("Enter");
       await frame.getByRole("combobox", {name: "View", exact: true}).selectOption("discovery");
-      await frame.getByRole("button", {name: "Apply filters", exact: true}).click();
+      await Promise.all([
+        page.waitForEvent("framenavigated", {
+          predicate: item => item.parentFrame() === page.mainFrame()
+            && new URL(item.url()).searchParams.get("preset") === "discovery",
+        }),
+        frame.getByRole("button", {name: "Apply filters", exact: true}).click(),
+      ]);
       await frame.getByRole("row").filter({hasText: "light.room"})
-        .getByRole("link", {name: "Shared name", exact: true}).click();
+        .getByRole("link", {name: "Shared name", exact: true}).press("Enter");
       await frame.getByRole("heading", {name: "Observed Group membership"}).waitFor();
       await frame.getByText("HA-reported Entity membership · Hue · state entity id", {exact: true}).waitFor();
       await frame.getByText("The list can omit resources without Home Assistant Entity mappings.").waitFor();

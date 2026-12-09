@@ -59,6 +59,35 @@ class ReportedProjectionTests(unittest.TestCase):
             "GET", "/core/api/states/light.room", headers={"Authorization": "Bearer synthetic"},
         )
 
+    def test_reported_state_has_the_existing_byte_and_time_limits(self):
+        identifier = HUE_ROOM
+        reader = CoreReads(time_limit=0)
+        reader.permit_reported_groups({identifier: ("hue", "room")})
+        with self.assertRaisesRegex(CaptureError, "timeout"):
+            reader.group_members(identifier)
+
+        for limit_name, length, body in (
+            ("_GROUP_REPLY_BYTES", 17, b"x" * 17),
+            ("_ATTEMPT_BYTES", None, b"x" * 17),
+        ):
+            with self.subTest(limit=limit_name):
+                reader = CoreReads()
+                reader.permit_reported_groups({identifier: ("hue", "room")})
+                response = Mock(status=200, length=length)
+                response.__enter__ = Mock(return_value=response)
+                response.__exit__ = Mock(return_value=False)
+                response.read.return_value = body
+                with (
+                    patch("hasset.ha_client.socket.create_connection"),
+                    patch("hasset.ha_client.http.client.HTTPConnection") as http,
+                    patch("hasset.ha_client." + limit_name, 16),
+                ):
+                    http.return_value.getresponse.return_value = response
+                    with self.assertRaisesRegex(CaptureError, "response_limit"):
+                        reader.group_members(identifier)
+                if length is not None:
+                    response.read.assert_not_called()
+
     def test_tagged_eligibility_and_registry_first(self):
         for version in VERSIONS:
             with self.subTest(version=version):
@@ -118,7 +147,6 @@ class ReportedProjectionTests(unittest.TestCase):
                 self.assertEqual(groups[ZHA_GROUP]["coverage"], "reported")
                 self.assertEqual(groups[HUE_ROOM]["members"], ("light.example",))
                 self.assertEqual(groups[HUE_ROOM]["effective_name"], groups[HUE_ZONE]["effective_name"])
-                # Another source object with the same name does not create an Entity mapping or inferred edge.
                 self.assertEqual(len(groups[HUE_ZONE]["members"]), 1)
                 self.assertEqual(groups["lock.group_lock"]["coverage"], "direct")
                 self.assertNotIn("unprojected-private-field", repr(projection))
@@ -203,6 +231,32 @@ class ReportedLifecycleTests(unittest.TestCase):
         _, proof = action_preview("accept", row.acceptance_key, self.path)
         self.assertTrue(commit_action(proof, path=self.path))
 
+    def test_hue_omitted_resource_and_duplicate_name_do_not_supply_member_identity(self):
+        self.core = ReportedRegistry()
+        hue_resources = [("Same label", "light.lookalike"), ("Same label", None)]
+        # The second Hue resource has no HA mapping. Only resolved IDs appear in Core's attribute.
+        self.core.state[HUE_ROOM]["attributes"]["entity_id"] = [
+            mapped for _, mapped in hue_resources if mapped is not None
+        ]
+        lookalike = _entity("lookalike", "light.lookalike", "lights", entry="lighting")
+        lookalike["original_name"] = "Same label"
+        self.core.registry("light.example")["original_name"] = "Same label"
+        self.core.rows["config/entity_registry/list"].append(lookalike)
+        member, _ = self.reconciliation_entity()
+        self.include("hue")
+        groups, owner = self.create_reconciliation_group("light")
+        self.link_reconciliation_entity(HUE_ROOM, "group", owner)
+        groups.commit(groups.preview(dict(
+            kind="membership", group_id=owner, revision=groups.get(owner)["revision"],
+            members=[f"asset_entity:{member}"],
+        )))
+        filters = {"expected_id": owner, "category": "membership", "status": "all"}
+        rows = findings_view(filters, self.path)
+        self.assertEqual(rows["counts"]["affected"], 1)
+        self.assertEqual({(row.kind, row.observed_identifier) for row in rows["rows"]}, {
+            ("missing_reported_edge", "light.example"), ("unexpected_reported_edge", "light.lookalike"),
+        })
+
     def test_reported_changes_acceptance_lifecycle_and_failed_refresh(self):
         self.core = ReportedRegistry()
         extra = _entity("extra", "light.extra", "lights", entry="lighting")
@@ -269,6 +323,22 @@ class ReportedLifecycleTests(unittest.TestCase):
         self.publish()
         self.assertEqual({row.kind for row in rows()}, {"missing_reported_edge", "unexpected_reported_edge"})
         self.assertFalse(any(row.acceptance_id for row in rows()))
+        for row in rows():
+            self.accept(row)
+
+        self.core.registry(ZHA_GROUP).update(
+            platform="hue", device_id="synthetic-hue-room", config_entry_id="hue-entry",
+        )
+        self.core.rows["entity/source"][ZHA_GROUP] = {"domain": "hue", "config_entry": "hue-entry"}
+        self.core.translation[ZHA_GROUP] = "hue_grouped_light"
+        self.core.state[ZHA_GROUP] = self.core.reply(
+            ZHA_GROUP, entity_id=["light.extra"], is_hue_group=True, hue_type="room",
+        )
+        self.include("hue")
+        self.publish()
+        self.assertEqual({row.kind for row in rows()}, {"missing_reported_edge", "unexpected_reported_edge"})
+        self.assertFalse(any(row.acceptance_id for row in rows()))
+        self.assertTrue(all(row.operands[-1] == ("producer", "hue") for row in rows()))
 
     def test_schema_nine_version_write_failure_is_atomic_and_retryable(self):
         open_sqlite = sqlite3.connect
