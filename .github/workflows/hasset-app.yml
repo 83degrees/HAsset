@@ -62,9 +62,10 @@ jobs:
           BETA_TWO: dd5160676d853cd0059cd55c3ad6078ab9ce9429
           ACCEPTED_SCHEMA_SEVEN: 910fadce754715f494a60ef3cae9e4c35cd0ff1c
           ACCEPTED_SCHEMA_EIGHT: 697385d8bc9f850dd439d3c228f7642be972de23
+          ACCEPTED_SCHEMA_NINE: 924a04945a59000023ae1fe3850038ee7aa07373
         run: |
           set -euo pipefail
-          git fetch --no-tags --depth=1 origin "$FOUNDATION" "$FAILED_BETA" "$SCHEMA_TWO" "$SCHEMA_THREE" "$SCHEMA_FOUR" "$SCHEMA_FIVE" "$SCHEMA_SIX" "$SCHEMA_SEVEN" "$BETA_TWO" "$ACCEPTED_SCHEMA_SEVEN" "$ACCEPTED_SCHEMA_EIGHT"
+          git fetch --no-tags --depth=1 origin "$FOUNDATION" "$FAILED_BETA" "$SCHEMA_TWO" "$SCHEMA_THREE" "$SCHEMA_FOUR" "$SCHEMA_FIVE" "$SCHEMA_SIX" "$SCHEMA_SEVEN" "$BETA_TWO" "$ACCEPTED_SCHEMA_SEVEN" "$ACCEPTED_SCHEMA_EIGHT" "$ACCEPTED_SCHEMA_NINE"
           build_fixture() {
             local sha="$1" name="$2" directory
             directory="$(mktemp -d "$RUNNER_TEMP/hasset-fixture.XXXXXX")"
@@ -82,6 +83,7 @@ jobs:
           build_fixture "$BETA_TWO" hasset-beta-two-check
           build_fixture "$ACCEPTED_SCHEMA_SEVEN" hasset-schema7-accepted-check
           build_fixture "$ACCEPTED_SCHEMA_EIGHT" hasset-schema8-accepted-check
+          build_fixture "$ACCEPTED_SCHEMA_NINE" hasset-schema9-accepted-check
           docker run --rm --entrypoint python hasset-schema8-accepted-check -c '
           import json
           with open("/opt/hasset/build.json") as source:

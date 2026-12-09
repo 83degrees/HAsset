@@ -352,3 +352,35 @@ def create_observation_schema(db):
     for sql in SCHEMA_7:
         db.execute(sql)
     db.execute("INSERT INTO ha_refresh_control(id) VALUES (1)")
+
+
+def extend_group_observation_schema(db):
+    group_statements = [
+        statement for statement in SCHEMA_7 if statement.startswith((
+            "CREATE TABLE ha_group_observations ", "CREATE TABLE ha_group_members ",
+            "CREATE TRIGGER ha_group_members_require_coverage ", "CREATE TRIGGER ha_group_coverage_require_empty ",
+        ))
+    ]
+    db.execute("CREATE TEMP TABLE prior_group_observations AS SELECT * FROM ha_group_observations ORDER BY rowid")
+    db.execute("CREATE TEMP TABLE prior_group_members AS SELECT * FROM ha_group_members ORDER BY rowid")
+    db.execute("DROP TABLE ha_group_members")
+    db.execute("DROP TABLE ha_group_observations")
+    for statement in group_statements:
+        if statement.startswith("CREATE TABLE ha_group_observations "):
+            statement = statement.replace("'expanded','unavailable'", "'expanded','reported','unavailable'")
+            statement = statement.replace(
+                "UNIQUE(generation_id,entity_id),",
+                """producer TEXT CHECK(producer IN ('hue','zha')),
+        effective_name TEXT,
+        name_source TEXT CHECK(name_source IN ('registry_name','registry_original_name','state_friendly_name','unavailable')),
+        CHECK(coverage<>'reported' OR producer IS NOT NULL),
+        CHECK(producer IS NULL OR (observation_id IS NOT NULL AND coverage IN ('reported','unavailable'))),
+        CHECK((effective_name IS NULL)=(name_source IS NULL OR name_source='unavailable')),
+        UNIQUE(generation_id,entity_id),""",
+            )
+        db.execute(statement)
+    db.execute("""INSERT INTO ha_group_observations(id,generation_id,epoch,entity_id,observation_id,coverage,provenance)
+        SELECT * FROM prior_group_observations""")
+    db.execute("INSERT INTO ha_group_members SELECT * FROM prior_group_members ORDER BY rowid")
+    db.execute("DROP TABLE prior_group_members")
+    db.execute("DROP TABLE prior_group_observations")

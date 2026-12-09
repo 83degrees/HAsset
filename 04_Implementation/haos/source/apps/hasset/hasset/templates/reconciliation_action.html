@@ -12,7 +12,7 @@
   {% if row.pending_acceptance and row.prior_member_evidence %}
   <dt>Prior accepted member evidence</dt><dd><ul>{% for member in row.prior_member_evidence %}<li>{{ member }}</li>{% endfor %}</ul></dd>
   {% endif %}
-  {% if row.reason %}<dt>Evidence</dt><dd>{{ row.reason }}</dd>{% endif %}
+  {% if row.reason or row.evidence %}<dt>Evidence</dt><dd>{{ row.reason or '' }}{% if row.reason and row.evidence %}<br>{% endif %}{{ row.evidence or '' }}</dd>{% endif %}
   {% if row.acceptance_note %}<dt>Acceptance note</dt><dd>{{ row.acceptance_note }}</dd>{% endif %}
 </dl>
 <form method="post" action="{{ url_for('reconciliation_confirm') }}">

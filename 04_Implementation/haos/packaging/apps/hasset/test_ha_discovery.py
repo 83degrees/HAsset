@@ -722,13 +722,16 @@ class DiscoveryTests(unittest.TestCase):
         with connect(self.path) as db:
             self.assertIsNone(db.execute("SELECT id FROM reconciliation_acceptances").fetchone())
 
-    def create_reconciliation_group(self):
+    def create_reconciliation_group(self, domain="group"):
+        with connect(self.path) as db:
+            domain_row = db.execute("SELECT id FROM domains WHERE code=?", (domain,)).fetchone()
+        domain_id = domain_row["id"] if domain_row else self.fixture.domain(domain)
         group_class = self.fixture.catalogue.save_register("group_classes", dict(code="gr", display_name="Group"))
         controller = self.fixture.catalogue.save_register("controllers", dict(code="ct", display_name="Controller"))
         groups = GroupCatalogue(self.path)
         owner = groups.commit(groups.preview(dict(
             kind="group", action="create", technical_id="expected", group_class_id=group_class,
-            controller_id=controller, domain_id=self.fixture.domain("group"), display_name="Expected Group",
+            controller_id=controller, domain_id=domain_id, display_name="Expected Group",
         )))
         return groups, owner
 

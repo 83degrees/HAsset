@@ -3,8 +3,8 @@
 import json
 
 from .ha_registers import observed
-from .reconciliation import _text
-from .reconciliation_schema import MISSING_EDGE, UNEXPECTED_EDGE
+from .reconciliation import _text, group_name
+from .reconciliation_schema import MISSING_EDGE_KINDS, REPORTED_EDGE_KINDS
 
 
 def _entity_target(db, link):
@@ -71,7 +71,7 @@ def _entity_valid(db, target, row, kind, epoch, generation, old):
     if kind == "entity_id":
         return _same_text(target["expected_entity_id"], row["entity_id"], old)
     if kind == "entity_name":
-        return _same_text(target["display_name"], _text(row["name"]) or row["original_name"], old)
+        return _same_text(target["display_name"], group_name(row), old)
     if target["asset_id"] != old[2][1] or row["device_key"] is None:
         return False
     if row["device_id"] is None:
@@ -84,15 +84,16 @@ def _entity_valid(db, target, row, kind, epoch, generation, old):
     )
 
 
-def _direct_evidence(db, owner, epoch, generation):
-    group = db.execute("""
-        SELECT g.id FROM ha_group_observations AS g
+def _owner_coverage(db, owner, epoch, generation):
+    return db.execute("""
+        SELECT g.id, g.coverage, g.producer FROM ha_group_observations AS g
         JOIN ha_entity_claims AS c USING (generation_id, epoch, entity_id)
         WHERE g.generation_id=? AND g.epoch=? AND g.observation_id=? AND g.entity_id=?
-          AND g.coverage='direct' AND c.observation_id=g.observation_id
+          AND c.observation_id=g.observation_id
     """, (generation, epoch, owner["id"], owner["entity_id"])).fetchone()
-    if group is None:
-        return None
+
+
+def _member_evidence(db, group, generation):
     return db.execute("""
         SELECT m.member_entity_id, m.member_observation_id, c.observation_id AS claimed_id,
                e.id AS resolved_id
@@ -110,7 +111,7 @@ def _edge_valid(db, entry, epoch, generation, old):
     owner = observed(db, "entities", owner_link["entity_id"])
     if owner["epoch"] != epoch or _domain_conflict(_entity_target(db, owner_link), owner):
         return False
-    if entry["kind"] == MISSING_EDGE:
+    if entry["kind"] in MISSING_EDGE_KINDS:
         member_link = _entity_link(db, entry["member_association_id"])
         member = observed(db, "entities", member_link["entity_id"])
         if member["epoch"] != epoch or _domain_conflict(_entity_target(db, member_link), member):
@@ -131,14 +132,22 @@ def _edge_valid(db, entry, epoch, generation, old):
                 WHERE owner_group_id=? AND (asset_entity_id=? OR member_group_id=?)
             """, (owner_link["group_id"], member_link["expected_entity_id"], member_link["group_id"])).fetchone():
                 return False
-    edges = _direct_evidence(db, owner, epoch, generation)
-    if edges is None:
+    group = _owner_coverage(db, owner, epoch, generation)
+    if group is None:
         return True
+    reported = entry["kind"] in REPORTED_EDGE_KINDS
+    if reported and group["producer"] is not None and old[-1] != ["producer", group["producer"]]:
+        return False
+    if group["coverage"] not in {"reported", "direct"}:
+        return True
+    if reported != (group["coverage"] == "reported"):
+        return False
+    edges = _member_evidence(db, group, generation)
     resolved = {
         row["resolved_id"] for row in edges
         if row["resolved_id"] is not None and row["member_observation_id"] in (None, row["resolved_id"])
     }
-    if entry["kind"] == MISSING_EDGE:
+    if entry["kind"] in MISSING_EDGE_KINDS:
         return member["id"] not in resolved
     if member["id"] in resolved:
         return True

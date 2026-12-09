@@ -1,10 +1,14 @@
 """Collect only the approved Home Assistant registry and Group metadata."""
 
+from collections import Counter
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from itertools import batched
+import re
 
-from .ha_client import BATCH_SIZE, CaptureError, member_ids, native_group, valid_domain, valid_entity_id
+from .ha_client import (
+    BATCH_SIZE, CaptureError, member_ids, native_group, reported_member_ids, valid_domain, valid_entity_id,
+)
 
 _MAX_ROWS = 50_000
 _MAX_TEXT = 8_192
@@ -46,7 +50,7 @@ class Projection:
             ),
             "group_membership": {
                 status: sum(row["coverage"] == status for row in self.groups.values())
-                for status in ("direct", "expanded", "unavailable")
+                for status in ("direct", "expanded", "reported", "unavailable")
             },
         }
 
@@ -168,6 +172,9 @@ def _device(read, row):
         "model": read.field(row, "model", nullable=True) if parent is None else None,
         "is_child": int(parent is not None),
         "identifiers": tuple(sorted(set(identifiers))),
+        "is_service": row.get("entry_type") == "service" and any(
+            identifier[0] in {"hue", "zha"} for identifier in identifiers
+        ),
     }
 
 
@@ -199,10 +206,15 @@ def _entity(read, row):
 def _entity_sources(core):
     read = _Read(core, "entity/source")
     sources = {}
+    source_entries = {}
     for entity_id, source in read.container(core.read(read.command), dict, "result").items():
         read.checked("result.key", entity_id, valid_entity_id)
-        sources[entity_id] = read.field(read.container(source, dict, "result.entry"), "domain", valid_domain)
-    return sources
+        source = read.container(source, dict, "result.entry")
+        sources[entity_id] = read.field(source, "domain", valid_domain)
+        if sources[entity_id] in {"hue", "zha"}:
+            entry = source.get("config_entry")
+            source_entries[entity_id] = entry if _key(entry) else None
+    return sources, source_entries
 
 
 def _manifest(read, row):
@@ -237,8 +249,9 @@ def _members(read, field, value):
         raise read.error(field, value, reason, error.code) from None
 
 
-def _detail(core, by_entity_id, entities, sources):
+def _detail(core, by_entity_id, entities, sources, candidates):
     lock_members = {}
+    reported = {}
     read = _Read(core, "config/entity_registry/get_entries")
     for batch in batched(sorted(by_entity_id.keys() | sources.keys()), BATCH_SIZE):
         details = read.container(core.read(read.command, entity_ids=batch), dict, "result")
@@ -258,13 +271,39 @@ def _detail(core, by_entity_id, entities, sources):
             if read.field(detail, "id", _key) != registry_id or _entity(read, detail) != row:
                 raise CaptureError("unstable_projection")
             row.update(read.optional_text(detail, ("device_class", "original_device_class")))
+            if (candidate := candidates.get(full_id)) is not None:
+                producer, _ = candidate
+                if producer == "zha":
+                    capabilities = detail.get("capabilities")
+                    if isinstance(capabilities, dict):
+                        capability = capabilities.get("group_entities", _MISSING)
+                    else:
+                        capability = _MISSING if capabilities is None else None
+                    reported[full_id] = (candidate, capability)
+                elif detail.get("translation_key") == "hue_grouped_light":
+                    reported[full_id] = (candidate, _MISSING)
             if full_id.startswith("lock.") and row["platform"] == "group" and (
                 sources.get(full_id) == "group" and row["disabled_by"] is None
             ):
                 capabilities = detail.get("capabilities")
                 if capabilities is not None and "group_entities" in read.container(capabilities, dict, "capabilities"):
                     lock_members[full_id] = _members(read, "capabilities.group_entities", capabilities["group_entities"])
-    return lock_members
+    return lock_members, reported
+
+
+def _registry_group_name(row):
+    if row is not None:
+        for key, source in (("name", "registry_name"), ("original_name", "registry_original_name")):
+            if (name := row[key]) and name.strip():
+                return name, source
+    return None, "unavailable"
+
+
+def _group_name_fields(registry_name, state=None):
+    name, source = registry_name
+    if name is None and state is not None and state.friendly_name is not None:
+        name, source = state.friendly_name, "state_friendly_name"
+    return {"effective_name": name, "name_source": source}
 
 
 def _groups(core, entities, by_entity_id, sources, lock_members):
@@ -281,21 +320,26 @@ def _groups(core, entities, by_entity_id, sources, lock_members):
         )
         if not (loaded_group or registry_group or full_id.startswith("group.")):
             continue
+        name = _registry_group_name(observed if registry_group else None)
         if not loaded_group:
             projected[full_id] = {
                 "coverage": "unavailable", "provenance": "native_source_unavailable", "members": (),
+                **(_group_name_fields(name) if registry_group else {}),
             }
             continue
         if full_id in lock_members:
+            # The current registry and source establish membership independently of the name read.
+            state = core.group_members(full_id, name_only=True) if name[0] is None else None
             projected[full_id] = {
                 "coverage": "direct", "provenance": "registry_group_entities",
-                "members": lock_members[full_id],
+                "members": lock_members[full_id], **_group_name_fields(name, state),
             }
             continue
         direct = core.group_members(full_id)
         if direct.members is not None:
             projected[full_id] = {
                 "coverage": "direct", "provenance": direct.source, "members": direct.members,
+                **_group_name_fields(name, direct),
             }
             continue
         members = ()
@@ -310,9 +354,77 @@ def _groups(core, entities, by_entity_id, sources, lock_members):
         projected[full_id] = {
             "coverage": "expanded" if members else "unavailable",
             "provenance": "extract_from_target" if members else direct.source,
-            "members": members,
+            "members": members, **_group_name_fields(name, direct),
         }
     return projected
+
+
+def _reported_candidate(full_id, row, device, entry, source, source_entry, identifier_counts):
+    producer = row["platform"]
+    if (
+        source != producer or source_entry is None or source_entry != row["entry_key"]
+        or entry is None or entry["native_integration_key"] != producer or row["disabled_by"] is not None
+        or device is None or device["disabled_by"] is not None or not device["is_service"]
+        or device["is_child"] or device["entry_key"] != source_entry
+    ):
+        return None
+    identifiers = [item for item in device["identifiers"] if item[0] == producer]
+    if len(identifiers) != 1 or len(identifiers[0]) != 2 or identifier_counts[source_entry, identifiers[0]] != 1:
+        return None
+    domain = full_id.partition(".")[0]
+    model = device["model"]
+    if producer == "hue" and domain == "light" and model in {"Room", "Zone"}:
+        return producer, model.lower()
+    if producer == "zha" and domain in {"light", "switch", "fan"} and (
+        model == "Group" and device["manufacturer"] == "Zigbee"
+    ):
+        unique_id = row["unique_id"]
+        prefix = f"{domain}_zha_group_0x"
+        group_id = unique_id.removeprefix(prefix) if isinstance(unique_id, str) and unique_id.startswith(prefix) else ""
+        if re.fullmatch(r"[0-9a-f]{4}", group_id) and identifiers[0][1] == f"{source_entry}_group_0x{group_id}":
+            return producer, None
+    return None
+
+
+def _reported_group(core, full_id, row, producer, capability):
+    name = _registry_group_name(row)
+    state = None
+    members = reported_member_ids(full_id, capability) if producer == "zha" else None
+    if producer == "hue" or capability is _MISSING:
+        provenance = "state_members_unavailable"
+    else:
+        provenance = "registry_group_entities" if members is not None else "registry_members_invalid"
+    needs_members = producer == "hue" or capability is _MISSING
+    if needs_members or name[0] is None:
+        state = core.group_members(full_id)
+        if needs_members or state.source in {"restored", "state_not_found"}:
+            members, provenance = state.members, state.source
+        elif members is not None and state.members_supplied and state.members != members:
+            provenance = "state_members_invalid" if state.members is None else "state_registry_members_conflict"
+            members = None
+    return {
+        "coverage": "reported" if members is not None else "unavailable",
+        "producer": producer, "provenance": provenance, "members": members or (),
+        **_group_name_fields(name, state),
+    }
+
+
+def _reported_candidates(by_entity_id, entities, devices, entries, sources, source_entries):
+    counts = Counter(
+        (device["entry_key"], identifier)
+        for device in devices.values() for identifier in device["identifiers"]
+        if identifier[0] in {"hue", "zha"}
+    )
+    candidates = {}
+    for full_id in source_entries.keys() & by_entity_id.keys():
+        row = entities[by_entity_id[full_id]]
+        candidate = _reported_candidate(
+            full_id, row, devices.get(row["device_key"]), entries.get(row["entry_key"]),
+            sources[full_id], source_entries[full_id], counts,
+        )
+        if candidate is not None:
+            candidates[full_id] = candidate
+    return candidates
 
 
 def collect_projection(core):
@@ -331,9 +443,12 @@ def collect_projection(core):
     areas = _Read(core, "config/area_registry/list").indexed(
         "area_id", lambda read, row: read.field(row, "name")
     )
-    sources = _entity_sources(core)
+    sources, source_entries = _entity_sources(core)
     core.begin_pass(sources)
-    lock_members = _detail(core, by_entity_id, entities, sources)
+    candidates = _reported_candidates(by_entity_id, entities, devices, entries, sources, source_entries)
+    lock_members, reported = _detail(core, by_entity_id, entities, sources, candidates)
+    if reported:
+        core.permit_reported_groups({full_id: candidate for full_id, (candidate, _) in reported.items()})
     integrations = _load_integrations(core, {
         *(row["native_integration_key"] for row in entries.values()),
         *(row["platform"] for row in entities.values()),
@@ -344,6 +459,10 @@ def collect_projection(core):
         for full_id in by_entity_id.keys() | sources.keys()
     }
     groups = _groups(core, entities, by_entity_id, sources, lock_members)
+    groups.update({
+        full_id: _reported_group(core, full_id, entities[by_entity_id[full_id]], producer, capability)
+        for full_id, ((producer, _), capability) in sorted(reported.items())
+    })
     return Projection(integrations, entries, devices, entities, areas, claims, groups)
 
 
