@@ -138,6 +138,13 @@ class ReportedRegistry(TaggedRegistry):
             self.rows["config_entries/get"].append({
                 "entry_id": producer + "-entry", "domain": producer, "title": producer.upper(),
             })
+            self.rows["config/device_registry/list"].append({
+                "id": f"synthetic-{producer}-hub", "config_entry_id": f"{producer}-entry",
+                "config_subentry_id": None, "parent_device_id": None, "via_device_id": None,
+                "area_id": None, "name": f"Synthetic {producer} hub", "name_by_user": None, "disabled_by": None,
+                "manufacturer": "Synthetic manufacturer", "model": "Bridge" if producer == "hue" else "Coordinator",
+                "entry_type": None, "identifiers": [[producer, f"{producer}-hub"]],
+            })
         for model in ("Room", "Zone"):
             identifier = f"light.{model.lower()}"
             self.add_group(identifier, "hue", model, f"hue-{model.lower()}")
@@ -160,6 +167,7 @@ class ReportedRegistry(TaggedRegistry):
         if not any(row["id"] == device for row in self.rows["config/device_registry/list"]):
             self.rows["config/device_registry/list"].append({
                 "id": device, "config_entry_id": entry, "config_subentry_id": None, "parent_device_id": None,
+                "via_device_id": f"synthetic-{producer}-hub",
                 "area_id": None, "name": "Synthetic service", "name_by_user": None, "disabled_by": None,
                 "manufacturer": "Zigbee" if producer == "zha" else "Hue fixture", "model": model,
                 "entry_type": "service", "identifiers": [[producer, device_identifier]],
@@ -167,7 +175,7 @@ class ReportedRegistry(TaggedRegistry):
         row = _entity(identifier, identifier, producer, device=device, entry=entry)
         row["original_name"] = None
         self.rows["config/entity_registry/list"].append(row)
-        self.rows["entity/source"][identifier] = {"domain": producer, "config_entry": entry}
+        self.rows["entity/source"][identifier] = {"domain": producer}
         return row
 
     @staticmethod

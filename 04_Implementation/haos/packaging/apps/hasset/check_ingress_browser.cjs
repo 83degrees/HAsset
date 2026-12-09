@@ -656,7 +656,7 @@ async function exercise(browser, mode, scheme, host, bulkPages = false) {
       assert.match(await observedAt.getAttribute("datetime"), /^20\d\d-/);
       assert.doesNotMatch(await observedAt.innerText(), /T\d\d:\d\d:/);
       await observationCards.locator(".time-age").waitFor();
-      await observationCards.getByRole("link", {name: "5 present devices across all scopes"}).press("Enter");
+      await observationCards.getByRole("link", {name: "7 present devices across all scopes"}).press("Enter");
       await frame.getByRole("heading", {name: "HA Devices", exact: true}).waitFor();
       await frame.getByRole("link", {name: "Child", exact: true}).waitFor();
       await frame.getByRole("link", {name: "Parent", exact: true}).waitFor();

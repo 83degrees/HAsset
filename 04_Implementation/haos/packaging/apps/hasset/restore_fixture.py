@@ -325,7 +325,7 @@ def exercise_excel_receipt(action):
         assert db.execute("SELECT display_name FROM domains WHERE code='restore_excel'").fetchone()[0] == "Synthetic Excel recovery"
 
 
-def fingerprint_schema_nine_rows():
+def fingerprint_prior_rows(*, schema_nine):
     from contextlib import closing
 
     digest = hashlib.sha256()
@@ -334,7 +334,7 @@ def fingerprint_schema_nine_rows():
             "SELECT name FROM sqlite_schema WHERE type='table' AND name NOT GLOB 'sqlite_*' ORDER BY name"
         ):
             columns = "id,generation_id,epoch,entity_id,observation_id,coverage,provenance" if (
-                table == "ha_group_observations"
+                schema_nine and table == "ha_group_observations"
             ) else "*"
             digest.update(table.encode())
             for row in db.execute(f'SELECT {columns} FROM "{table}" ORDER BY rowid'):
@@ -373,7 +373,9 @@ def main():
     elif action in ("create-entities", "verify-entities", "seed-retired-entity"):
         exercise_restored_entities(action)
     elif action == "fingerprint-schema-nine-rows":
-        fingerprint_schema_nine_rows()
+        fingerprint_prior_rows(schema_nine=True)
+    elif action == "fingerprint-schema-ten-rows":
+        fingerprint_prior_rows(schema_nine=False)
     elif action == "fingerprint-catalogue":
         fingerprint_catalogue()
     elif action in ("declare-continuity", "verify-continuity"):
