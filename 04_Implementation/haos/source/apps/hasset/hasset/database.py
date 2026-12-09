@@ -15,11 +15,11 @@ from .entity_schema import SCHEMA_5
 from .excel_receipts import create_receipt_schema
 from .group_schema import rebuild_group_schema, verify_group_state
 
-from .observation_schema import create_observation_schema
-from .reconciliation_schema import create_reconciliation_schema, verify_acceptance_roles
+from .observation_schema import create_observation_schema, extend_group_observation_schema
+from .reconciliation_schema import create_reconciliation_schema, extend_reconciliation_schema, verify_acceptance_roles
 
 DATABASE_PATH = Path("/data/hasset/hasset.sqlite3")
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 METADATA_SCHEMA = (
     "CREATE TABLE app_metadata (key TEXT NOT NULL PRIMARY KEY, value TEXT NOT NULL)"
 )
@@ -169,6 +169,9 @@ def _check_model_schema(db, version):
             create_reconciliation_schema(reference)
         if version >= 9:
             create_receipt_schema(reference)
+        if version >= 10:
+            extend_group_observation_schema(reference)
+            extend_reconciliation_schema(reference)
         expected = [row[0] for row in reference.execute(query)]
     if [row[0] for row in db.execute(query)] != expected:
         raise DatabaseError(f"Unexpected schema {version} database layout")
@@ -372,6 +375,35 @@ def _migrate_eight_to_nine(db):
         db.execute("PRAGMA user_version=9")
 
 
+def _migrate_nine_to_ten(db):
+    _check_model_schema(db, 9)
+    _check_integrity(db)
+    tables = {
+        row[0] for row in db.execute(
+            "SELECT name FROM sqlite_schema WHERE type='table' AND name NOT GLOB 'sqlite_*'"
+        )
+    }
+    group_table = "ha_group_observations"
+    old_columns = ",".join(row[1] for row in db.execute(f"PRAGMA table_info({group_table})"))
+    unchanged_tables = sorted(tables - {group_table})
+    before = _catalogue_digest(db, unchanged_tables)
+    old_groups = list(db.execute(f"SELECT {old_columns} FROM {group_table} ORDER BY id"))
+    with _startup_step("schema 10 creation"):
+        extend_group_observation_schema(db)
+        extend_reconciliation_schema(db)
+    with _startup_step("schema 10 verification"):
+        _check_model_schema(db, 10)
+        _check_integrity(db)
+        if [tuple(row) for row in db.execute("PRAGMA integrity_check")] != [("ok",)]:
+            raise DatabaseError("Schema 10 failed integrity verification")
+        if (
+            _catalogue_digest(db, unchanged_tables) != before
+            or list(db.execute(f"SELECT {old_columns} FROM {group_table} ORDER BY id")) != old_groups
+        ):
+            raise DatabaseError("Existing data changed during schema 10 migration")
+        db.execute("PRAGMA user_version=10")
+
+
 def initialize(path=DATABASE_PATH):
     with _startup_step("database open"):
         connection = sqlite3.connect(path, isolation_level=None, timeout=30)
@@ -440,6 +472,11 @@ def initialize(path=DATABASE_PATH):
                     version = db.execute("PRAGMA user_version").fetchone()[0]
                 if version == 8:
                     _migrate_eight_to_nine(db)
+                    db.commit()
+                    db.execute("BEGIN IMMEDIATE")
+                    version = db.execute("PRAGMA user_version").fetchone()[0]
+                if version == 9:
+                    _migrate_nine_to_ten(db)
                 else:
                     _check_model_schema(db, SCHEMA_VERSION)
                     _read_marker(db)

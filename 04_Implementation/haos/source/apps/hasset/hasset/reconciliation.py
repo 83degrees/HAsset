@@ -34,6 +34,7 @@ class Finding:
     acceptance_note: str | None = None
     acceptance_date: str | None = None
     prior_member_evidence: tuple[str, ...] = ()
+    evidence: str | None = None
 
     @property
     def pending_acceptance(self):
@@ -186,6 +187,13 @@ def _device_findings(asset, observation, capture):
     return [replace(base, comparison="Device comparison", reason="No applicable expected fields")]
 
 
+def group_name(observation):
+    # A null provenance indicates a capture made before effective names were projected.
+    if observation["group_name_source"] is not None:
+        return observation["group_effective_name"]
+    return _text(observation["name"]) or observation["original_name"]
+
+
 def _entity_findings(expected, observation, capture, expected_kind):
     base = _base("entities", expected_kind, expected, observation)
     outcome, reason = _status(expected, observation, capture)
@@ -204,11 +212,13 @@ def _entity_findings(expected, observation, capture, expected_kind):
         ))
     if expected_kind == "group":
         _, row = _description(
-            base, "Name", "entity_name", expected["label"], _text(observation["name"]) or observation["original_name"],
+            base, "Name", "entity_name", expected["label"], group_name(observation),
             key, identities,
         )
         if row is not None:
-            rows.append(row)
+            source = observation["group_name_source"]
+            evidence = source.replace("_", " ").capitalize() if source not in (None, "unavailable") else None
+            rows.append(replace(row, evidence=evidence))
     elif observation["device_id"] is not None:
         device_asset = observation["device_asset_id"]
         if device_asset is None:

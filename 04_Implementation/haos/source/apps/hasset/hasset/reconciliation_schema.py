@@ -10,10 +10,18 @@ DEVICE_KINDS = ("device_name", "device_manufacturer", "device_model", "device_ar
 ENTITY_KINDS = ("entity_id", "entity_name", "entity_device_consistency", "entity_missing")
 MISSING_EDGE = "missing_direct_edge"
 UNEXPECTED_EDGE = "unexpected_direct_edge"
+MISSING_REPORTED_EDGE = "missing_reported_edge"
+UNEXPECTED_REPORTED_EDGE = "unexpected_reported_edge"
+MISSING_EDGE_KINDS = (MISSING_EDGE, MISSING_REPORTED_EDGE)
+UNEXPECTED_EDGE_KINDS = (UNEXPECTED_EDGE, UNEXPECTED_REPORTED_EDGE)
+REPORTED_EDGE_KINDS = (MISSING_REPORTED_EDGE, UNEXPECTED_REPORTED_EDGE)
+EDGE_KINDS = (*MISSING_EDGE_KINDS, *UNEXPECTED_EDGE_KINDS)
 _CASCADE = "ON UPDATE RESTRICT ON DELETE CASCADE"
 
 
-def create_reconciliation_schema(db):
+def create_reconciliation_schema(db, *, reported=False):
+    missing = f"kind IN ('{MISSING_EDGE}', '{MISSING_REPORTED_EDGE}')" if reported else f"kind='{MISSING_EDGE}'"
+    unexpected = f"kind IN ('{UNEXPECTED_EDGE}', '{UNEXPECTED_REPORTED_EDGE}')" if reported else f"kind='{UNEXPECTED_EDGE}'"
     device_kinds = ", ".join(f"'{kind}'" for kind in DEVICE_KINDS)
     entity_kinds = ", ".join(f"'{kind}'" for kind in ENTITY_KINDS)
     db.execute(f"""CREATE TABLE reconciliation_acceptances (
@@ -35,10 +43,10 @@ def create_reconciliation_schema(db):
             OR (kind IN ({entity_kinds}) AND entity_association_id IS NOT NULL
                 AND device_association_id IS NULL AND owner_association_id IS NULL
                 AND membership_id IS NULL AND member_association_id IS NULL AND observed_member_id IS NULL)
-            OR (kind='{MISSING_EDGE}' AND owner_association_id IS NOT NULL
+            OR ({missing} AND owner_association_id IS NOT NULL
                 AND membership_id IS NOT NULL AND member_association_id IS NOT NULL
                 AND device_association_id IS NULL AND entity_association_id IS NULL AND observed_member_id IS NULL)
-            OR (kind='{UNEXPECTED_EDGE}' AND owner_association_id IS NOT NULL
+            OR ({unexpected} AND owner_association_id IS NOT NULL
                 AND observed_member_id IS NOT NULL AND device_association_id IS NULL
                 AND entity_association_id IS NULL AND membership_id IS NULL AND member_association_id IS NULL)
         )
@@ -46,8 +54,8 @@ def create_reconciliation_schema(db):
     for family, columns, predicate in (
         ("device", "device_association_id, kind", "device_association_id IS NOT NULL"),
         ("entity", "entity_association_id, kind", "entity_association_id IS NOT NULL"),
-        ("missing_edge", "owner_association_id, membership_id, kind", f"kind='{MISSING_EDGE}'"),
-        ("unexpected_edge", "owner_association_id, observed_member_id, kind", f"kind='{UNEXPECTED_EDGE}'"),
+        ("missing_edge", "owner_association_id, membership_id, kind", missing),
+        ("unexpected_edge", "owner_association_id, observed_member_id, kind", unexpected),
     ):
         db.execute(f"""CREATE UNIQUE INDEX reconciliation_acceptances_{family}
             ON reconciliation_acceptances ({columns}) WHERE {predicate}""")
@@ -57,6 +65,14 @@ def create_reconciliation_schema(db):
     db.execute("""CREATE TRIGGER reconciliation_acceptances_immutable_id
         BEFORE UPDATE OF id ON reconciliation_acceptances
         BEGIN SELECT RAISE(ABORT, 'immutable reconciliation acceptance identity'); END""")
+
+
+def extend_reconciliation_schema(db):
+    db.execute("CREATE TEMP TABLE prior_reconciliation_acceptances AS SELECT * FROM reconciliation_acceptances ORDER BY rowid")
+    db.execute("DROP TABLE reconciliation_acceptances")
+    create_reconciliation_schema(db, reported=True)
+    db.execute("INSERT INTO reconciliation_acceptances SELECT * FROM prior_reconciliation_acceptances ORDER BY rowid")
+    db.execute("DROP TABLE prior_reconciliation_acceptances")
 
 
 def verify_acceptance_roles(db):

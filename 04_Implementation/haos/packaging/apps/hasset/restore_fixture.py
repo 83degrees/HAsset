@@ -325,6 +325,27 @@ def exercise_excel_receipt(action):
         assert db.execute("SELECT display_name FROM domains WHERE code='restore_excel'").fetchone()[0] == "Synthetic Excel recovery"
 
 
+def fingerprint_prior_rows(*, schema_nine):
+    from contextlib import closing
+
+    digest = hashlib.sha256()
+    with closing(sqlite3.connect(f"file:{DATABASE}?mode=ro", uri=True)) as db:
+        for (table,) in db.execute(
+            "SELECT name FROM sqlite_schema WHERE type='table' AND name NOT GLOB 'sqlite_*' ORDER BY name"
+        ):
+            columns = "id,generation_id,epoch,entity_id,observation_id,coverage,provenance" if (
+                schema_nine and table == "ha_group_observations"
+            ) else "*"
+            digest.update(table.encode())
+            for row in db.execute(f'SELECT {columns} FROM "{table}" ORDER BY rowid'):
+                digest.update(repr(row).encode() + b"\0")
+        assert db.execute("PRAGMA foreign_key_check").fetchall() == []
+        assert db.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
+        assert db.execute("SELECT count(*) FROM reconciliation_acceptances WHERE kind='missing_direct_edge'").fetchone() == (1,)
+        assert db.execute("SELECT count(*) FROM ha_entity_associations").fetchone() == (2,)
+    print(digest.hexdigest())
+
+
 def main():
     action = sys.argv[1]
     if action == "configure":
@@ -351,6 +372,10 @@ def main():
         exercise_restored_assets(action)
     elif action in ("create-entities", "verify-entities", "seed-retired-entity"):
         exercise_restored_entities(action)
+    elif action == "fingerprint-schema-nine-rows":
+        fingerprint_prior_rows(schema_nine=True)
+    elif action == "fingerprint-schema-ten-rows":
+        fingerprint_prior_rows(schema_nine=False)
     elif action == "fingerprint-catalogue":
         fingerprint_catalogue()
     elif action in ("declare-continuity", "verify-continuity"):

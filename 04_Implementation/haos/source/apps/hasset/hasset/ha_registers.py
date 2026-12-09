@@ -67,7 +67,9 @@ LEFT JOIN ha_device_associations AS link ON link.device_id=d.id
 LEFT JOIN physical_assets AS a ON a.id=link.asset_id
 """
 _ENTITIES = """
-SELECT e.*, coalesce(e.name,e.original_name,e.entity_id) AS display_name, e.entity_id AS identifier,
+SELECT e.*, coalesce(group_evidence.effective_name,e.name,e.original_name,e.entity_id) AS display_name,
+       e.entity_id AS identifier, group_evidence.effective_name AS group_effective_name,
+       group_evidence.name_source AS group_name_source,
        f.excluded AS flag,f.revision AS flag_revision,
        iscope.included AS integration_included, d.flag AS attached_device_excluded,
        d.presence AS attached_device_presence, d.asset_id AS device_asset_id,
@@ -111,6 +113,10 @@ LEFT JOIN expected_entities AS expected ON expected.id=link.expected_entity_id
 LEFT JOIN expected_entity_identities AS owner ON owner.id=expected.id
 LEFT JOIN expected_entity_definitions AS definition ON definition.id=owner.definition_id
 LEFT JOIN groups AS g ON g.id=link.group_id
+LEFT JOIN ha_group_observations AS group_evidence
+    ON group_evidence.generation_id=c.current_generation_id AND group_evidence.epoch=e.epoch
+   AND group_evidence.observation_id=e.id AND group_evidence.entity_id=e.entity_id
+   AND e.last_generation_id=group_evidence.generation_id
 """
 _QUERIES = {"integrations": _INTEGRATIONS, "devices": _DEVICES, "entities": _ENTITIES}
 _FLAGS = {
@@ -314,7 +320,7 @@ def observation_details(db, kind, row):
             ).fetchall(),
         }
     group = db.execute(
-        """SELECT id,coverage,provenance FROM ha_group_observations
+        """SELECT id,coverage,provenance,producer,effective_name,name_source FROM ha_group_observations
            WHERE generation_id=? AND observation_id=?""",
         (row["last_generation_id"], row["id"]),
     ).fetchone()

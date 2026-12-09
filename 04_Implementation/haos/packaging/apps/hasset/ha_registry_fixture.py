@@ -111,7 +111,7 @@ def browser_core_factory():
     def factory():
         nonlocal count
         count += 1
-        return TaggedRegistry() if count == 1 else FailedCore()
+        return ReportedRegistry() if count == 1 else FailedCore()
 
     return factory
 
@@ -121,3 +121,93 @@ class FailedCore(TaggedRegistry):
     def session(self):
         raise CaptureError("timeout")
         yield self
+
+
+ZHA_GROUP = "light.zha"
+HUE_ROOM = "light.room"
+HUE_ZONE = "light.zone"
+
+
+class ReportedRegistry(TaggedRegistry):
+    def __init__(self, version="2026.12.0"):
+        super().__init__(version)
+        self.state = {}
+        self.capabilities = {}
+        self.translation = {}
+        for producer in ("hue", "zha"):
+            self.rows["config_entries/get"].append({
+                "entry_id": producer + "-entry", "domain": producer, "title": producer.upper(),
+            })
+            self.rows["config/device_registry/list"].append({
+                "id": f"synthetic-{producer}-hub", "config_entry_id": f"{producer}-entry",
+                "config_subentry_id": None, "parent_device_id": None, "via_device_id": None,
+                "area_id": None, "name": f"Synthetic {producer} hub", "name_by_user": None, "disabled_by": None,
+                "manufacturer": "Synthetic manufacturer", "model": "Bridge" if producer == "hue" else "Coordinator",
+                "entry_type": None, "identifiers": [[producer, f"{producer}-hub"]],
+            })
+        for model in ("Room", "Zone"):
+            identifier = f"light.{model.lower()}"
+            self.add_group(identifier, "hue", model, f"hue-{model.lower()}")
+            self.translation[identifier] = "hue_grouped_light"
+            self.state[identifier] = self.reply(identifier, entity_id=["light.example", "light.example"],
+                                                is_hue_group=True, hue_type=model.lower(), friendly_name="Shared name")
+        for domain in ("light", "switch", "fan"):
+            identifier = f"{domain}.zha"
+            entity = self.add_group(identifier, "zha", "Group", "zha-entry_group_0x00ab")
+            entity["unique_id"] = f"{domain}_zha_group_0x00ab"
+            self.capabilities[identifier] = {"group_entities": []}
+            self.state[identifier] = self.reply(identifier, group_entities=[], friendly_name="Group service name")
+
+    def registry(self, identifier):
+        return next(row for row in self.rows["config/entity_registry/list"] if row["entity_id"] == identifier)
+
+    def add_group(self, identifier, producer, model, device_identifier):
+        entry = producer + "-entry"
+        device = f"synthetic-{device_identifier}"
+        if not any(row["id"] == device for row in self.rows["config/device_registry/list"]):
+            self.rows["config/device_registry/list"].append({
+                "id": device, "config_entry_id": entry, "config_subentry_id": None, "parent_device_id": None,
+                "via_device_id": f"synthetic-{producer}-hub",
+                "area_id": None, "name": "Synthetic service", "name_by_user": None, "disabled_by": None,
+                "manufacturer": "Zigbee" if producer == "zha" else "Hue fixture", "model": model,
+                "entry_type": "service", "identifiers": [[producer, device_identifier]],
+            })
+        row = _entity(identifier, identifier, producer, device=device, entry=entry)
+        row["original_name"] = None
+        self.rows["config/entity_registry/list"].append(row)
+        self.rows["entity/source"][identifier] = {"domain": producer}
+        return row
+
+    @staticmethod
+    def reply(identifier, **attrs):
+        return {
+            "entity_id": identifier, "state": "operational-value",
+            "attributes": {**attrs, "unrelated": "unprojected-private-field"},
+        }
+
+    def read(self, command, **params):
+        result = super().read(command, **params)
+        if command == "config/entity_registry/get_entries":
+            for identifier, record in result.items():
+                if record is not None and identifier in self.capabilities:
+                    record["capabilities"] = deepcopy(self.capabilities[identifier])
+                if record is not None and identifier in self.translation:
+                    record["translation_key"] = self.translation[identifier]
+        return result
+
+    def begin_pass(self, sources):
+        super().begin_pass(sources)
+        self.reported = {}
+
+    def permit_reported_groups(self, candidates):
+        self.reported = candidates
+
+    def group_members(self, identifier):
+        if identifier not in self.reported:
+            return super().group_members(identifier)
+        self.gets.append(identifier)
+        if self.state[identifier] is None:
+            return GroupEvidence(None, "state_not_found")
+        from hasset.ha_client import _reported_metadata
+
+        return _reported_metadata(identifier, self.state[identifier], self.reported[identifier])

@@ -7,7 +7,11 @@ from uuid import uuid4
 
 from .database import DATABASE_PATH, connect
 from .reconciliation import Snapshot, _base
-from .reconciliation_schema import DEVICE_KINDS, ENTITY_KINDS, MISSING_EDGE, UNEXPECTED_EDGE
+from .reconciliation_membership import reported_evidence
+from .reconciliation_schema import (
+    DEVICE_KINDS, EDGE_KINDS, ENTITY_KINDS, MISSING_EDGE, MISSING_EDGE_KINDS, MISSING_REPORTED_EDGE,
+    REPORTED_EDGE_KINDS, UNEXPECTED_EDGE, UNEXPECTED_EDGE_KINDS, UNEXPECTED_REPORTED_EDGE,
+)
 
 KEY_COLUMNS = (
     "kind", "device_association_id", "entity_association_id", "owner_association_id",
@@ -38,7 +42,7 @@ def _stored(db, key):
 def _valid_key(key):
     if not isinstance(key, (list, tuple)) or len(key) != len(KEY_COLUMNS):
         return False
-    if key[0] not in (*DEVICE_KINDS, *ENTITY_KINDS, MISSING_EDGE, UNEXPECTED_EDGE):
+    if key[0] not in (*DEVICE_KINDS, *ENTITY_KINDS, *EDGE_KINDS):
         return False
     return all(value is None or isinstance(value, str) and len(value) == 36 for value in key[1:])
 
@@ -61,6 +65,10 @@ def _prior_values(kind, operands):
         return "Missing direct member", "discrepancy", "Present", "Absent"
     if kind == UNEXPECTED_EDGE:
         return "Unexpected direct member", "discrepancy", "Absent", "Present"
+    if kind == MISSING_REPORTED_EDGE:
+        return "Missing from HA-reported membership", "discrepancy", "Present", "Absent"
+    if kind == UNEXPECTED_REPORTED_EDGE:
+        return "Unexpected in HA-reported membership", "discrepancy", "Absent", "Present"
     return "Registry presence", "discrepancy", "Present", "Missing"
 
 
@@ -90,14 +98,14 @@ def _pending(snapshot, acceptance):
     operands = tuple(json.loads(acceptance["operands"])[1])
     comparison, classification, expected_value, observed_value = _prior_values(kind, operands)
     evidence = ()
-    if kind == MISSING_EDGE:
+    if kind in MISSING_EDGE_KINDS:
         expected_member_id, observed_member_id = operands[0][1], operands[1][1]
         member = snapshot.observed.get(observed_member_id)
         evidence = (f"Expected member UUID {expected_member_id}", f"HA Entity UUID {observed_member_id}")
-    elif kind == UNEXPECTED_EDGE:
+    elif kind in UNEXPECTED_EDGE_KINDS:
         member = snapshot.observed.get(observed_member_id)
         evidence = (f"HA Entity UUID {observed_member_id}",)
-    if kind in (MISSING_EDGE, UNEXPECTED_EDGE):
+    if kind in EDGE_KINDS:
         base = replace(
             base, observed_id=observed_member_id if member is not None else None,
             observed_label=member["display_name"] if member is not None else None,
@@ -108,6 +116,7 @@ def _pending(snapshot, acceptance):
         expected_value=expected_value, observed_value=observed_value, operands=operands,
         detail_id=membership_id or observed_member_id or acceptance["id"],
         reason="Pending reassessment", prior_member_evidence=evidence,
+        evidence=reported_evidence(operands[-1][1]) if kind in REPORTED_EDGE_KINDS else None,
     ), acceptance, pending=True)
 
 

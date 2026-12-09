@@ -656,10 +656,17 @@ async function exercise(browser, mode, scheme, host, bulkPages = false) {
       assert.match(await observedAt.getAttribute("datetime"), /^20\d\d-/);
       assert.doesNotMatch(await observedAt.innerText(), /T\d\d:\d\d:/);
       await observationCards.locator(".time-age").waitFor();
-      await observationCards.getByRole("link", {name: "2 present devices across all scopes"}).press("Enter");
+      await observationCards.getByRole("link", {name: "7 present devices across all scopes"}).press("Enter");
       await frame.getByRole("heading", {name: "HA Devices", exact: true}).waitFor();
       await frame.getByRole("link", {name: "Child", exact: true}).waitFor();
       await frame.getByRole("link", {name: "Parent", exact: true}).waitFor();
+      // The Present view includes eligible observations before their integration is in catalogue scope.
+      await openSection("HA Entities", "Home Assistant");
+      await frame.getByRole("row").filter({hasText: "light.room"})
+        .getByRole("link", {name: "Shared name", exact: true}).press("Enter");
+      await frame.getByRole("heading", {name: "Observed Group membership"}).waitFor();
+      await frame.getByText("HA-reported Entity membership · Hue · state entity id", {exact: true}).waitFor();
+      await frame.getByText("The list can omit resources without Home Assistant Entity mappings.").waitFor();
       await openSection("HA Integrations", "Home Assistant");
       await frame.getByRole("checkbox", {name: "Select Bridge", exact: true}).check();
       assert.equal((await post("/integrations/scope", () =>
