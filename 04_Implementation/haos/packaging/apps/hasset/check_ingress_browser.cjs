@@ -105,13 +105,75 @@ async function exerciseBulkPages(frame, openSection, post) {
   return "Bulk Association page actions, blocked rows, cross-page drafts, manual choices, conflicts, limits and Device dependency loss passed";
 }
 
-async function exercise(browser, mode, scheme, host, bulkPages = false) {
+async function exerciseStaged(page, frame, post) {
+  const navigation = frame.getByRole("navigation", { name: "Staged catalogue views" });
+  const open = name => navigation.getByRole("link", { name, exact: true }).click();
+  const heading = name => frame.getByRole("heading", { name, exact: true });
+  const button = name => frame.getByRole("button", { name, exact: true });
+  async function edit(name) {
+    assert.equal((await post("/staged/associations", () => button(name).press("Enter"))).status(), 200);
+  }
+  async function commit() {
+    await edit("Review selected");
+    await heading("Confirm staged associations").waitFor();
+    const result = await post("/staged/associations/confirm", () => button("Confirm all selected").press("Enter"));
+    assert.equal(result.status(), 303);
+    assert.equal(result.evidence.session_cookie, true);
+    assert.equal(result.evidence.origin, "same-origin");
+    await frame.getByRole("status").filter({ hasText: "Confirmed 1 staged association." }).waitFor();
+  }
+
+  await heading("Staged Assets").waitFor();
+  await frame.getByRole("link", { name: /_001$/ }).click();
+  await frame.getByRole("link", { name: "Review associations for this Asset" }).click();
+  const entity = frame.getByRole("button", { name: /^Select light\..*_001 and light\..*_001$/ });
+  assert.equal((await post("/staged/associations", () => entity.press("Enter"))).status(), 200);
+  await edit("Widen scope");
+  await edit("Next proposal page");
+  await frame.getByText("1 selected", { exact: true }).waitFor();
+  await commit();
+  await heading("Integration coverage").waitFor();
+  await frame.getByText("ID matches", { exact: true }).waitFor();
+
+  await page.setViewportSize({ width: 390, height: 850 });
+  await open("Integrations");
+  await frame.getByRole("link", { name: "bridge", exact: true }).click();
+  await frame.getByRole("link", { name: "Select an Asset or review associations" }).click();
+  await heading("Review associations").waitFor();
+  await frame.getByText(/Confirmed Entity link/).first().waitFor();
+  await open("Bulk");
+  await frame.getByRole("link", { name: "Open Bulk Association" }).click();
+  await frame.getByRole("searchbox", { name: "Search proposals" }).fill("_001");
+  await edit("Apply search");
+  const device = frame.getByRole("button", { name: /^Select .*_001 and / });
+  assert.equal((await post("/staged/associations", () => device.press("Enter"))).status(), 200);
+  await commit();
+  await heading("Staged Bulk Association").waitFor();
+  const document = page.frames().find(item => item.parentFrame() === page.mainFrame());
+  assert(await document.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+
+  await open("Reconciliation");
+  const filters = frame.locator("summary").filter({ hasText: /^Filters$/ });
+  await filters.press("Enter");
+  assert(await filters.locator("..").evaluate(element => element.open));
+  await frame.getByLabel("Status", { exact: true }).selectOption("outstanding");
+  await button("Apply filters").press("Enter");
+  await frame.getByRole("link", { name: "Review association for this finding" }).first().click();
+  await frame.getByRole("link", { name: "Return to Reconciliation" }).click();
+  assert.equal(await frame.getByLabel("Status", { exact: true }).inputValue(), "outstanding");
+  return "104 synthetic Assets; keyboard filtering, all four entry paths, widening and paging retention, two confirmations, existing-only Device support, filtered return and narrow review passed";
+}
+
+async function exercise(browser, mode, scheme, host, scenario = "legacy") {
+  const bulkPages = scenario === "bulk";
+  const staged = scenario === "staged";
   const fixture = spawn(process.env.ASTV_PY, [
     "-B", "-u", path.join(__dirname, "ingress_browser_fixture.py"),
     mode, scheme, process.env.ASTV_CERT, process.env.ASTV_KEY, host,
   ], {
     stdio: ["ignore", "pipe", "inherit"],
-    env: bulkPages ? {...process.env, ASTV_BULK_PAGE_CASE: "1"} : process.env,
+    env: bulkPages ? {...process.env, ASTV_BULK_PAGE_CASE: "1"}
+      : staged ? {...process.env, ASTV_STAGED_CASE: "1"} : process.env,
   });
   let context;
   const lines = readline.createInterface({ input: fixture.stdout });
@@ -132,7 +194,7 @@ async function exercise(browser, mode, scheme, host, bulkPages = false) {
     }
   };
   try {
-    const port = await nextLine(bulkPages ? 45000 : 10000);
+    const port = await nextLine(bulkPages || staged ? 60000 : 10000);
     const origin = `${scheme}://${host}:${port}`;
     context = await browser.newContext({ ignoreHTTPSErrors: true });
     const page = await context.newPage();
@@ -186,6 +248,7 @@ async function exercise(browser, mode, scheme, host, bulkPages = false) {
       return { evidence, status: () => evidence.status, text: () => destination.locator("body").innerText() };
     };
     if (bulkPages) return await exerciseBulkPages(frame, openSection, post);
+    if (staged) return await exerciseStaged(page, frame, post);
     if (scheme === "https" && mode === "core-policy" && process.env.ASTV_BASELINE !== "1") {
       const catalogue = nav.locator("summary").filter({ hasText: "Catalogue" });
       const main = frame.getByRole("main");
@@ -853,7 +916,8 @@ async function exercise(browser, mode, scheme, host, bulkPages = false) {
         console.log(`${name} ${scheme} ${location} ${mode}: ${await exercise(browser, mode, scheme, host)}`);
       }
       if (process.env.ASTV_BASELINE !== "1") {
-        console.log(`${name} HTTPS bulk pages: ${await exercise(browser, "core-policy", "https", lanHost || "127.0.0.1", true)}`);
+        console.log(`${name} HTTPS bulk pages: ${await exercise(browser, "core-policy", "https", lanHost || "127.0.0.1", "bulk")}`);
+        console.log(`${name} HTTPS staged inspection: ${await exercise(browser, "core-policy", "https", lanHost || "127.0.0.1", "staged")}`);
       }
     } finally {
       await browser.close();

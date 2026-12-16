@@ -71,7 +71,8 @@ def main(mode, scheme, cert, key, browser_host="127.0.0.1"):
     with TemporaryDirectory() as directory:
         db = Path(directory) / "synthetic.sqlite3"
         initialize(db)
-        if os.environ.get("ASTV_BULK_PAGE_CASE") == "1":
+        staged = os.environ.get("ASTV_STAGED_CASE") == "1"
+        if staged or os.environ.get("ASTV_BULK_PAGE_CASE") == "1":
             from bulk_page_fixture import seed_bulk_page_fixture
 
             seed_bulk_page_fixture(db)
@@ -99,7 +100,25 @@ def main(mode, scheme, cert, key, browser_host="127.0.0.1"):
                 {"component_kind": kind}
                 for kind in ("device_class_code", "manufacturer_code", "model_number")
             ])
-        app = create_app({}, database_path=db)
+        if staged:
+            from uuid import uuid4
+
+            from hasset.database import connect
+            from hasset.staged_catalogue import Integration, ModelIntent, Selection, confirm, create_preview_copy, preview
+
+            copy = db.with_name("staged.sqlite3")
+            create_preview_copy(db, copy)
+            db = copy
+            with connect(db) as reader:
+                model = reader.execute("SELECT id FROM models").fetchone()[0]
+                definition = reader.execute("SELECT id FROM expected_entity_definitions").fetchone()[0]
+                assets = [row[0] for row in reader.execute("SELECT id FROM physical_assets")]
+            lights = Integration(str(uuid4()), "lights", "Synthetic lights", "lights")
+            confirm(db, preview(db, reason="Catalogue-scale Ingress fixture", integrations=(lights,),
+                                models=(ModelIntent(model, False, (lights.id,), ((definition, lights.id),)),),
+                                selections=tuple(Selection(asset, (lights.id,)) for asset in assets)))
+        app = create_app({}, database_path=db, staged_fixture=staged)
+        first_page = "/staged/assets" if staged else f"/settings/controllers{initial_editor}"
 
         def backend(environ, start):
             # Model a connection from Supervisor; the fixture never sends HA requests.
@@ -128,7 +147,7 @@ def main(mode, scheme, cert, key, browser_host="127.0.0.1"):
                     if path == "/":
                         start("200 OK", [("Content-Type", "text/html")])
                         return [
-                            f'<iframe title="HAsset" src="{PREFIX}/settings/controllers{initial_editor}"></iframe>'.encode()
+                            f'<iframe title="HAsset" src="{PREFIX}{first_page}"></iframe>'.encode()
                         ]
                     if not path.startswith(PREFIX + "/"):
                         start("404 Not Found", [])

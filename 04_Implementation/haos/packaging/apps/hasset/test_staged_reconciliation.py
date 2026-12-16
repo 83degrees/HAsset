@@ -1,5 +1,6 @@
 """Synthetic integration cases for the isolated v2 comparison."""
 
+import re
 import unittest
 from uuid import uuid4
 
@@ -19,6 +20,7 @@ from hasset.staged_catalogue import (
 )
 from hasset.staged_inspection import Inspection
 from hasset.staged_reconciliation import Reference, preview_reconciliation
+from hasset.web import create_app
 import test_ha_discovery
 
 
@@ -271,6 +273,52 @@ class StagedReconciliationTests(unittest.TestCase):
             confirm_links(self.path, proof)
         with connect(self.path) as db:
             self.assertFalse(db.execute("SELECT 1 FROM sqlite_schema WHERE name='staged_association_creates'").fetchone())
+
+    def test_fixture_ingress_views_and_explicit_joint_confirmation(self):
+        self.remove_entity("e1")
+        self.add_entity("e1", self.expectation["expected_entity_id"], device="child", entry="lighting")
+        self.capture()
+        self.stage()
+        options = dict(headers={"X-Ingress-Path": "/api/hassio_ingress/synthetic", "X-Remote-User-ID": "synthetic"},
+                       environ_overrides={"REMOTE_ADDR": "172.30.32.2"}, base_url="https://hasset.example")
+        with self.assertRaisesRegex(ValidationError, "isolated"):
+            create_app({}, database_path=self.original, staged_fixture=True)
+        normal = create_app({}, database_path=self.path).test_client()
+        self.assertEqual(normal.get("/staged/assets", **options).status_code, 404)
+        client = create_app({}, database_path=self.path, staged_fixture=True).test_client()
+        self.assertEqual(client.get("/staged/assets").status_code, 403)
+        for url in ("/staged/assets", f"/staged/assets/{self.asset}", "/staged/integrations",
+                    "/staged/integrations/lights", "/staged/reconciliation", "/staged/bulk"):
+            with self.subTest(url=url):
+                self.assertEqual(client.get(url, **options).status_code, 200)
+
+        def proof_from(response, *, review=False):
+            self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
+            html = response.get_data(as_text=True)
+            proof = re.findall(r'name="preview" value="([^"]+)"', html)[-1 if review else 0]
+            csrf = re.search(r'name="_csrf" value="([^"]+)"', html)[1]
+            return dict(preview=proof, _csrf=csrf)
+
+        url = "/staged/associations"
+        response = client.get(url, query_string=dict(origin="asset", value=self.asset), **options)
+        draft = proof_from(response)
+        selection = re.search(r'name="action" value="(add:exact,[^"]+)"', response.get_data(as_text=True))[1]
+        response = client.post(url, data=draft | {"action": selection}, **options)
+        draft = proof_from(response)
+        response = client.post(url, data=draft | {"action": "widen"}, **options)
+        self.assertIn("1 selected", response.get_data(as_text=True))
+        derived = re.search(r'name="action" value="(add:derived,[^"]+)"', response.get_data(as_text=True))[1]
+        draft = proof_from(response)
+        draft = proof_from(client.post(url, data=draft | {"action": derived}, **options))
+        proof = proof_from(client.post(url, data=draft | {"action": "review"}, **options), review=True)
+        self.assertTrue(self.rows("suggested_match", reference=self.target))
+        tampered = proof | {"preview": proof["preview"] + "a"}
+        self.assertEqual(client.post(url + "/confirm", data=tampered, **options).status_code, 409)
+        response = client.post(url + "/confirm", data=proof, **options)
+        self.assertEqual(response.status_code, 303)
+        self.assertTrue(response.location.endswith(f"/staged/assets/{self.asset}"))
+        self.assertFalse(self.rows("suggested_match", reference=self.target))
+        self.assertFalse(self.rows("device_consistency", reference=self.owner))
 
     def test_retired_cell_inside_selected_integration(self):
         other = self.fixture.definition(self.domain, suffix="additional")

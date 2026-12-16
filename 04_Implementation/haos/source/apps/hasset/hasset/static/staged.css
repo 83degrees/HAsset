@@ -1,0 +1,22 @@
+.staged-content { max-width: 76rem; overflow-wrap: anywhere; }
+.staged-content > * { margin-block: 1rem; }
+.staged-content details { padding: .6rem; border: 1px solid currentColor; border-radius: .3rem; }
+.staged-content summary { cursor: pointer; font-weight: 600; }
+.staged-content summary + * { margin-block-start: .75rem; }
+.staged-content .staged-entry { margin-block: .5rem; }
+.staged-actions, .staged-counts { display: flex; flex-wrap: wrap; gap: .9rem; align-items: center; }
+.staged-counts dd { margin: 0; font-size: 1.25rem; font-weight: 650; }
+.staged-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .8rem; }
+.staged-pair span, .staged-pair strong, .staged-tree li > span { display: block; }
+.staged-tree li, .staged-list > li { padding-block: .4rem; }
+.staged-list > li + li { border-top: 1px solid currentColor; }
+.staged-content label { display: inline-flex; flex-wrap: wrap; gap: .4rem; margin: .25rem; }
+.staged-content input, .staged-content select { max-width: 100%; }
+.staged-content [aria-pressed='true'] { outline: 2px solid currentColor; outline-offset: 2px; }
+.staged-review-action { position: sticky; bottom: 0; padding: .65rem; background: Canvas; color: CanvasText; }
+.staged-review-action button { margin-inline-start: .75rem; }
+@media (max-width: 40rem) {
+  .staged-pair { grid-template-columns: minmax(0, 1fr); }
+  .staged-content label { display: flex; }
+  .staged-list, .staged-tree { padding-inline-start: 1.2rem; }
+}

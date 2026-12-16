@@ -73,12 +73,14 @@ class Inspection:
         return self._tree(self.domain_rows.get(domain, ()))
 
     def expected_only(self, asset):
-        for row in self.asset_expected.get(asset, ()):
+        rows = sorted(self.asset_expected.get(asset, ()), key=lambda row: (row.integration is None,
+                      row.integration.id if row.integration else "", row.endpoint))
+        for row in rows:
             if row.state == "retired":
                 continue
             linked = self.linked.get(row.endpoint)
             if row.state == "active" and linked and linked.state == "comparable":
-                if not any(key.kind == "linked_unavailable" for key in row.results):
+                if not any(key.kind in ("linked_unavailable", "integration_discrepancy") for key in row.results):
                     continue
             if row.state == "held":
                 disposition = "Unresolved intent"
@@ -86,6 +88,8 @@ class Inspection:
                 disposition = "Absent"
             elif any(key.kind in ("suggested_match", "association_claim") for key in row.results):
                 disposition = "Unassociated"
+            elif any(key.kind == "integration_discrepancy" for key in row.results):
+                disposition = "Unavailable in intended Integration"
             else:
                 disposition = "Unavailable"
             yield Expectation(row, disposition, tuple(self.results[key] for key in row.results))

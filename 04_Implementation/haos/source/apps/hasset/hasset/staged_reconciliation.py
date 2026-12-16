@@ -234,7 +234,7 @@ class _Comparison:
             return False
         identity = claim["observation_id"]
         holder = self.entities.get(identity)
-        if holder is None:
+        if holder is None or holder["entity_id"] != expected.identifier:
             self.context("identifier_unresolved", (expected.endpoint, Reference("entity_id", expected.identifier)),
                          "Exact identifier is recorded without a comparable registry identity.",
                          owner=expected.owner, related=related)
