@@ -8,6 +8,10 @@
 .staged-counts dd { margin: 0; font-size: 1.25rem; font-weight: 650; }
 .staged-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .8rem; }
 .staged-pair span, .staged-pair strong, .staged-tree li > span { display: block; }
+.staged-pair small { display: block; margin-block-start: .2rem; }
+.staged-pair button { max-width: 100%; white-space: normal; text-align: start; }
+.staged-count-panel, .staged-manual-summary { padding: .75rem; border: 1px solid currentColor; border-radius: .3rem; }
+.staged-manual-summary { margin-block: .75rem; }
 .staged-tree li, .staged-list > li { padding-block: .4rem; }
 .staged-list > li + li { border-top: 1px solid currentColor; }
 .staged-content label { display: inline-flex; flex-wrap: wrap; gap: .4rem; margin: .25rem; }

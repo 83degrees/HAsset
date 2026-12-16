@@ -11,7 +11,7 @@ from hasset.ha_registers import edit_scope
 from hasset.models import ModelCatalogue
 
 
-def seed_bulk_page_fixture(path):
+def seed_bulk_page_fixture(path, *, staged=False):
     catalogue = Catalogue(path)
     models = ModelCatalogue(path)
     assets = AssetCatalogue(path)
@@ -35,6 +35,14 @@ def seed_bulk_page_fixture(path):
     }))
     registry = TaggedRegistry()
     registry_entities = registry.rows["config/entity_registry/list"]
+    if staged:
+        entries = registry.rows["config_entries/get"]
+        entries.append({"entry_id": "bridge_annex", "domain": "bridge", "title": "Annex bridge"})
+        devices = registry.rows["config/device_registry/list"]
+        for native_key, entry in (("duplicate_main", "bridge"), ("duplicate_annex", "bridge_annex")):
+            devices.append(dict(devices[0], id=native_key, config_entry_id=entry, name="Duplicate Device",
+                                identifiers=[["bridge", native_key]]))
+        registry_entities.append(_entity("domain_mismatch", "switch.domain_mismatch", "lights", entry="lighting"))
     for index in range(1, 105):
         asset = assets.commit_preview(assets.preview({
             "event": "created", "model_id": model, "sequence": str(index),
@@ -44,7 +52,8 @@ def seed_bulk_page_fixture(path):
             registry_entities.append(_entity(
                 f"bulk-{index}", identifier, "lights", device={1: "child", 2: "parent"}.get(index), entry="lighting",
             ))
-    registry_entities.append(_entity("bulk-manual", "light.manual_browser", "lights", entry="lighting"))
+    registry_entities.append(_entity("bulk-manual", "light.manual_browser", "lights",
+                                     device="child" if staged else None, entry="lighting"))
     attempt = begin_refresh(path)
     if not publish_refresh(attempt, collect_consistent(registry), registry.version, path):
         raise RuntimeError("Could not publish the synthetic Bulk Association observation.")

@@ -5,7 +5,7 @@ from dataclasses import asdict
 from datetime import UTC, datetime
 from hashlib import sha256
 import json
-from uuid import uuid4
+from uuid import UUID, uuid4, uuid5
 
 from .catalogue import ValidationError
 from .database import connect
@@ -15,12 +15,24 @@ from .staged_reconciliation import _Comparison
 from .staged_reconciliation_results import Reference
 
 
-OPERATION = "staged-association-v1"
+OPERATION = "staged-association-v2"
 KINDS = {"asset": "asset", "entity": "expected_entity", "group": "group"}
 
 
 def _digest(value):
     return sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def _link_id(batch, pair):
+    return str(uuid5(UUID(batch), ",".join(pair)))
+
+
+def _changes(before, after, key):
+    current = {key(row): row for row in before}
+    proposed = {key(row): row for row in after}
+    return tuple((current.get(identity), proposed.get(identity))
+                 for identity in sorted(current.keys() | proposed.keys())
+                 if current.get(identity) != proposed.get(identity))
 
 
 class Workspace:
@@ -86,9 +98,10 @@ class Workspace:
             label = owner["generated_identifier"]
             target_state = dict(owner)
         else:
-            if (target is None or target.state != "active" or target_ref in self.occupied
-                    or not _same_domain(target.identifier, actual.identifier)):
-                raise ValidationError("The target slot is unavailable, occupied or in another Entity domain.")
+            if target is None or target.state != "active" or target_ref in self.occupied:
+                raise ValidationError("The expected slot is unavailable or already linked.")
+            if not _same_domain(target.identifier, actual.identifier):
+                raise ValidationError("Choose endpoints in the same Entity domain.")
             label = target.identifier
             source = self.comparison.snapshot.expected[kind].get(target_id)
             target_state = dict(source) if source is not None else None
@@ -159,16 +172,42 @@ class Workspace:
                 kind = "group" if expected.kind == "group" else "entity"
                 yield self._consider(("exact", kind, expected.id, actual.id))
 
-    def review_digest(self, items):
+    def prospective(self, items, batch):
+        links = []
+        for item in items:
+            _, kind, target, observed = item["pair"]
+            links.append(dict(id=_link_id(batch, item["pair"]), observed_id=observed,
+                              target_kind=KINDS[kind], target_id=target))
+        final = _Comparison(self.db, proposed_links=links).project(self.db)
+        effects = {
+            "findings": _changes(
+                (row for row in self.projection.results if row.disposition != "coverage"),
+                (row for row in final.results if row.disposition != "coverage"),
+                lambda row: row.key,
+            ),
+            "acceptances": _changes(self.projection.acceptances, final.acceptances, lambda row: row.id),
+            "coverage": _changes(self.projection.integrations, final.integrations,
+                                 lambda row: (row.asset, row.integration)),
+        }
+        return final, effects
+
+    def review_digest(self, items, effects):
         capture = asdict(self.projection.evidence)
         intent_version = self.db.execute("SELECT max(revision) FROM staged_commands").fetchone()[0]
-        return _digest((capture, intent_version, [(row["pair"], row["material"], row["support"]) for row in items]))
+        changes = {kind: [[asdict(row) if row else None for row in pair] for pair in pairs]
+                   for kind, pairs in effects.items()}
+        return _digest((capture, intent_version, [(row["pair"], row["material"], row["support"]) for row in items],
+                        changes))
 
-    def review(self, result):
+    def review(self, result, *, with_effects=False):
         if result["errors"] or result["removed"] or not result["items"]:
             raise ValidationError("Select eligible pairs and resolve selection changes before reviewing.")
-        return dict(operation=OPERATION, batch=str(uuid4()), pairs=[list(row["pair"]) for row in result["items"]],
-                    digest=self.review_digest(result["items"]))
+        batch = str(uuid4())
+        items = result["items"]
+        _, effects = self.prospective(items, batch)
+        proof = dict(operation=OPERATION, batch=batch, pairs=[list(row["pair"]) for row in items],
+                     digest=self.review_digest(items, effects))
+        return (proof, effects) if with_effects else proof
 
 
 def confirm(path, proof):
@@ -191,12 +230,16 @@ def confirm(path, proof):
             prior = db.execute("SELECT id,reviewed_digest FROM staged_association_creates WHERE batch=? ORDER BY id",
                                (batch,)).fetchall()
             if prior:
-                if len(prior) != len(pairs) or any(row["reviewed_digest"] != digest for row in prior):
+                if ({row["id"] for row in prior} != {_link_id(batch, pair) for pair in pairs}
+                        or any(row["reviewed_digest"] != digest for row in prior)):
                     raise ValidationError("The reviewed batch identity was already consumed.")
                 return batch, tuple(row["id"] for row in prior)
         workspace = Workspace(db)
         result = workspace.inspect(pairs)
-        if result["errors"] or result["removed"] or workspace.review_digest(result["items"]) != digest:
+        if result["errors"] or result["removed"]:
+            raise ValidationError("The reviewed links or observation evidence changed. Review the current selection.")
+        final, effects = workspace.prospective(result["items"], batch)
+        if workspace.review_digest(result["items"], effects) != digest:
             raise ValidationError("The reviewed links or observation evidence changed. Review the current selection.")
         create_link_store(db)
         evidence = workspace.projection.evidence
@@ -204,7 +247,7 @@ def confirm(path, proof):
         identifiers = []
         for item in result["items"]:
             basis, kind, target, observed = item["pair"]
-            identity = str(uuid4())
+            identity = _link_id(batch, item["pair"])
             identifiers.append(identity)
             method = "exact" if item["exact"] else basis
             db.execute("""INSERT INTO staged_association_creates
@@ -217,5 +260,6 @@ def confirm(path, proof):
                 ))
         # Exercise final comparison and current acceptance disposition before
         # commit. The copy's legacy acceptance history remains available.
-        _Comparison(db).project(db)
+        if _Comparison(db).project(db) != final:
+            raise ValidationError("The committed comparison would differ from the reviewed effects.")
         return batch, tuple(sorted(identifiers))

@@ -227,5 +227,7 @@
       input.setAttribute("aria-describedby", error.id);
       target.addEventListener("click", event => { event.preventDefault(); input.focus(); });
     }
+  } else {
+    document.querySelector("main [data-focus-on-load]")?.focus();
   }
 })();

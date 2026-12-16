@@ -6,7 +6,7 @@
 
 {% macro endpoint(item) %}
 {% set row = item.observation %}
-<span>{{ 'Device' if row.endpoint.kind == 'ha_device' else 'Entity' }} <strong>{{ row.identifier }}</strong></span>
+<span>{{ 'Device' if row.endpoint.kind == 'ha_device' else 'Entity' }} <strong>{{ row.display_label }}</strong></span>
 {% if item.expected %}<span>Expected ID <code>{{ item.expected.identifier }}</code></span>{% endif %}
 {% if item.naming %}<span>{{ item.naming }}</span>{% endif %}
 {% if row.state != 'comparable' %}<span>{{ row.state|capitalize }} · {{ row.reason }}</span>
@@ -20,14 +20,14 @@
 {% if row.platform %}<span>Entity platform {{ row.platform }}</span>{% endif %}
 {% if row.linked_target and row.endpoint.kind == 'ha_device' %}<a href="{{ url_for('staged_asset', asset=row.linked_target.id) }}">Asset {{ label(row.linked_target) }}</a>{% endif %}
 {% if view == 'integration' and row.state == 'comparable' and not row.linked_target %}
-<a href="{{ url_for('staged_workspace', origin='integration', value=row.domain or '', observed=row.endpoint.kind ~ '-' ~ row.endpoint.id) }}">Pair {{ row.identifier }}</a>
+<a href="{{ url_for('staged_workspace', origin='integration', value=row.domain or '', observed=row.endpoint.kind ~ '-' ~ row.endpoint.id) }}">Pair {{ row.display_label }}</a>
 {% endif %}
 {% endmacro %}
 
 {% macro association(item) %}
 <div class="staged-pair">
   <div><span>Expected</span><strong>{{ item.expected }}</strong></div>
-  <div><span>Observed</span><strong>{{ item.actual.identifier }}</strong></div>
+  <div><span>Observed</span><strong>{{ item.actual.display_label }}</strong><small>{{ observed_evidence(item.actual)|join(' · ') }}</small></div>
 </div>
 <p>{{ 'Device' if item.pair[1] == 'asset' else 'Group Entity' if item.pair[1] == 'group' else 'Asset Entity' }} ·
   {{ 'Exact ID' if item.exact else 'Derived from Entity evidence' if item.pair[0] == 'derived' else 'Manual selection' }}</p>
@@ -52,7 +52,14 @@
 </div>
 {% endmacro %}
 
-{% block page_heading %}<div class="page-heading"><h1{% if view == 'review' %} tabindex="-1" autofocus{% endif %}>{{ title }}</h1></div>{% endblock %}
+{% macro finding_counts(title, counts) %}
+<section class="staged-count-panel" aria-label="{{ title }}">
+  <h2>{{ title }}</h2>
+  <dl class="staged-counts"><div><dt>Outstanding</dt><dd>{{ counts.outstanding }}</dd></div><div><dt>Accepted</dt><dd>{{ counts.accepted }}</dd></div><div><dt>Context</dt><dd>{{ counts.context }}</dd></div><div><dt>Total</dt><dd>{{ counts.total }}</dd></div><div><dt>Affected catalogue records</dt><dd>{{ counts.affected_owners }}</dd></div><div><dt>Unattributed outstanding</dt><dd>{{ counts.unattributed_outstanding }}</dd></div></dl>
+</section>
+{% endmacro %}
+
+{% block page_heading %}<div class="page-heading"><h1{% if view == 'review' %} tabindex="-1" data-focus-on-load{% endif %}>{{ title }}</h1></div>{% endblock %}
 {% block content %}
 <div class="staged-content">
   <nav class="staged-actions" aria-label="Staged catalogue views">
@@ -106,9 +113,10 @@
   {% endif %}
 
   {% elif view == 'findings' %}
-  {% set counts = findings.filtered_counts %}
-  <dl class="staged-counts"><div><dt>Outstanding</dt><dd>{{ counts.outstanding }}</dd></div><div><dt>Accepted</dt><dd>{{ counts.accepted }}</dd></div><div><dt>Context</dt><dd>{{ counts.context }}</dd></div><div><dt>Total</dt><dd>{{ counts.total }}</dd></div></dl>
-  <p>{{ counts.affected_owners }} distinct affected catalogue records · {{ counts.unattributed_outstanding }} outstanding findings without an attributed owner</p>
+  <div class="staged-pair">
+    {{ finding_counts('All findings', findings.global_counts) }}
+    {{ finding_counts('Filtered findings', findings.filtered_counts) }}
+  </div>
   <div class="staged-actions">
     <details{% if disposition or category %} open{% endif %}><summary>Filters</summary><form>
       <input name="display" type="hidden" value="{{ display }}">
@@ -140,34 +148,49 @@
 
   {% elif view == 'workspace' %}
   <p><a href="{{ back }}">Return to {{ state.origin.name|capitalize }}</a>{% if state.wide %} · Full scope{% elif can_widen %} · Originating scope{% endif %}</p>
+  <nav class="staged-actions" aria-label="Association workspace sections"><a href="#proposals">Proposals</a><a href="#manual-pairing">Find and pair</a><a href="#selection">Selection and dependencies</a></nav>
   <form method="post" action="{{ url_for('staged_workspace') }}">
     <input type="hidden" name="_csrf" value="{{ csrf_token() }}"><input type="hidden" name="preview" value="{{ draft }}">
     {% if can_widen %}<button name="action" value="{{ 'narrow' if state.wide else 'widen' }}">{{ 'Return to originating scope' if state.wide else 'Widen scope' }}</button>{% endif %}
     {% if result.errors %}<ul role="alert">{% for pair, problem in result.errors %}<li>{{ problem }}</li>{% endfor %}</ul>{% endif %}
-    <details open><summary>Proposals</summary>
+    <details open id="proposals"><summary>Proposals</summary>
       <label>Search proposals <input type="search" name="query" value="{{ state.query }}"></label><button name="action" value="search">Apply search</button>
+      {% if proposals %}<div class="staged-actions">
+        <button name="action" value="select_page">Select all {{ proposals|length }} on this page</button>
+        <button name="action" value="apply_page">Apply checked pairs</button>
+        <span>Apply checked pairs before leaving the page. Up to 100 pairs across pages.</span>
+      </div>{% endif %}
       <ul class="staged-list">{% for item in proposals %}<li>
+        <label><input type="checkbox" name="proposal" value="{{ item.pair|join(',') }}"{% if item.pair in selected %} checked{% endif %}>Select {{ item.expected }} and {{ item.actual.display_label }}</label>
         {{ association(item) }}
-        {% if item.pair in selected %}<p>Selected</p>{% else %}<button name="action" value="add:{{ item.pair|join(',') }}" aria-label="Select {{ item.expected }} and {{ item.actual.identifier }}">Select pair</button>{% endif %}
       </li>{% else %}<li>No eligible proposals in this scope.</li>{% endfor %}</ul>
       {{ selection_paging('page', state.page, more, 'proposal') }}
     </details>
-    <details open><summary>Find and pair</summary>
+    <details open id="manual-pairing"><summary>Find and pair</summary>
       <label for="pair-type">Pair type</label><select id="pair-type" name="kind">{% for key, name in [('asset','Device to Asset'),('entity','Asset Entity'),('group','Group Entity')] %}<option value="{{ key }}"{% if state.kind == key %} selected{% endif %}>{{ name }}</option>{% endfor %}</select>
+      <section aria-label="Manual pair in progress" class="staged-manual-summary">
+        <h2>Manual pair in progress</h2>
+        <div class="staged-pair">
+          <div><span>Chosen observed endpoint</span>{% if picked_observed %}<strong>{{ picked_observed.display_label }}</strong><small>{{ observed_evidence(picked_observed)|join(' · ') }}</small>{% else %}<strong>Choose an observed endpoint</strong>{% endif %}</div>
+          <div><span>Chosen expected endpoint</span>{% if picked_target %}<strong>{{ label(picked_target) }}</strong><small>{{ expected_evidence(picked_target)|reject('none')|join(' · ') }}</small>{% else %}<strong>Choose an expected endpoint</strong>{% endif %}</div>
+        </div>
+        {% if manual_feedback %}<p role="status">{{ manual_feedback }}</p>
+        {% elif picked_observed and picked_target %}<p role="status">Eligible to add. Review the projected effects before confirming.</p>{% endif %}
+        <button name="action" value="manual"{% if not picked_observed or not picked_target or manual_feedback %} disabled{% endif %}>Select manual pair</button>
+      </section>
       <div class="staged-pair">
         <section><h2>Observed endpoint</h2><label>Search observed <input type="search" name="actual_query" value="{{ state.actual_query }}"></label>
-          <ul class="staged-list">{% for row in actual %}<li><button name="action" value="actual:{{ row.endpoint.id }}" aria-pressed="{{ 'true' if state.actual == row.endpoint.id else 'false' }}">{{ row.identifier }}</button></li>{% else %}<li>No eligible observed endpoints</li>{% endfor %}</ul>
+          <ul class="staged-list">{% for row in actual %}<li><button name="action" value="actual:{{ row.endpoint.id }}" aria-pressed="{{ 'true' if state.actual == row.endpoint.id else 'false' }}">{{ row.display_label }}<small>{{ observed_evidence(row)|join(' · ') }}</small></button></li>{% else %}<li>No eligible observed endpoints</li>{% endfor %}</ul>
           {{ selection_paging('actual_page', state.actual_page, more_actual, 'observed') }}
         </section>
         <section><h2>Expected endpoint</h2><label>Search expected <input type="search" name="expected_query" value="{{ state.expected_query }}"></label>
-          <ul class="staged-list">{% for ref, name in targets %}<li><button name="action" value="target:{{ ref.id }}" aria-pressed="{{ 'true' if state.target == ref.id else 'false' }}">{{ name }}</button></li>{% else %}<li>No eligible expected endpoints</li>{% endfor %}</ul>
+          <ul class="staged-list">{% for ref, name in targets %}<li><button name="action" value="target:{{ ref.id }}" aria-pressed="{{ 'true' if state.target == ref.id else 'false' }}">{{ name }}<small>{{ expected_evidence(ref)|reject('none')|join(' · ') }}</small></button></li>{% else %}<li>No eligible expected endpoints</li>{% endfor %}</ul>
           {{ selection_paging('expected_page', state.expected_page, more_targets, 'expected') }}
         </section>
       </div>
       <button name="action" value="search">Apply endpoint search</button>
-      <button name="action" value="manual"{% if not state.actual or not state.target %} disabled{% endif %}>Select manual pair</button>
     </details>
-    <details{% if state.pairs %} open{% endif %}><summary>Selection and dependencies</summary>
+    <details id="selection"{% if state.pairs %} open{% endif %}><summary>Selection and dependencies</summary>
       <ul class="staged-list">{% for pair in selected|sort %}<li>
         {% set item = selected_items.get(pair) %}
         {% if item %}{{ association(item) }}{% else %}<p>{{ pair[1] }} · {{ pair[2] }} ↔ {{ pair[3] }}</p>{% endif %}
@@ -180,10 +203,26 @@
 
   {% elif view == 'review' %}
   <p>{{ state.pairs|length }} new links. The selected slots are currently free. Confirming records these exact pairs and immediately recalculates staged reconciliation.</p>
-  <ol class="staged-list">{% for item in result['items'] %}<li>{{ association(item) }}</li>{% endfor %}</ol>
-  {% if impacts %}<details open><summary>Current findings to re-evaluate</summary><ul>
-    {% for row in impacts %}<li>{{ finding_labels.get(row.key.kind, row.category) }} · {{ row.reason }}</li>{% endfor %}
-  </ul></details>{% endif %}
+  <section aria-label="Projected reconciliation">
+    <h2>Projected reconciliation</h2>
+    {% if effects.findings %}<details open><summary>Finding changes ({{ effects.findings|length }})</summary><ul class="staged-list">
+      {% for before, after in effects.findings %}{% set row = after or before %}
+      <li><strong>{{ 'Resolved' if not after else 'Changed' if before else 'New conflict' if row.key.kind in ('device_consistency', 'association_claim') else 'New finding' }} · {{ finding_labels.get(row.key.kind, row.category) }}</strong>
+        <p>{{ row.reason }}</p><p>{% for ref in row.key.endpoints %}{{ label(ref) }}{% if not loop.last %} ↔ {% endif %}{% endfor %}</p>
+        {% if row.related %}<ul aria-label="Related evidence">{% for ref in row.related %}<li>{{ label(ref) }}</li>{% endfor %}</ul>{% endif %}
+        {% if before and after %}<p>Current: {{ before.disposition }} · Proposed: {{ after.disposition }}</p>{% endif %}
+      </li>{% endfor %}
+    </ul></details>{% else %}<p>No reconciliation findings change.</p>{% endif %}
+    {% if effects.coverage %}<details><summary>Integration coverage changes ({{ effects.coverage|length }})</summary><ul>
+      {% for before, after in effects.coverage %}{% set row = after or before %}<li>{{ label(row.asset) }} · {{ label(row.integration) }} · {{ before.state if before else 'No coverage' }} to {{ after.state if after else 'No coverage' }} · {{ after.comparable|length if after else 0 }} comparable Entities</li>{% endfor %}
+    </ul></details>{% endif %}
+    {% if effects.acceptances %}<details open><summary>Acceptance disposition changes ({{ effects.acceptances|length }})</summary><ul>
+      {% for before, after in effects.acceptances %}{% set row = after or before %}<li>{{ row.kind|replace('_', ' ')|capitalize }} · {{ before.disposition if before else 'None' }} to {{ after.disposition if after else 'None' }} · {{ row.reason }}</li>{% endfor %}
+    </ul></details>{% else %}<p>Existing acceptance dispositions stay the same.</p>{% endif %}
+  </section>
+  <details{% if state.pairs|length <= 5 %} open{% endif %}><summary>Proposed links ({{ state.pairs|length }})</summary>
+    <ol class="staged-list">{% for item in result['items'] %}<li>{{ association(item) }}</li>{% endfor %}</ol>
+  </details>
   <div class="staged-actions staged-review-action">
     <form method="post" action="{{ url_for('staged_workspace') }}"><input type="hidden" name="_csrf" value="{{ csrf_token() }}"><input type="hidden" name="preview" value="{{ draft }}"><button>Back to selection</button></form>
     <form method="post" action="{{ url_for('staged_confirm') }}"><input type="hidden" name="_csrf" value="{{ csrf_token() }}"><input type="hidden" name="preview" value="{{ proof }}"><button>Confirm all selected</button></form>

@@ -326,6 +326,68 @@ class StagedReconciliationTests(unittest.TestCase):
         self.assertEqual((counts.outstanding, counts.context, counts.total), (6, 2, 8))
         self.assertEqual((counts.affected_owners, counts.unattributed_outstanding), (2, 2))
 
+    def test_review_projects_entity_conflict_with_existing_device_owner(self):
+        other = self.fixture.fixture.create(sequence="10")
+        target = self.fixture.rows(asset_id=other)[0]["id"]
+        self.capture()
+        self.device_link()
+        self.stage(selections=(Selection(self.asset, (self.lights.id,)), Selection(other, (self.lights.id,))))
+        actual = self.source.row("entities", "e1")["id"]
+        child = self.source.row("devices", "child")["id"]
+        with connect(self.path) as db:
+            workspace = Workspace(db)
+            proof, effects = workspace.review(workspace.inspect([("manual", "entity", target, actual)]), with_effects=True)
+        conflicts = [after for before, after in effects["findings"]
+                     if before is None and after.key.kind == "device_consistency"]
+        conflict, = conflicts
+        self.assertEqual(conflict.key.endpoints, (Reference("ha_device", child), Reference("asset", other)))
+        self.assertIn(self.owner, conflict.related)
+        self.assertFalse(self.rows("device_consistency"))
+        confirm_links(self.path, proof)
+        self.assertEqual(self.rows("device_consistency"), (conflict,))
+
+    def test_review_projects_manual_device_conflict_with_confirmed_entity_owner(self):
+        other = self.fixture.fixture.create(sequence="10")
+        self.capture()
+        self.entity_link()
+        self.stage(selections=(Selection(self.asset, (self.lights.id,)), Selection(other, (self.lights.id,))))
+        child = self.source.row("devices", "child")["id"]
+        with connect(self.path) as db:
+            workspace = Workspace(db)
+            result = workspace.inspect([("manual", "asset", other, child)])
+            support, = result["items"][0]["support"]
+            self.assertEqual(support["owner"], self.asset)
+            proof, effects = workspace.review(result, with_effects=True)
+        before, after = next(pair for pair in effects["findings"] if pair[1] and pair[1].key.kind == "device_consistency")
+        self.assertIn("no Asset link", before.reason)
+        self.assertIn("different Asset", after.reason)
+        self.assertIn(Reference("asset", other), after.related)
+        self.device_link()
+        with self.assertRaisesRegex(ValidationError, "evidence changed"):
+            confirm_links(self.path, proof)
+
+    def test_review_projects_acceptance_removal_when_member_gets_an_association(self):
+        self.source.core.rest["group.house"] = GroupEvidence(("light.example",), "state_entity_id")
+        self.capture()
+        _, owner = self.source.create_reconciliation_group()
+        self.source.link_reconciliation_entity("e4", "group", owner)
+        legacy = findings_view({"expected_id": owner, "category": "membership", "status": "all"},
+                               self.original)["rows"]
+        unexpected = next(row for row in legacy if row.kind == "unexpected_direct_edge")
+        _, acceptance = action_preview("accept", unexpected.acceptance_key, self.original)
+        commit_action(acceptance, path=self.original)
+        self.stage()
+        actual = self.source.row("entities", "e1")["id"]
+        with connect(self.path) as db:
+            workspace = Workspace(db)
+            result = workspace.inspect([("manual", "entity", self.target.id, actual)])
+            proof, effects = workspace.review(result, with_effects=True)
+        before, after = effects["acceptances"][0]
+        self.assertEqual((before.disposition, after.disposition), ("retained", "removed"))
+        self.assertEqual(preview_reconciliation(self.path).acceptance_counts, {"retained": 1})
+        confirm_links(self.path, proof)
+        self.assertEqual(preview_reconciliation(self.path).acceptance_counts, {"removed": 1})
+
     def test_fixture_ingress_views_and_explicit_joint_confirmation(self):
         self.remove_entity("e1")
         self.add_entity("e1", self.expectation["expected_entity_id"], device="child", entry="lighting")
@@ -361,14 +423,14 @@ class StagedReconciliationTests(unittest.TestCase):
         url = "/staged/associations"
         response = client.get(url, query_string=dict(origin="asset", value=self.asset), **options)
         draft = proof_from(response)
-        selection = re.search(r'name="action" value="(add:exact,[^"]+)"', response.get_data(as_text=True))[1]
-        response = client.post(url, data=draft | {"action": selection}, **options)
+        selection = re.search(r'name="proposal" value="(exact,[^"]+)"', response.get_data(as_text=True))[1]
+        response = client.post(url, data=draft | {"action": "apply_page", "proposal": selection}, **options)
         draft = proof_from(response)
         response = client.post(url, data=draft | {"action": "widen"}, **options)
         self.assertIn("1 selected", response.get_data(as_text=True))
-        derived = re.search(r'name="action" value="(add:derived,[^"]+)"', response.get_data(as_text=True))[1]
+        derived = re.search(r'name="proposal" value="(derived,[^"]+)"', response.get_data(as_text=True))[1]
         draft = proof_from(response)
-        draft = proof_from(client.post(url, data=draft | {"action": derived}, **options))
+        draft = proof_from(client.post(url, data=draft | {"action": "apply_page", "proposal": [selection, derived]}, **options))
         proof = proof_from(client.post(url, data=draft | {"action": "review"}, **options), review=True)
         self.assertTrue(self.rows("suggested_match", reference=self.target))
         tampered = proof | {"preview": proof["preview"] + "a"}

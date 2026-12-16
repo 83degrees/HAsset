@@ -75,7 +75,7 @@ def main(mode, scheme, cert, key, browser_host="127.0.0.1"):
         if staged or os.environ.get("ASTV_BULK_PAGE_CASE") == "1":
             from bulk_page_fixture import seed_bulk_page_fixture
 
-            seed_bulk_page_fixture(db)
+            seed_bulk_page_fixture(db, staged=staged)
         elif os.environ.get("ASTV_BASELINE") != "1":
             from hasset.catalogue import Catalogue
             from hasset import ha_refresh

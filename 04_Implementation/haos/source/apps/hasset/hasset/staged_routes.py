@@ -35,6 +35,17 @@ def _finding_key(result):
     return _digest(asdict(result.key))
 
 
+def _proposal_page(workspace, state, result):
+    context = Context(workspace, state)
+    query = state["query"].casefold()
+    proposals = [item for item in (*workspace.exact_proposals(), *result["devices"])
+                 if context.proposal(item) and (query in item["expected"].casefold()
+                                                   or query in item["actual"].display_label.casefold()
+                                                   or query in item["actual"].identifier.casefold())]
+    proposals.sort(key=lambda item: (item["expected"], item["pair"]))
+    return _page(proposals, state["page"])
+
+
 def _origin(args):
     name = _text(args, "origin") or "bulk"
     if name not in ("bulk", "asset", "integration", "reconciliation"):
@@ -115,7 +126,7 @@ def register_staged_routes(app, path, page_context, completed, load_confirmation
 
         def label(reference):
             if reference in workspace.observed:
-                return workspace.observed[reference].identifier
+                return workspace.observed[reference].display_label
             if reference in workspace.expected:
                 return workspace.expected[reference].identifier
             if reference.kind == "asset" and reference.id in workspace.assets:
@@ -124,10 +135,28 @@ def register_staged_routes(app, path, page_context, completed, load_confirmation
                 return integration_names.get(reference.id, reference.id)
             return reference.id
 
+        def observed_evidence(row):
+            return [value for value in (
+                row.domain or "Unresolved integration",
+                entry_names.get(row.entry_id),
+                f"Entry {row.entry_key}" if row.entry_key else "No config entry",
+                f"Subentry {row.subentry_key}" if row.subentry_key else None,
+                f"Registry key {row.native_key}",
+            ) if value]
+
+        def expected_evidence(ref):
+            row = workspace.expected.get(ref)
+            if row:
+                owner = label(row.owner) if row.owner != ref else "Group"
+                return [owner, label(row.integration) if row.integration else None]
+            asset = workspace.assets.get(ref.id)
+            return [asset["label"], asset["model"]] if asset else []
+
         return render_template("staged_inspection.html", **page_context(
             title, active="ha-staged", view=view, evidence=workspace.projection.evidence,
             label=label, entry_names=entry_names, device_domains=device_domains, finding_labels=FINDING_LABELS,
-            finding_key=_finding_key, **context,
+            finding_key=_finding_key, observed_evidence=observed_evidence, expected_evidence=expected_evidence,
+            **context,
         ))
 
     @app.get("/staged/assets")
@@ -216,22 +245,29 @@ def register_staged_routes(app, path, page_context, completed, load_confirmation
 
     def render_workspace(workspace, state, result, error=None):
         context = Context(workspace, state)
-        query = state["query"].casefold()
-        proposals = [item for item in (*workspace.exact_proposals(), *result["devices"])
-                     if context.proposal(item) and (query in item["expected"].casefold()
-                                                   or query in item["actual"].identifier.casefold())]
-        proposals.sort(key=lambda item: (item["expected"], item["pair"]))
-        proposals, more = _page(proposals, state["page"])
+        proposals, more = _proposal_page(workspace, state, result)
         kind = state["kind"]
-        actual = [row for row in workspace.observed_candidates("ha_device" if kind == "asset" else "ha_entity")
-                  if context.actual(row) and state["actual_query"].casefold() in row.identifier.casefold()]
-        actual, more_actual = _page(sorted(actual, key=lambda row: (row.identifier, row.endpoint)), state["actual_page"])
+        observed_kind = "ha_device" if kind == "asset" else "ha_entity"
+        observed_query = state["actual_query"].casefold()
+        actual = [row for row in workspace.observed_candidates(observed_kind) if context.actual(row)
+                  and any(observed_query in value.casefold() for value in
+                          (row.display_label, row.native_key, row.domain or "", row.entry_key or ""))]
+        actual, more_actual = _page(sorted(actual, key=lambda row: (row.display_label, row.endpoint)), state["actual_page"])
         targets = [(ref, label) for ref, label in workspace.expected_candidates(kind)
                    if context.expected(ref) and state["expected_query"].casefold() in label.casefold()]
         targets, more_targets = _page(sorted(targets, key=lambda row: (row[1], row[0])), state["expected_page"])
+        picked_observed = workspace.observed.get(Reference(observed_kind, state["actual"]))
+        picked_target = Reference(KINDS[kind], state["target"]) if state["target"] else None
+        manual_feedback = None
+        if state["actual"] and state["target"]:
+            try:
+                _check_manual(workspace, state, ("manual", kind, state["target"], state["actual"]))
+            except ValidationError as problem:
+                manual_feedback = str(problem)
         return page("Review associations", "workspace", workspace, state=state, result=result, proposals=proposals,
                     actual=actual, targets=targets, back=_return_to(state["origin"]), error=error,
                     more=more, more_actual=more_actual, more_targets=more_targets,
+                    picked_observed=picked_observed, picked_target=picked_target, manual_feedback=manual_feedback,
                     selected={tuple(pair) for pair in state["pairs"]},
                     selected_items={item["pair"]: item for item in result["items"]},
                     draft=bound(signer, state), can_widen=state["origin"]["name"] != "bulk")
@@ -269,13 +305,10 @@ def register_staged_routes(app, path, page_context, completed, load_confirmation
                 state["pairs"] = [pair for pair in state["pairs"] if tuple(pair) not in result["removed"]]
                 error = error or "A derived Device selection was cleared. Review the selection again."
             if action == "review" and not error and not result["errors"] and result["items"]:
-                affected = {Reference(KINDS[item["pair"][1]], item["pair"][2]) for item in result["items"]}
-                affected.update(item["actual"].endpoint for item in result["items"])
-                impacts = [row for row in workspace.projection.results if row.disposition != "coverage"
-                           and any(ref in affected for ref in row.key.endpoints)]
+                proof, effects = workspace.review(result, with_effects=True)
                 return page("Confirm staged associations", "review", workspace, state=state, result=result,
-                            back=_return_to(state["origin"]), draft=bound(signer, state), impacts=impacts,
-                            proof=bound(review_signer, dict(operation="confirm-links", command=workspace.review(result), state=state)))
+                            back=_return_to(state["origin"]), draft=bound(signer, state), effects=effects,
+                            proof=bound(review_signer, dict(operation="confirm-links", command=proof, state=state)))
             return render_workspace(workspace, state, result, error)
 
     @app.post("/staged/associations/confirm")
@@ -333,6 +366,21 @@ def register_staged_routes(app, path, page_context, completed, load_confirmation
         return completed("staged_asset", "Staged Asset created. Associations require separate review.", asset=asset)
 
 
+def _check_manual(workspace, state, pair):
+    item = workspace._consider(pair)
+    context = Context(workspace, state)
+    if not (context.actual(item["actual"]) and context.expected(Reference(KINDS[pair[1]], pair[2]))):
+        raise ValidationError("Widen the scope before adding this pair.")
+    for selected in state["pairs"]:
+        if tuple(selected[1:]) == pair[1:] and selected[0] != "derived":
+            raise ValidationError("This pair is already selected.")
+        if pair[1] != "asset" and (pair[1:3] == tuple(selected[1:3]) or
+                                   selected[1] != "asset" and pair[3] == selected[3]):
+            raise ValidationError("Another selected pair claims an endpoint.")
+        if pair[1] == selected[1] == "asset" and pair[3] == selected[3] and selected[0] == "manual":
+            raise ValidationError("Another manual pair already claims this Device.")
+
+
 def _edit_selection(workspace, state, action):
     form = request.form
     command, _, value = action.partition(":")
@@ -350,16 +398,23 @@ def _edit_selection(workspace, state, action):
         state[command] = min(100000, max(1, int(value)))
     elif command in ("actual", "target"):
         state[command] = uuid_text(value)
-    elif command in ("add", "manual", "remove"):
-        pair = selection(("manual", state["kind"], state["target"], state["actual"]) if command == "manual"
-                         else value.split(","))
-        if command == "remove":
-            state["pairs"] = [row for row in state["pairs"] if tuple(row) != pair]
-            return
-        item = workspace._consider(pair)
-        context = Context(workspace, state)
-        if (command == "manual" and not (context.actual(item["actual"]) and
-                                         context.expected(Reference(KINDS[pair[1]], pair[2])))
-                or command != "manual" and not context.proposal(item)):
-            raise ValidationError("Widen the scope before adding this pair.")
+    elif command in ("apply_page", "select_page"):
+        page, _ = _proposal_page(workspace, state, workspace.inspect(state["pairs"]))
+        visible = {item["pair"] for item in page}
+        values = form.getlist("proposal")
+        if len(values) > PAGE_SIZE:
+            raise ValidationError("Only proposals on the displayed page can be selected.")
+        requested = {selection(value.split(",")) for value in values}
+        if not requested <= visible:
+            raise ValidationError("The displayed proposals changed. Review the current page.")
+        wanted = visible if command == "select_page" else requested
+        retained = [pair for pair in state["pairs"] if tuple(pair) not in visible]
+        selected = canonical([*retained, *wanted])
+        state["pairs"] = selected
+    elif command == "remove":
+        pair = selection(value.split(","))
+        state["pairs"] = [row for row in state["pairs"] if tuple(row) != pair]
+    elif command == "manual":
+        pair = selection(("manual", state["kind"], state["target"], state["actual"]))
+        _check_manual(workspace, state, pair)
         state["pairs"] = canonical([*state["pairs"], pair])

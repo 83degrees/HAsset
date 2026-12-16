@@ -145,7 +145,14 @@ jobs:
           export ASTV_LAN_IPV4="$(hostname -I | awk '{print $1}')"
           test -n "$ASTV_LAN_IPV4"
           export ASTV_CERT="$RUNNER_TEMP/hasset-browser.crt" ASTV_KEY="$RUNNER_TEMP/hasset-browser.key"
+          export ASTV_STAGED_EVIDENCE="$RUNNER_TEMP/hasset-staged-evidence"
           openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=HAsset fixture" \
             -addext "subjectAltName=IP:127.0.0.1,IP:$ASTV_LAN_IPV4" \
             -keyout "$ASTV_KEY" -out "$ASTV_CERT"
           PYTHONPATH="$PWD/$APP" node "$CHECKS/check_ingress_browser.cjs"
+      - name: Retain rendered synthetic staged interface evidence
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: staged-interface-${{ github.event.pull_request.head.sha }}
+          path: ${{ runner.temp }}/hasset-staged-evidence/*.png
+          if-no-files-found: error

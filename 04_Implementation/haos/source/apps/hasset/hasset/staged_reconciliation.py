@@ -139,7 +139,7 @@ def _intent(db, snapshot):
 
 
 class _Comparison:
-    def __init__(self, db):
+    def __init__(self, db, *, proposed_links=()):
         self.snapshot = Snapshot(db)
         self.capture = self.snapshot.capture
         (self.integrations, self.scope, self.selections, self.unresolved,
@@ -148,7 +148,7 @@ class _Comparison:
         self.domain_mapping = {domain: Reference("integration", key) for key, domain in self.integrations.items()}
         self.devices = {row["id"]: row for row in reconciliation_observations(db, "devices")}
         self.entities = self.snapshot.observed
-        apply_staged_links(db, self.snapshot, self.devices, self.entities)
+        apply_staged_links(db, self.snapshot, self.devices, self.entities, proposed_links)
         self.device_status = {key: _status(row, self.capture, device=True) for key, row in self.devices.items()}
         self.entity_status = {key: _status(row, self.capture) for key, row in self.entities.items()}
         self.links = {key: _entity_target(row) for key, row in self.entities.items()}
@@ -430,6 +430,13 @@ class _Comparison:
                     source, expected_entity_id=expected.identifier, label=expected.identifier,
                     status=expected.state,
                 )
+        # A new staged Entity UUID can be the target of an observed member
+        # link even though Group membership still uses legacy catalogue anchors.
+        for reference, expected in self.expected.items():
+            if reference.kind == "expected_entity" and reference.id not in self.snapshot.expected["entity"]:
+                self.snapshot.expected["entity"][reference.id] = {
+                    "expected_entity_id": expected.identifier, "label": expected.identifier, "status": expected.state,
+                }
         owners = {row["observation_id"]: row for row in db.execute("""
             SELECT g.* FROM ha_group_observations g JOIN ha_entity_claims c USING (generation_id,epoch,entity_id)
             WHERE g.generation_id=? AND g.epoch=? AND g.observation_id=c.observation_id
@@ -477,7 +484,7 @@ class _Comparison:
             row["platform"] if kind == "ha_entity" else None, row["device_key"] if kind == "ha_entity" else None,
             Reference("ha_device", device_id) if device_id else None, target,
             Reference("asset", device_asset) if device_asset else None, *status,
-            tuple(sorted(self.result_refs[endpoint])),
+            tuple(sorted(self.result_refs[endpoint])), row["display_name"],
         )
 
     def project(self, db):

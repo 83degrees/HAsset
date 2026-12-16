@@ -1,5 +1,7 @@
 """Association identities and audit used only in the isolated staged copy."""
 
+from itertools import chain
+
 from .catalogue import ValidationError
 
 
@@ -43,10 +45,11 @@ def create_link_store(db):
             BEGIN SELECT RAISE(ABORT,'Staged association history is retained'); END""")
 
 
-def apply_staged_links(db, snapshot, devices, entities):
-    if not links_available(db):
+def apply_staged_links(db, snapshot, devices, entities, proposed=()):
+    stored = db.execute("SELECT * FROM staged_association_creates") if links_available(db) else ()
+    if not stored and not proposed:
         return
-    for link in db.execute("SELECT * FROM staged_association_creates"):
+    for link in chain(stored, proposed):
         kind, target = link["target_kind"], link["target_id"]
         device = kind == "asset"
         records = devices if device else entities
