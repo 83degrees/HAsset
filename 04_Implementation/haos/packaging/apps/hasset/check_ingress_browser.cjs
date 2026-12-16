@@ -160,9 +160,15 @@ async function exerciseStaged(page, frame, post) {
   await filters.press("Enter");
   assert(await filters.locator("..").evaluate(element => element.open));
   await frame.getByLabel("Status", { exact: true }).selectOption("outstanding");
-  await button("Apply filters").press("Enter");
+  const filtered = item => {
+    if (item.parentFrame() !== page.mainFrame()) return false;
+    const url = new URL(item.url());
+    return url.pathname.endsWith("/staged/reconciliation") && url.searchParams.get("disposition") === "outstanding";
+  };
+  await Promise.all([page.waitForEvent("framenavigated", { predicate: filtered }), button("Apply filters").press("Enter")]);
   await frame.getByRole("link", { name: "Review association for this finding" }).first().click();
-  await frame.getByRole("link", { name: "Return to Reconciliation" }).click();
+  await Promise.all([page.waitForEvent("framenavigated", { predicate: filtered }),
+    frame.getByRole("link", { name: "Return to Reconciliation" }).click()]);
   assert.equal(await frame.getByLabel("Status", { exact: true }).inputValue(), "outstanding");
   return "104 synthetic Assets; keyboard filtering, all four entry paths, widening and paging retention, two confirmations, existing-only Device support, filtered return and narrow review passed";
 }

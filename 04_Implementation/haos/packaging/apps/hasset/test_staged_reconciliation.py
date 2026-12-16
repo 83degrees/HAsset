@@ -1,8 +1,10 @@
 """Synthetic integration cases for the isolated v2 comparison."""
 
+from html import unescape
 import re
 import sqlite3
 import unittest
+from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
 from ha_registry_fixture import ReportedRegistry, _entity
@@ -341,6 +343,13 @@ class StagedReconciliationTests(unittest.TestCase):
                     "/staged/integrations/lights", "/staged/reconciliation", "/staged/bulk"):
             with self.subTest(url=url):
                 self.assertEqual(client.get(url, **options).status_code, 200)
+
+        filtered = client.get("/staged/reconciliation", query_string={"disposition": "outstanding"}, **options)
+        entry = re.search(r'href="([^"]+)">Review association for this finding', filtered.get_data(as_text=True))[1]
+        query = urlsplit(unescape(entry)).query
+        workspace = client.get("/staged/associations?" + query, **options)
+        back = re.search(r'href="([^"]+)">Return to Reconciliation', workspace.get_data(as_text=True))[1]
+        self.assertEqual(parse_qs(urlsplit(unescape(back)).query)["disposition"], ["outstanding"])
 
         def proof_from(response, *, review=False):
             self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
