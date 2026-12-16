@@ -180,6 +180,9 @@
   {% elif view == 'review' %}
   <p>{{ state.pairs|length }} new links. The selected slots are currently free. Confirming records these exact pairs and immediately recalculates staged reconciliation.</p>
   <ol class="staged-list">{% for item in result['items'] %}<li>{{ association(item) }}</li>{% endfor %}</ol>
+  {% if impacts %}<details open><summary>Current findings to re-evaluate</summary><ul>
+    {% for row in impacts %}<li>{{ finding_labels.get(row.key.kind, row.category) }} · {{ row.reason }}</li>{% endfor %}
+  </ul></details>{% endif %}
   <div class="staged-actions staged-review-action">
     <form method="post" action="{{ url_for('staged_workspace') }}"><input type="hidden" name="_csrf" value="{{ csrf_token() }}"><input type="hidden" name="preview" value="{{ draft }}"><button>Back to selection</button></form>
     <form method="post" action="{{ url_for('staged_confirm') }}"><input type="hidden" name="_csrf" value="{{ csrf_token() }}"><input type="hidden" name="preview" value="{{ proof }}"><button>Confirm all selected</button></form>

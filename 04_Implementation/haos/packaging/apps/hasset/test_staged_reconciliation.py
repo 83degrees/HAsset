@@ -1,6 +1,7 @@
 """Synthetic integration cases for the isolated v2 comparison."""
 
 import re
+import sqlite3
 import unittest
 from uuid import uuid4
 
@@ -16,10 +17,12 @@ from hasset.reconciliation import findings_view
 from hasset.reconciliation_acceptances import action_preview, commit_action
 from hasset.staged_association import Workspace, confirm as confirm_links
 from hasset.staged_catalogue import (
-    Integration, ModelIntent, Selection, confirm, create_preview_copy, preview,
+    Integration, ModelIntent, Selection, Survivor, confirm, create_preview_copy, preview,
 )
 from hasset.staged_inspection import Inspection
+from hasset.staged_links import create_link_store
 from hasset.staged_reconciliation import Reference, preview_reconciliation
+from hasset.staged_reconciliation_results import Evidence, Projection, Result, ResultKey
 from hasset.web import create_app
 import test_ha_discovery
 
@@ -273,6 +276,53 @@ class StagedReconciliationTests(unittest.TestCase):
             confirm_links(self.path, proof)
         with connect(self.path) as db:
             self.assertFalse(db.execute("SELECT 1 FROM sqlite_schema WHERE name='staged_association_creates'").fetchone())
+
+    def test_joint_confirmation_rolls_back_an_insert_and_retries_on_new_target_uuid(self):
+        self.stage()
+        model = ModelIntent(self.fixture.model, True, (self.lights.id, self.bridge.id),
+                            ((self.definition["id"], self.lights.id), (self.definition["id"], self.bridge.id)))
+        survivor = Survivor(self.asset, self.definition["id"], self.target.id, self.lights.id)
+        plan = preview(self.path, reason="Synthetic concurrent representations", integrations=(self.lights, self.bridge),
+                       models=(model,), selections=(Selection(self.asset, (self.lights.id, self.bridge.id)),),
+                       survivors=(survivor,))
+        confirm(self.path, plan)
+        new = next(item.after for item in plan.impacts if item.after.integration == self.bridge.id)
+        self.assertNotEqual(new.id, self.target.id)
+        self.add_entity("second", new.identifier, platform="bridge", device="child", entry="bridge")
+        self.capture()
+        with connect(self.path, write=True) as db:
+            workspace = Workspace(db)
+            entity, = workspace.exact_proposals()
+            device, = workspace.inspect([entity["pair"]])["devices"]
+            proof = workspace.review(workspace.inspect([entity["pair"], device["pair"]]))
+            create_link_store(db)
+            db.execute("""CREATE TRIGGER fail_fixture_batch BEFORE INSERT ON staged_association_creates
+                WHEN NEW.observed_kind='ha_entity' AND EXISTS(SELECT 1 FROM staged_association_creates)
+                BEGIN SELECT RAISE(ABORT,'synthetic write failure'); END""")
+        with self.assertRaisesRegex(sqlite3.IntegrityError, "synthetic write failure"):
+            confirm_links(self.path, proof)
+        with connect(self.path, write=True) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM staged_association_creates").fetchone()[0], 0)
+            db.execute("DROP TRIGGER fail_fixture_batch")
+        _, committed = confirm_links(self.path, proof)
+        self.assertEqual(len(committed), 2)
+        self.assertFalse(self.rows("suggested_match", reference=Reference("expected_entity", new.id)))
+        with connect(self.path) as db:
+            self.assertIsNone(db.execute("SELECT 1 FROM expected_entities WHERE id=?", (new.id,)).fetchone())
+            self.assertEqual(db.execute("SELECT count(*) FROM ha_association_identities").fetchone()[0], 0)
+
+    def test_six_outstanding_two_context_count_before_paging(self):
+        owners = [self.owner, Reference("asset", str(uuid4())), None]
+        rows = tuple(Result(ResultKey("unassociated" if i < 6 else "linked_unavailable", 1, "registry",
+                                      (Reference("ha_entity", str(uuid4())),)), "incomplete",
+                            "outstanding" if i < 6 else "context", "Synthetic evidence", owners[i % 3])
+                     for i in range(8))
+        projection = Projection(Evidence(1, None, None, "unavailable", None), rows, (), (), (), (), ())
+        page = projection.findings(offset=2, limit=2)
+        self.assertEqual(len(page.rows), 2)
+        counts = page.filtered_counts
+        self.assertEqual((counts.outstanding, counts.context, counts.total), (6, 2, 8))
+        self.assertEqual((counts.affected_owners, counts.unattributed_outstanding), (2, 2))
 
     def test_fixture_ingress_views_and_explicit_joint_confirmation(self):
         self.remove_entity("e1")

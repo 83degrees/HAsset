@@ -220,6 +220,7 @@ def register_staged_routes(app, path, page_context, completed, load_confirmation
         proposals = [item for item in (*workspace.exact_proposals(), *result["devices"])
                      if context.proposal(item) and (query in item["expected"].casefold()
                                                    or query in item["actual"].identifier.casefold())]
+        proposals.sort(key=lambda item: (item["expected"], item["pair"]))
         proposals, more = _page(proposals, state["page"])
         kind = state["kind"]
         actual = [row for row in workspace.observed_candidates("ha_device" if kind == "asset" else "ha_entity")
@@ -245,6 +246,10 @@ def register_staged_routes(app, path, page_context, completed, load_confirmation
                 state = dict(origin=_origin(request.args), wide=False, pairs=[], stamp=stamp, query="", page=1,
                              kind="asset", actual_query="", expected_query="", actual_page=1, expected_page=1,
                              actual="", target="")
+                reference_kind, _, identity = state["origin"]["observed"].partition("-")
+                endpoint = workspace.observed.get(Reference(reference_kind, identity))
+                if endpoint and Context(workspace, state).actual(endpoint):
+                    state.update(actual=identity, kind="entity" if reference_kind == "ha_entity" else "asset")
                 return render_workspace(workspace, state, workspace.inspect([]))
             state, expired = load(signer)
             if expired:
@@ -264,8 +269,12 @@ def register_staged_routes(app, path, page_context, completed, load_confirmation
                 state["pairs"] = [pair for pair in state["pairs"] if tuple(pair) not in result["removed"]]
                 error = error or "A derived Device selection was cleared. Review the selection again."
             if action == "review" and not error and not result["errors"] and result["items"]:
+                affected = {Reference(KINDS[item["pair"][1]], item["pair"][2]) for item in result["items"]}
+                affected.update(item["actual"].endpoint for item in result["items"])
+                impacts = [row for row in workspace.projection.results if row.disposition != "coverage"
+                           and any(ref in affected for ref in row.key.endpoints)]
                 return page("Confirm staged associations", "review", workspace, state=state, result=result,
-                            back=_return_to(state["origin"]), draft=bound(signer, state),
+                            back=_return_to(state["origin"]), draft=bound(signer, state), impacts=impacts,
                             proof=bound(review_signer, dict(operation="confirm-links", command=workspace.review(result), state=state)))
             return render_workspace(workspace, state, result, error)
 
