@@ -6,9 +6,11 @@
 
 Owner: HAsset.
 
+The draft incorporates the owner decisions recorded on ASTV-416 on 16 December 2026. The revised record remains Proposed pending governed review and completion.
+
 ## Decision
 
-Introduce a Model-owned integration applicability matrix and concurrency flag, and explicit Asset Integration selections. Keep integration intent in a separate register with stable UUID and user-defined naming code. Derive Expected Entity identity from Asset and definition for exclusive Models, and additionally from Integration for concurrent Models. Add the Integration code component only for concurrent Models. Preview and confirm a complete identity and name impact when keys change. Preserve old identity anchors, history, confirmed links and memberships through explicit transitions. Leave Group names and the shared namespace rules in force. Remove active Expected Location and retain the distinction between a logical expectation and actual HA Devices.
+Introduce a Model-owned integration applicability matrix and concurrency flag, and explicit Asset Integration selections. Keep integration intent in a separate register with stable UUID, a globally unique user-defined code of 1–64 lowercase ASCII letters or digits, and at most one active mapping per HA integration domain regardless of config-entry count. Derive Expected Entity identity from Asset and definition for exclusive Models, and additionally from Integration for concurrent Models. Add the Integration code component only for concurrent Models. Use comparable confirmed Entity association evidence to propose which supported representation keeps an existing UUID when enabling concurrency. Require explicit selection where that evidence is ambiguous, absent or inapplicable. Give newly created representations distinct UUIDs. Confirm the survivor when disabling concurrency, after previewing all identity, naming and dependency effects. Preserve old identity anchors, history, confirmed links and memberships through explicit transitions. Never clone or silently move a dependency. Leave Group names and the shared namespace rules in force. Remove active Expected Location and retain the distinction between a logical expectation and actual HA Devices.
 
 [Architecture §§15.1–15.2](../01_Architecture/HASSET_ARCHITECTURE.md#151-catalogue-and-evidence) defines scope resolution, key transition, lifecycle and reservation rules.
 

@@ -6,9 +6,11 @@
 
 Owner: HAsset.
 
+The draft incorporates the owner decisions recorded on ASTV-416 on 16 December 2026. The revised record remains Proposed pending governed review and completion.
+
 ## Decision
 
-Stage compatible migration, derive integration suggestions from confirmed same-epoch evidence, explicitly review ambiguous or unsupported intent and preserve legacy expectations as held while unresolved. Require a complete, atomic activation and a paired cold backup and prior candidate for recovery before Stable deployment. Version Catalogue and Analysis formats for the changed relational model. Translate legacy Catalogue only through explicit reviewed conversion and preserve the existing typed UUID, ledger, final-state validation, atomic import and receipt rules.
+Stage compatible migration and derive suggestions from confirmed same-epoch associations while preserving existing records, identifiers and links. Review ambiguity, naming effects and dependencies explicitly. Allow atomic activation only after every live unresolved legacy expectation is mapped, approved for retirement or corrected. Stable uses the completed catalogue. Pair the pre-upgrade HAsset-only cold backup with the prior candidate for recovery. Keep HA Entity IDs unchanged. Version Catalogue and Analysis formats for the changed relational model. Translate legacy Catalogue only through explicit reviewed conversion and preserve the existing typed UUID, ledger, final-state validation, atomic import and receipt rules.
 
 [Architecture §§15.5–15.6](../01_Architecture/HASSET_ARCHITECTURE.md#155-migration-interchange-and-recovery) defines evidence, activation and validation.
 
