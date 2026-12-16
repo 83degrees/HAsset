@@ -112,8 +112,8 @@
   <div class="staged-actions">
     <details{% if disposition or category %} open{% endif %}><summary>Filters</summary><form>
       <input name="display" type="hidden" value="{{ display }}">
-      <label>Status <select name="disposition"><option value="">All</option>{% for option in ('outstanding','accepted','context') %}<option{% if disposition == option %} selected{% endif %}>{{ option }}</option>{% endfor %}</select></label>
-      <label>Category <select name="category"><option value="">All</option>{% for option in categories %}<option{% if category == option %} selected{% endif %}>{{ option }}</option>{% endfor %}</select></label>
+      <label for="finding-status">Status</label><select id="finding-status" name="disposition"><option value="">All</option>{% for option in ('outstanding','accepted','context') %}<option{% if disposition == option %} selected{% endif %}>{{ option }}</option>{% endfor %}</select>
+      <label for="finding-category">Category</label><select id="finding-category" name="category"><option value="">All</option>{% for option in categories %}<option{% if category == option %} selected{% endif %}>{{ option }}</option>{% endfor %}</select>
       <button>Apply filters</button> <a href="{{ url_for('staged_findings') }}">Clear filters</a>
     </form></details>
     <details><summary>Display options</summary><form>
@@ -153,7 +153,7 @@
       {{ selection_paging('page', state.page, more, 'proposal') }}
     </details>
     <details open><summary>Find and pair</summary>
-      <label>Pair type <select name="kind">{% for key, name in [('asset','Device to Asset'),('entity','Asset Entity'),('group','Group Entity')] %}<option value="{{ key }}"{% if state.kind == key %} selected{% endif %}>{{ name }}</option>{% endfor %}</select></label>
+      <label for="pair-type">Pair type</label><select id="pair-type" name="kind">{% for key, name in [('asset','Device to Asset'),('entity','Asset Entity'),('group','Group Entity')] %}<option value="{{ key }}"{% if state.kind == key %} selected{% endif %}>{{ name }}</option>{% endfor %}</select>
       <div class="staged-pair">
         <section><h2>Observed endpoint</h2><label>Search observed <input type="search" name="actual_query" value="{{ state.actual_query }}"></label>
           <ul class="staged-list">{% for row in actual %}<li><button name="action" value="actual:{{ row.endpoint.id }}" aria-pressed="{{ 'true' if state.actual == row.endpoint.id else 'false' }}">{{ row.identifier }}</button></li>{% else %}<li>No eligible observed endpoints</li>{% endfor %}</ul>
@@ -196,7 +196,7 @@
     {% else %}
     <form method="post">
       <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
-      <label>Model <select name="model_id" required><option value="">Select Model</option>{% for model in models %}<option value="{{ model.id }}">{{ model.generated_identifier }}{% if model.display_name %} · {{ model.display_name }}{% endif %}</option>{% endfor %}</select></label>
+      <label for="asset-model">Model</label><select id="asset-model" name="model_id" required><option value="">Select Model</option>{% for model in models %}<option value="{{ model.id }}">{{ model.generated_identifier }}{% if model.display_name %} · {{ model.display_name }}{% endif %}</option>{% endfor %}</select>
       <label>Asset sequence <input name="sequence" inputmode="numeric" required></label>
       <label>Display name <input name="display_name"></label>
       <label>Serial number <input name="serial_number"></label>
