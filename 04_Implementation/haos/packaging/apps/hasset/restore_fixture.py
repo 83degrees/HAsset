@@ -333,6 +333,9 @@ def fingerprint_prior_rows(*, schema_nine):
         for (table,) in db.execute(
             "SELECT name FROM sqlite_schema WHERE type='table' AND name NOT GLOB 'sqlite_*' ORDER BY name"
         ):
+            if table.startswith("staged_"):
+                assert db.execute(f'SELECT 1 FROM "{table}" LIMIT 1').fetchone() is None
+                continue
             columns = "id,generation_id,epoch,entity_id,observation_id,coverage,provenance" if (
                 schema_nine and table == "ha_group_observations"
             ) else "*"

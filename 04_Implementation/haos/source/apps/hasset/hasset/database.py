@@ -18,8 +18,10 @@ from .group_schema import rebuild_group_schema, verify_group_state
 from .observation_schema import create_observation_schema, extend_group_observation_schema
 from .reconciliation_schema import create_reconciliation_schema, extend_reconciliation_schema, verify_acceptance_roles
 
+from .staged_schema import create_staged_catalogue_schema
+
 DATABASE_PATH = Path("/data/hasset/hasset.sqlite3")
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 11
 METADATA_SCHEMA = (
     "CREATE TABLE app_metadata (key TEXT NOT NULL PRIMARY KEY, value TEXT NOT NULL)"
 )
@@ -172,6 +174,8 @@ def _check_model_schema(db, version):
         if version >= 10:
             extend_group_observation_schema(reference)
             extend_reconciliation_schema(reference)
+        if version >= 11:
+            create_staged_catalogue_schema(reference)
         expected = [row[0] for row in reference.execute(query)]
     if [row[0] for row in db.execute(query)] != expected:
         raise DatabaseError(f"Unexpected schema {version} database layout")
@@ -404,6 +408,27 @@ def _migrate_nine_to_ten(db):
         db.execute("PRAGMA user_version=10")
 
 
+def _migrate_ten_to_eleven(db):
+    _check_model_schema(db, 10)
+    _check_integrity(db)
+    tables = [
+        row[0] for row in db.execute(
+            "SELECT name FROM sqlite_schema WHERE type='table' AND name NOT GLOB 'sqlite_*' ORDER BY name"
+        )
+    ]
+    before = _catalogue_digest(db, tables)
+    with _startup_step("schema 11 staging creation"):
+        create_staged_catalogue_schema(db)
+    with _startup_step("schema 11 verification"):
+        _check_model_schema(db, 11)
+        _check_integrity(db)
+        if [tuple(row) for row in db.execute("PRAGMA integrity_check")] != [("ok",)]:
+            raise DatabaseError("Schema 11 failed integrity verification")
+        if _catalogue_digest(db, tables) != before:
+            raise DatabaseError("Existing data changed during schema 11 migration")
+        db.execute("PRAGMA user_version=11")
+
+
 def initialize(path=DATABASE_PATH):
     with _startup_step("database open"):
         connection = sqlite3.connect(path, isolation_level=None, timeout=30)
@@ -477,6 +502,11 @@ def initialize(path=DATABASE_PATH):
                     version = db.execute("PRAGMA user_version").fetchone()[0]
                 if version == 9:
                     _migrate_nine_to_ten(db)
+                    db.commit()
+                    db.execute("BEGIN IMMEDIATE")
+                    version = db.execute("PRAGMA user_version").fetchone()[0]
+                if version == 10:
+                    _migrate_ten_to_eleven(db)
                 else:
                     _check_model_schema(db, SCHEMA_VERSION)
                     _read_marker(db)

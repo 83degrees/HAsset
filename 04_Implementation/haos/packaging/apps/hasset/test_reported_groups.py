@@ -426,8 +426,8 @@ class ReportedLifecycleTests(unittest.TestCase):
             with self.assertRaisesRegex(DatabaseError, "schema 10 verification"):
                 initialize(cold)
         self.assertEqual(cold.read_bytes(), before)
-        self.assertEqual(initialize(cold), 10)
-        self.assertEqual(initialize(cold), 10)
+        self.assertEqual(initialize(cold), 11)
+        self.assertEqual(initialize(cold), 11)
 
 
 def seed_native_backup(path, *, domain_only=False):

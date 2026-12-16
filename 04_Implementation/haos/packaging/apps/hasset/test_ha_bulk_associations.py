@@ -1,4 +1,4 @@
-"""Synthetic schema-10 and Ingress regression coverage for bulk association."""
+"""Synthetic database and Ingress regression coverage for bulk association."""
 
 from concurrent.futures import ThreadPoolExecutor
 from html import unescape
@@ -19,7 +19,7 @@ from bulk_page_fixture import seed_bulk_page_fixture
 
 from ha_registry_fixture import _entity
 from hasset.catalogue import ValidationError
-from hasset.database import connect, initialize, read_snapshot
+from hasset.database import SCHEMA_VERSION, connect, initialize, read_snapshot
 from hasset.ha_associations import AssociationPreviewChanged, commit_association, preview_association
 from hasset.ha_bulk_associations import (
     MAX_PROOF, _exact, build_proof, canonical, commit_bulk, exact_page, inspect_selection,
@@ -296,7 +296,7 @@ class BulkTests(unittest.TestCase):
         shutil.copyfile(self.path, backup)
         initialize(backup)
         with connect(backup) as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 10)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], SCHEMA_VERSION)
         self.assertEqual(self.counts(backup), (1, 1, 2, 2))
         self.assertIsInstance(findings_view({}, backup)["rows"], list)
         for kind, pair in (("entities", entity), ("devices", device)):
