@@ -5,7 +5,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from hasset.database import DatabaseError, connect, initialize, read_initialized_at
+from hasset.database import SCHEMA_VERSION, DatabaseError, connect, initialize, read_initialized_at
 
 
 class ExcelReceiptSchemaTests(unittest.TestCase):
@@ -41,15 +41,15 @@ class ExcelReceiptSchemaTests(unittest.TestCase):
             with self.assertRaisesRegex(DatabaseError, "schema 9 verification"):
                 initialize(self.path)
         self.assertEqual(self.path.read_bytes(), before)
-        self.assertEqual(initialize(self.path), 10)
-        self.assertEqual(initialize(self.path), 10)
+        self.assertEqual(initialize(self.path), SCHEMA_VERSION)
+        self.assertEqual(initialize(self.path), SCHEMA_VERSION)
         self.assertEqual(read_initialized_at(self.path), marker)
         with connect(self.path) as db:
             self.assertEqual(db.execute("SELECT code FROM domains").fetchone()[0], "sensor")
             self.assertEqual(db.execute("SELECT COUNT(*) FROM excel_imports").fetchone()[0], 0)
 
     def test_fresh_database_persists_only_bound_receipt_fields(self):
-        self.assertEqual(initialize(self.path), 10)
+        self.assertEqual(initialize(self.path), SCHEMA_VERSION)
         receipt = (
             "7b7aad3f-ea9e-443c-a26c-80f4620074a3",
             "2026-12-07T13:00:00.999999+00:00",
@@ -65,6 +65,6 @@ class ExcelReceiptSchemaTests(unittest.TestCase):
                 with self.subTest(filename=filename), self.assertRaises(sqlite3.IntegrityError):
                     db.execute(insert, ("7c7aad3f-ea9e-443c-a26c-80f4620074a3", receipt[1],
                                         filename, *receipt[3:]))
-        self.assertEqual(initialize(self.path), 10)
+        self.assertEqual(initialize(self.path), SCHEMA_VERSION)
         with connect(self.path) as db:
             self.assertEqual([tuple(row) for row in db.execute("SELECT * FROM excel_imports")], [receipt])
