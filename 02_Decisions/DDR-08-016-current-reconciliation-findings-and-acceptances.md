@@ -2,7 +2,11 @@
 
 ## Status
 
-`Accepted`
+`Superseded`
+
+Superseded in the scope below by [DDR-08-022](DDR-08-022-two-way-reconciliation-and-joint-association.md) under [ASTV-416](https://linear.app/83degrees/issue/ASTV-416/formalise-hasset-v20-multi-integration-and-reconciliation-architecture).
+
+For v2.0, this replaces the comparison fields and the finding and count contract. Typed comparison, current-only derivation and the acceptance lifecycle carry forward.
 
 [Owner acceptance, 7 December 2026 at 09:56:33 UTC](https://linear.app/83degrees/issue/ASTV-396/define-hasset-expectedactual-reconciliation-and-current-finding#comment-e0446427-0715-44b3-ab9d-9e286135d172) covers PR #37 head `de003a3f055dbcc1216c065e59e4c36c0931e604`.
 

@@ -2,7 +2,11 @@
 
 ## Status
 
-`Accepted`
+`Superseded`
+
+Superseded in the scope below by [DDR-08-022](DDR-08-022-two-way-reconciliation-and-joint-association.md) under [ASTV-416](https://linear.app/83degrees/issue/ASTV-416/formalise-hasset-v20-multi-integration-and-reconciliation-architecture).
+
+For v2.0, this replaces the positive Device-evidence criteria and the review flow. Explicit confirmation, dependency handling and replay protection carry forward.
 
 Owner is HAsset.
 

@@ -2,7 +2,11 @@
 
 ## Status
 
-`Accepted`
+`Superseded`
+
+Superseded in the scope below by [DDR-08-023](DDR-08-023-overhaul-migration-and-versioned-interchange.md) under [ASTV-416](https://linear.app/83degrees/issue/ASTV-416/formalise-hasset-v20-multi-integration-and-reconciliation-architecture).
+
+For v2.0, this replaces the catalogue shape and workbook format scope. Separate profiles, typed UUIDs, atomic validation and receipts carry forward.
 
 [Owner acceptance, 7 December 2026](https://linear.app/83degrees/issue/ASTV-398/define-hasset-excel-interchange-migration-mapping-and-atomic-import#comment-2b6b3d7d-c27a-4c3e-96f9-01fca80386b0) covers PR #40 head `b79b514a6425f7469487efc947c8443d7bf24cfe`.
 
