@@ -13,9 +13,11 @@ from hasset.ha_registers import edit_scope
 from hasset.observation_continuity import declare_break, preview_break
 from hasset.reconciliation import findings_view
 from hasset.reconciliation_acceptances import action_preview, commit_action
+from hasset.staged_association import Workspace, confirm as confirm_links
 from hasset.staged_catalogue import (
     Integration, ModelIntent, Selection, confirm, create_preview_copy, preview,
 )
+from hasset.staged_inspection import Inspection
 from hasset.staged_reconciliation import Reference, preview_reconciliation
 import test_ha_discovery
 
@@ -204,6 +206,71 @@ class StagedReconciliationTests(unittest.TestCase):
         self.assertEqual(by_key["e2"].state, "comparable")
         self.assertIsNone(by_key["e2"].device)
         self.assertFalse(self.rows("naming"))
+
+    def test_asset_inspection_nests_extra_entities_without_assigning_ownership(self):
+        self.add_entity("extra", "light.extra", device="child", entry="bridge")
+        self.capture()
+        self.device_link()
+        self.stage()
+        projection = preview_reconciliation(self.path)
+        by_key = {row.native_key: row for row in projection.observed}
+        inspection = Inspection(projection)
+        groups = list(inspection.for_asset(self.owner))
+        rows = [endpoint for group in groups for entry in group.entries
+                for endpoint in (*entry.entities, *(child for device in entry.devices for child in device.entities))]
+        extra, = [row for row in rows if row.observation.endpoint == by_key["extra"].endpoint]
+        self.assertTrue(extra.attachment_only)
+        self.assertIsNone(extra.expected)
+        self.assertIsNone(extra.observation.linked_target)
+        self.assertEqual(list(inspection.expected_only(self.owner))[0].disposition, "Absent")
+        self.assertEqual(len(rows), len({row.observation.endpoint for row in rows}))
+
+    def test_confirm_entity_then_reenter_with_existing_only_device_support(self):
+        self.remove_entity("e1")
+        self.add_entity("e1", self.expectation["expected_entity_id"], device="child", entry="lighting")
+        self.capture()
+        self.stage()
+        with connect(self.path) as db:
+            workspace = Workspace(db)
+            entity, = workspace.exact_proposals()
+            selection = workspace.inspect([entity["pair"]])
+            selected_only, = selection["devices"]
+            self.assertEqual([row["source"] for row in selected_only["support"]], ["Selected exact Entity"])
+            proof = workspace.review(selection)
+        first = confirm_links(self.path, proof)
+        self.assertEqual(confirm_links(self.path, proof), first)
+        self.assertFalse(self.rows("suggested_match", reference=self.target))
+        self.assertTrue(self.rows("device_consistency", reference=self.owner))
+        with connect(self.path) as db:
+            workspace = Workspace(db)
+            existing_only, = workspace.inspect([])["devices"]
+            self.assertEqual([row["source"] for row in existing_only["support"]], ["Confirmed Entity link"])
+            proof = workspace.review(workspace.inspect([existing_only["pair"]]))
+        confirm_links(self.path, proof)
+        self.assertFalse(self.rows("device_consistency", reference=self.owner))
+        with connect(self.path) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM staged_association_creates").fetchone()[0], 2)
+            self.assertEqual(db.execute("SELECT count(*) FROM ha_association_identities").fetchone()[0], 0)
+        with connect(self.original) as db:
+            self.assertFalse(db.execute("SELECT 1 FROM staged_preview_copy").fetchone())
+            self.assertEqual(db.execute("SELECT count(*) FROM ha_association_identities").fetchone()[0], 0)
+
+    def test_exclusion_after_review_rejects_entire_staged_batch(self):
+        self.remove_entity("e1")
+        self.add_entity("e1", self.expectation["expected_entity_id"], device="child", entry="lighting")
+        self.capture()
+        self.stage()
+        with connect(self.path) as db:
+            workspace = Workspace(db)
+            entity, = workspace.exact_proposals()
+            device, = workspace.inspect([entity["pair"]])["devices"]
+            proof = workspace.review(workspace.inspect([entity["pair"], device["pair"]]))
+        observed = self.source.row("devices", "child")
+        edit_scope("devices", [(observed["id"], observed["flag_revision"])], 1, self.path)
+        with self.assertRaisesRegex(ValidationError, "evidence changed"):
+            confirm_links(self.path, proof)
+        with connect(self.path) as db:
+            self.assertFalse(db.execute("SELECT 1 FROM sqlite_schema WHERE name='staged_association_creates'").fetchone())
 
     def test_retired_cell_inside_selected_integration(self):
         other = self.fixture.definition(self.domain, suffix="additional")

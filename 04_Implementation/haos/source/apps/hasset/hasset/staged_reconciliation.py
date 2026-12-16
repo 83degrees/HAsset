@@ -4,12 +4,12 @@ from collections import defaultdict
 from dataclasses import dataclass
 import json
 
-from .catalogue import ValidationError
 from .database import read_snapshot
 from .ha_registers import reconciliation_observations
 from .reconciliation import Snapshot
 from .reconciliation_membership import membership_findings
 from .staged_catalogue import ModelIntent, Selection, _review_legacy_expectations, _stage_rows
+from .staged_links import apply_staged_links, require_preview_copy
 from .staged_reconciliation_acceptances import preview_acceptances
 from .staged_reconciliation_results import (
     ActualCoverage, Evidence, ExpectedCoverage, IntegrationCoverage, Observation, Projection, Reference, Result, ResultKey,
@@ -148,6 +148,7 @@ class _Comparison:
         self.domain_mapping = {domain: Reference("integration", key) for key, domain in self.integrations.items()}
         self.devices = {row["id"]: row for row in reconciliation_observations(db, "devices")}
         self.entities = self.snapshot.observed
+        apply_staged_links(db, self.snapshot, self.devices, self.entities)
         self.device_status = {key: _status(row, self.capture, device=True) for key, row in self.devices.items()}
         self.entity_status = {key: _status(row, self.capture) for key, row in self.entities.items()}
         self.links = {key: _entity_target(row) for key, row in self.entities.items()}
@@ -520,6 +521,5 @@ class _Comparison:
 def preview_reconciliation(path):
     """Read an explicitly staged fixture copy in a single read-only transaction."""
     with read_snapshot(path) as db:
-        if not db.execute("SELECT 1 FROM staged_preview_copy").fetchone():
-            raise ValidationError("Create an isolated database copy for staged reconciliation preview.")
+        require_preview_copy(db)
         return _Comparison(db).project(db)
