@@ -38,17 +38,19 @@ HAsset helps Home Assistant users maintain an expected catalogue of physical ass
 
 ## Contracts provided
 
-None declared.
+- [Catalogue Excel v2](../03_Contracts/HASSET_CATALOGUE_EXCEL_V2.md) defines editable catalogue exchange.
+- [Analysis Excel v2](../03_Contracts/HASSET_ANALYSIS_EXCEL_V2.md) defines independent read-only reporting.
+- [Catalogue v1 conversion](../03_Contracts/HASSET_CATALOGUE_V1_CONVERSION.md) defines the reviewed dry-run route into the v2 format.
 
 ## Contracts consumed
 
-For the v0.7 discovery candidate, HAsset consumes the [approved Home Assistant Core read surface](../01_Architecture/HASSET_ARCHITECTURE.md#115-approved-discovery-api-boundary) through the Supervisor proxy. The Excel interchange specification remains deferred.
+For the v0.7 discovery candidate, HAsset consumes the [approved Home Assistant Core read surface](../01_Architecture/HASSET_ARCHITECTURE.md#115-approved-discovery-api-boundary) through the Supervisor proxy.
 
 ## Product dependencies
 
 - Home Assistant OS and Supervisor for App delivery, Ingress, and backup/restore. Discovery reads one Home Assistant instance. The approved reconciliation target uses the last successful observation from that instance.
 - Python and SQLite within the App. The [architecture](../01_Architecture/HASSET_ARCHITECTURE.md#11-foundation-deployment-architecture-and-security-boundary) defines runtime and platform compatibility.
-- Excel workbook format for the planned import/export capability.
+- Excel workbook format for catalogue exchange and analysis reporting.
 
 ## Implementation namespace / naming identity
 
