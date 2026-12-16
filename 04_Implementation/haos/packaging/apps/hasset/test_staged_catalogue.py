@@ -1,6 +1,7 @@
 """Synthetic tests for isolated staging and the schema-10 upgrade boundary."""
 
 from dataclasses import replace
+import json
 from shutil import copyfile
 import sqlite3
 import unittest
@@ -73,6 +74,99 @@ class StagedCatalogueTests(unittest.TestCase):
             self.assertEqual(db.execute("SELECT expected_entity_id FROM expected_entities").fetchone()[0],
                              first.after.identifier)
             self.assertEqual(db.execute("SELECT count(*) FROM physical_asset_sequence_allocations").fetchone()[0], 1)
+
+    def test_unconfigured_model_holds_legacy_but_empty_asset_is_not_unresolved(self):
+        no_expectations = self.fixture.fixture.make_model(2)
+        empty_asset = self.fixture.fixture.create(model=no_expectations)
+        self.copy()
+        legacy_identifier = self.fixture.rows(asset_id=self.asset)[0]["expected_entity_id"]
+        empty_model = ModelIntent(no_expectations, False, (self.a.id,), ())
+        for models, selections in (
+            ((), ()),
+            ((empty_model,), (Selection(empty_asset, (self.a.id,)),)),
+        ):
+            with self.subTest(models=models):
+                plan = preview(self.path, reason="check unconfigured legacy coverage", integrations=(self.a,),
+                               models=models, selections=selections)
+                self.assertEqual(plan.unresolved_assets, (self.asset,))
+                self.assertEqual(plan.impacts, ())
+                held, = plan.legacy_expectations
+                self.assertEqual((held.id, held.asset, held.definition, held.identifier),
+                                 (self.legacy_id, self.asset, self.definition, legacy_identifier))
+                self.assertEqual((held.disposition, held.reason, held.target),
+                                 ("held", "Model intent is unconfigured.", None))
+
+    def test_matrix_and_selection_gaps_account_for_each_legacy_row(self):
+        second_definition = self.fixture.definition(self.domain, suffix="extra")["id"]
+        legacy = {row["definition_id"]: row["id"] for row in self.fixture.rows(asset_id=self.asset)}
+        self.copy()
+        with connect(self.path) as db:
+            tables = [row[0] for row in db.execute(
+                "SELECT name FROM sqlite_schema WHERE type='table' AND name NOT GLOB 'sqlite_*' "
+                "AND name NOT GLOB 'staged_*' ORDER BY name"
+            )]
+            before = _catalogue_digest(db, tables)
+        for cells, selected, reasons in (
+            ((), (self.a,), (
+                "Definition has no Integration applicability.", "Definition has no Integration applicability.",
+            )),
+            (((self.definition, self.a.id),), (self.a,), (
+                None, "Definition has no Integration applicability.",
+            )),
+            (((self.definition, self.a.id), (second_definition, self.b.id)), (self.a,), (
+                None, "Definition has no applicable cell for the selected Integrations.",
+            )),
+            (((self.definition, self.a.id), (second_definition, self.a.id)), (self.b,), (
+                "Definition has no applicable cell for the selected Integrations.",
+                "Definition has no applicable cell for the selected Integrations.",
+            )),
+            (((self.definition, self.a.id), (second_definition, self.b.id)), (), (
+                "Asset has no Integration selection.", "Asset has no Integration selection.",
+            )),
+        ):
+            with self.subTest(cells=cells, selected=selected):
+                plan = self.apply(selected, model=replace(self.model, cells=cells))
+                self.assertEqual(plan.unresolved_assets, (self.asset,))
+                self.assertEqual(len(plan.legacy_expectations), 2)
+                review = {row.definition: row for row in plan.legacy_expectations}
+                for definition, reason in zip((self.definition, second_definition), reasons, strict=True):
+                    entry = review[definition]
+                    self.assertEqual(entry.id, legacy[definition])
+                    self.assertEqual(entry.reason, reason)
+                    self.assertEqual(entry.disposition, "held" if reason else "mapped")
+                    if reason:
+                        self.assertIsNone(entry.target)
+                    else:
+                        self.assertEqual(entry.target.id, entry.id)
+                        self.assertTrue(entry.target.active)
+                with connect(self.path) as db:
+                    self.assertEqual(_catalogue_digest(db, tables), before)
+                    intent = db.execute("SELECT intent FROM staged_commands WHERE id=?", (plan.command,)).fetchone()[0]
+                    self.assertEqual(len(json.loads(intent)["legacy_expectations"]), 2)
+
+    def test_reviewed_legacy_retirement_is_distinct_from_incomplete_intent(self):
+        retired_definition = self.fixture.definition(self.domain, suffix="retired")
+        self.fixture.entities.commit(self.fixture.definition_preview(retired_definition, "retire"))
+        self.copy()
+        self.apply((self.a,))
+        plan = self.apply((self.a,), model=replace(self.model, cells=()))
+        by_definition = {row.definition: row for row in plan.legacy_expectations}
+        self.assertEqual(by_definition[self.definition].disposition, "held")
+        self.assertEqual(by_definition[retired_definition["id"]].disposition, "retired")
+        self.assertEqual(plan.unresolved_assets, (self.asset,))
+        self.assertFalse(plan.impacts[0].after.active)
+        with connect(self.path) as db:
+            self.assertEqual(db.execute("SELECT status FROM expected_entities WHERE id=?",
+                                        (self.legacy_id,)).fetchone()[0], "active")
+
+    def test_held_legacy_name_is_reserved_after_a_staged_rekey(self):
+        self.copy()
+        concurrent = replace(self.model, concurrent=True)
+        keep = Survivor(self.asset, self.definition, self.legacy_id, self.a.id)
+        split = self.apply((self.a, self.b), model=concurrent, survivors=(keep,))
+        alternate = next(impact.after.id for impact in split.impacts if impact.after.integration == self.b.id)
+        with self.assertRaisesRegex(ValidationError, f"reserved by {self.legacy_id}"):
+            self.preview((self.b,), survivors=(Survivor(self.asset, self.definition, alternate, self.b.id),))
 
     def test_split_join_repeat_expansion_and_retirement(self):
         self.copy()
@@ -250,9 +344,18 @@ class StagedCatalogueTests(unittest.TestCase):
         self.assertEqual(new.memberships, ())
         confirm(self.path, plan)
         with connect(self.path) as db:
-            self.assertEqual(
-                db.execute("SELECT count(*) FROM ha_entity_associations").fetchone()[0], 2
-            )
+            dependencies = ("ha_entity_associations", "group_memberships", "reconciliation_acceptances")
+            baseline = _catalogue_digest(db, dependencies)
+        held = preview(
+            self.path, reason="withhold target intent for linked legacy expectations",
+            integrations=(actual, self.b), models=(), selections=(),
+        )
+        self.assertEqual({row.id for row in held.legacy_expectations if row.disposition == "held"},
+                         {expected, other["id"]})
+        confirm(self.path, held)
+        with connect(self.path) as db:
+            self.assertEqual(_catalogue_digest(db, dependencies), baseline)
+            self.assertEqual(db.execute("SELECT count(*) FROM ha_entity_associations").fetchone()[0], 2)
             self.assertEqual(db.execute("SELECT count(*) FROM group_memberships").fetchone()[0], 1)
             self.assertEqual(db.execute("SELECT count(*) FROM reconciliation_acceptances").fetchone()[0], 1)
 

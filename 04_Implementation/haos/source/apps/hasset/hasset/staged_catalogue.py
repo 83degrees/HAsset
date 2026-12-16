@@ -75,6 +75,17 @@ class Impact:
 
 
 @dataclass(frozen=True)
+class LegacyExpectation:
+    id: str
+    asset: str
+    definition: str
+    identifier: str
+    disposition: str
+    reason: str | None
+    target: Entity | None
+
+
+@dataclass(frozen=True)
 class Plan:
     command: str
     reason: str
@@ -85,6 +96,7 @@ class Plan:
     survivors: tuple[Survivor, ...]
     suggestions: tuple[Survivor, ...]
     unresolved_assets: tuple[str, ...]
+    legacy_expectations: tuple[LegacyExpectation, ...]
     impacts: tuple[Impact, ...]
 
 
@@ -243,11 +255,51 @@ def _choose_group(pair, requested, rows, source, approval, comparable, integrati
     return result, suggestion
 
 
-def _project(db, command, targets, current, integrations, survivors):
+def _review_legacy_expectations(legacy, final, models, selections):
+    applicability = defaultdict(set)
+    for model in models.values():
+        for definition, integration in model.cells:
+            applicability[model.id, definition].add(integration)
+
+    review = []
+    for (asset, definition), source in legacy.items():
+        identity = source["id"]
+        model_id = source["model_id"]
+        target = final.get(identity)
+        reason = None
+        if source["status"] == "retired":
+            disposition = "retired"
+            reason = "Retired in the legacy catalogue."
+        elif target is not None and target.active:
+            disposition = "mapped"
+        else:
+            disposition = "held"
+            applicable = applicability.get((model_id, definition))
+            selection = selections.get(asset)
+            if model_id not in models:
+                reason = "Model intent is unconfigured."
+            elif not applicable:
+                reason = "Definition has no Integration applicability."
+            elif selection is None or not selection.integrations:
+                reason = "Asset has no Integration selection."
+            elif applicable.isdisjoint(selection.integrations):
+                reason = "Definition has no applicable cell for the selected Integrations."
+            else:
+                reason = "The target does not retain this legacy identity."
+        review.append(LegacyExpectation(
+            identity, asset, definition, source["expected_entity_id"], disposition, reason,
+            target if disposition == "mapped" else None,
+        ))
+    return tuple(review)
+
+
+def _project(db, command, targets, current, integrations, survivors, models, selections):
     legacy = {
         (row["asset_id"], row["definition_id"]): row for row in db.execute(
-            """SELECT l.id,i.asset_id,i.definition_id,l.expected_entity_id,l.status
-                FROM expected_entities l JOIN expected_entity_identities i ON i.id=l.id"""
+            """SELECT l.id,i.asset_id,i.definition_id,l.expected_entity_id,l.status,a.model_id
+                FROM expected_entities l JOIN expected_entity_identities i ON i.id=l.id
+                JOIN physical_assets a ON a.id=i.asset_id
+                ORDER BY i.asset_id,i.definition_id"""
         )
     }
     groups = defaultdict(list)
@@ -277,17 +329,21 @@ def _project(db, command, targets, current, integrations, survivors):
     if survivors:
         raise ValidationError("Survivor selection refers to an unaffected identity.")
 
+    legacy_review = _review_legacy_expectations(legacy, final, models, selections)
+    mapped = {row.id for row in legacy_review if row.disposition == "mapped"}
     claims = {}
     for row in db.execute("SELECT * FROM expected_entity_identifiers"):
-        owner = row["asset_entity_id"] or row["group_id"]
-        if row["group_id"] is not None or owner not in final:
-            claims[row["expected_entity_id"]] = owner
+        if row["group_id"] is not None:
+            claims[row["expected_entity_id"]] = ("group", row["group_id"])
+        elif row["asset_entity_id"] not in mapped:
+            claims[row["expected_entity_id"]] = ("entity", row["asset_entity_id"])
     anchors = set()
     for row in sorted(final.values(), key=lambda item: item.id):
+        owner = ("entity", row.id)
         holder = claims.get(row.identifier)
-        if holder is not None:
-            raise ValidationError(f"Identifier {row.identifier} is reserved by {holder}; requested by {row.id}.")
-        claims[row.identifier] = row.id
+        if holder is not None and holder != owner:
+            raise ValidationError(f"Identifier {row.identifier} is reserved by {holder[1]}; requested by {row.id}.")
+        claims[row.identifier] = owner
         if row.key in anchors:
             raise ValidationError(f"Two staged identities would claim the same key for {row.id}.")
         anchors.add(row.key)
@@ -313,7 +369,7 @@ def _project(db, command, targets, current, integrations, survivors):
             (identity, association[0] if association else None, association[0] if association else None),
         ))
         impacts.append(Impact(before, after, association, memberships, acceptances))
-    return tuple(impacts), tuple(suggestions)
+    return tuple(impacts), tuple(suggestions), legacy_review
 
 
 def _plan(db, command, reason, integrations, models, selections, survivors):
@@ -341,16 +397,17 @@ def _plan(db, command, reason, integrations, models, selections, survivors):
     if db.execute("SELECT 1 FROM staged_commands WHERE id=?", (command,)).fetchone():
         raise ValidationError("This staged command has already been applied.")
     current = _stage_rows(db)
-    targets, unresolved = _targets(
-        db, registry, _unique_map(models, lambda item: item.id, "Model intent"),
-        _unique_map(selections, lambda item: item.asset, "Asset selection"),
-    )
-    impacts, suggestions = _project(
+    model_intent = _unique_map(models, lambda item: item.id, "Model intent")
+    asset_selections = _unique_map(selections, lambda item: item.asset, "Asset selection")
+    targets, unresolved = _targets(db, registry, model_intent, asset_selections)
+    impacts, suggestions, legacy_review = _project(
         db, command, targets, current, registry,
         _unique_map(survivors, lambda item: (item.asset, item.definition), "survivor decision"),
+        model_intent, asset_selections,
     )
+    unresolved_assets = set(unresolved) | {row.asset for row in legacy_review if row.disposition == "held"}
     return Plan(command, reason, _source(db), integrations, models, selections, survivors,
-                suggestions, unresolved, impacts)
+                suggestions, tuple(sorted(unresolved_assets)), legacy_review, impacts)
 
 
 def create_preview_copy(source, destination):
@@ -451,6 +508,7 @@ def confirm(path, plan):
                     "selections": [asdict(item) for item in plan.selections],
                     "survivors": [asdict(item) for item in plan.survivors],
                     "unresolved_assets": plan.unresolved_assets,
+                    "legacy_expectations": [asdict(item) for item in plan.legacy_expectations],
                 }), datetime.now(UTC).isoformat()),
             )
             _save_intent(db, plan)
