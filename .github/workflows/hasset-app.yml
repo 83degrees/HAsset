@@ -129,6 +129,13 @@ jobs:
           "$RUNNER_TEMP/hasset-browser-venv/bin/python" -m pip install \
             --only-binary=:all: --require-hashes -r "$APP/requirements.lock"
           npm install --prefix "$RUNNER_TEMP/hasset-browser" --ignore-scripts --no-save --no-package-lock playwright@1.65.2
+          # Browser system dependencies come from Ubuntu. A bundled Microsoft
+          # package feed can return 403 and stop Playwright's apt update.
+          for source in /etc/apt/sources.list.d/microsoft-prod.{list,sources}; do
+            if test -f "$source"; then
+              sudo mv -- "$source" "$RUNNER_TEMP/$(basename "$source")"
+            fi
+          done
           node "$RUNNER_TEMP/hasset-browser/node_modules/playwright/cli.js" install --with-deps chromium webkit
       - name: Exercise supported browser paths over two Ingress hops
         run: |
@@ -138,7 +145,14 @@ jobs:
           export ASTV_LAN_IPV4="$(hostname -I | awk '{print $1}')"
           test -n "$ASTV_LAN_IPV4"
           export ASTV_CERT="$RUNNER_TEMP/hasset-browser.crt" ASTV_KEY="$RUNNER_TEMP/hasset-browser.key"
+          export ASTV_STAGED_EVIDENCE="$RUNNER_TEMP/hasset-staged-evidence"
           openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=HAsset fixture" \
             -addext "subjectAltName=IP:127.0.0.1,IP:$ASTV_LAN_IPV4" \
             -keyout "$ASTV_KEY" -out "$ASTV_CERT"
           PYTHONPATH="$PWD/$APP" node "$CHECKS/check_ingress_browser.cjs"
+      - name: Retain rendered synthetic staged interface evidence
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: staged-interface-${{ github.event.pull_request.head.sha }}
+          path: ${{ runner.temp }}/hasset-staged-evidence/*.png
+          if-no-files-found: error

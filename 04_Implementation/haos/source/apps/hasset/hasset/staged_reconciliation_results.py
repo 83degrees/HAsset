@@ -95,6 +95,11 @@ class Observation:
     state: str
     reason: str | None
     results: tuple[ResultKey, ...]
+    display_name: str | None = None
+
+    @property
+    def display_label(self):
+        return (self.display_name or self.identifier) if self.endpoint.kind == "ha_device" else self.identifier
 
 
 @dataclass(frozen=True)

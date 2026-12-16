@@ -1,0 +1,420 @@
+"""Authenticated review surfaces mounted only by the isolated fixture app."""
+
+from dataclasses import asdict
+
+from flask import abort, redirect, render_template, request, session, url_for
+from itsdangerous import BadSignature, URLSafeTimedSerializer
+
+from .assets import AssetCatalogue
+from .catalogue import ValidationError
+from .database import connect, read_snapshot
+from .ha_bulk_associations import MAX_PROOF, PAGE_SIZE, canonical, selection, uuid_text
+from .staged_association import KINDS, Workspace, _digest, confirm
+from .staged_inspection import Inspection
+from .staged_links import require_preview_copy
+from .staged_reconciliation_results import Reference
+
+
+FINDING_LABELS = {"suggested_match": "Potential association", "association_claim": "Competing claim"}
+
+
+def _page(rows, number):
+    start = (number - 1) * PAGE_SIZE
+    return rows[start:start + PAGE_SIZE], len(rows) > start + PAGE_SIZE
+
+
+def _text(values, key, size=100):
+    return values.get(key, "")[:size].strip()
+
+
+def _number(values, key):
+    return min(100000, max(1, values.get(key, 1, type=int)))
+
+
+def _finding_key(result):
+    return _digest(asdict(result.key))
+
+
+def _proposal_page(workspace, state, result):
+    context = Context(workspace, state)
+    query = state["query"].casefold()
+    proposals = [item for item in (*workspace.exact_proposals(), *result["devices"])
+                 if context.proposal(item) and (query in item["expected"].casefold()
+                                                   or query in item["actual"].display_label.casefold()
+                                                   or query in item["actual"].identifier.casefold())]
+    proposals.sort(key=lambda item: (item["expected"], item["pair"]))
+    return _page(proposals, state["page"])
+
+
+def _origin(args):
+    name = _text(args, "origin") or "bulk"
+    if name not in ("bulk", "asset", "integration", "reconciliation"):
+        abort(400)
+    return dict(name=name, value=_text(args, "value"), finding=_text(args, "finding", 64),
+                disposition=_text(args, "disposition"), category=_text(args, "category"),
+                page=_number(args, "page"), display=_text(args, "display"), observed=_text(args, "observed"))
+
+
+def _return_to(origin):
+    if origin["name"] == "asset":
+        return url_for("staged_asset", asset=origin["value"])
+    if origin["name"] == "integration":
+        anchor = origin["observed"] or None
+        if not origin["value"]:
+            return url_for("staged_integration", unresolved=1, _anchor=anchor)
+        return url_for("staged_integration", domain=origin["value"], _anchor=anchor)
+    if origin["name"] == "reconciliation":
+        return url_for("staged_findings", disposition=origin["disposition"], category=origin["category"],
+                       page=origin["page"], display=origin["display"])
+    return url_for("staged_bulk")
+
+
+class Context:
+    def __init__(self, workspace, state):
+        self.workspace = workspace
+        self.origin = state["origin"]
+        self.wide = state["wide"] or self.origin["name"] == "bulk"
+        self.reference = Reference("asset", self.origin["value"])
+        self.finding = next((row for row in workspace.projection.results
+                             if self.origin["finding"] and _finding_key(row) == self.origin["finding"]), None)
+
+    def actual(self, row):
+        if self.wide:
+            return True
+        if self.origin["name"] == "integration":
+            endpoint = f"{row.endpoint.kind}-{row.endpoint.id}"
+            return ((row.domain or "") == self.origin["value"]
+                    and self.origin["observed"] in ("", endpoint))
+        if self.origin["name"] == "reconciliation":
+            return self.finding is not None and row.endpoint in self.finding.references
+        expected = self.workspace.expected.get(row.linked_target)
+        return (row.linked_target == self.reference or row.device_asset == self.reference
+                or expected is not None and expected.owner == self.reference)
+
+    def expected(self, reference):
+        if self.wide:
+            return True
+        if self.origin["name"] == "reconciliation":
+            return self.finding is not None and reference in self.finding.references
+        row = self.workspace.expected.get(reference)
+        if self.origin["name"] == "asset":
+            return reference == self.reference or row is not None and row.owner == self.reference
+        if reference.kind == "asset":
+            return True
+        return bool(row and row.integration and self.workspace.comparison.integrations.get(row.integration.id)
+                    == self.origin["value"])
+
+    def proposal(self, item):
+        _, kind, target, _ = item["pair"]
+        reference = Reference(KINDS[kind], target)
+        if self.origin["name"] == "integration" and (kind == "asset" or self.origin["observed"]):
+            return self.actual(item["actual"])
+        return self.actual(item["actual"]) or self.expected(reference)
+
+
+def register_staged_routes(app, path, page_context, completed, load_confirmation, sign_context):
+    signer = URLSafeTimedSerializer(app.secret_key, salt="hasset-staged-workspace-v1")
+    review_signer = URLSafeTimedSerializer(app.secret_key, salt="hasset-staged-review-v1")
+    catalogue = AssetCatalogue(path)
+
+    def page(title, view, workspace, **context):
+        integration_names = {row["id"]: row["name"] for row in workspace.db.execute(
+            "SELECT id,name FROM staged_integrations"
+        )}
+        entry_names = {row["id"]: row["title"] for row in workspace.db.execute("SELECT id,title FROM ha_config_entries")}
+        device_domains = {ref: row.domain for ref, row in workspace.observed.items() if ref.kind == "ha_device"}
+
+        def label(reference):
+            if reference in workspace.observed:
+                return workspace.observed[reference].display_label
+            if reference in workspace.expected:
+                return workspace.expected[reference].identifier
+            if reference.kind == "asset" and reference.id in workspace.assets:
+                return workspace.assets[reference.id]["generated_identifier"]
+            if reference.kind == "integration":
+                return integration_names.get(reference.id, reference.id)
+            return reference.id
+
+        def observed_evidence(row):
+            return [value for value in (
+                row.domain or "Unresolved integration",
+                entry_names.get(row.entry_id),
+                f"Entry {row.entry_key}" if row.entry_key else "No config entry",
+                f"Subentry {row.subentry_key}" if row.subentry_key else None,
+                f"Registry key {row.native_key}",
+            ) if value]
+
+        def expected_evidence(ref):
+            row = workspace.expected.get(ref)
+            if row:
+                owner = label(row.owner) if row.owner != ref else "Group"
+                return [owner, label(row.integration) if row.integration else None]
+            asset = workspace.assets.get(ref.id)
+            return [asset["label"], asset["model"]] if asset else []
+
+        return render_template("staged_inspection.html", **page_context(
+            title, active="ha-staged", view=view, evidence=workspace.projection.evidence,
+            label=label, entry_names=entry_names, device_domains=device_domains, finding_labels=FINDING_LABELS,
+            finding_key=_finding_key, observed_evidence=observed_evidence, expected_evidence=expected_evidence,
+            **context,
+        ))
+
+    @app.get("/staged/assets")
+    def staged_assets():
+        with read_snapshot(path) as db:
+            workspace = Workspace(db)
+            search = _text(request.args, "search")
+            number = _number(request.args, "page")
+            rows = sorted(workspace.assets.values(), key=lambda row: row["generated_identifier"])
+            rows, more = _page([row for row in rows if search.casefold() in row["generated_identifier"].casefold()], number)
+            return page("Staged Assets", "assets", workspace, rows=rows, search=search, number=number, more=more)
+
+    @app.get("/staged/assets/<uuid:asset>")
+    def staged_asset(asset):
+        with read_snapshot(path) as db:
+            workspace = Workspace(db)
+            asset = str(asset)
+            if asset not in workspace.assets:
+                abort(404)
+            reference = Reference("asset", asset)
+            inspection = Inspection(workspace.projection)
+            coverage = [row for row in workspace.projection.integrations if row.asset == reference]
+            contexts = [row for row in workspace.projection.findings(reference=reference, limit=PAGE_SIZE).rows
+                        if row.key.kind == "unresolved_intent"]
+            return page(workspace.assets[asset]["generated_identifier"], "asset", workspace, asset=asset,
+                        tree=inspection.for_asset(reference), expected=inspection.expected_only(reference),
+                        coverage=coverage, contexts=contexts, actual=())
+
+    @app.get("/staged/integrations")
+    @app.get("/staged/integrations/<domain>")
+    def staged_integration(domain=None):
+        with read_snapshot(path) as db:
+            workspace = Workspace(db)
+            inspection = Inspection(workspace.projection)
+            domains = sorted(set(workspace.comparison.integrations.values()) | {
+                row.domain or "" for row in workspace.projection.observed
+            })
+            if domain is None and "unresolved" not in request.args:
+                return page("Staged Integrations", "integrations", workspace, domains=domains)
+            domain = domain or ""
+            if domain not in domains:
+                abort(404)
+            coverage = [row for row in workspace.projection.integrations if row.domain == domain]
+            actual = [row for row in workspace.projection.actual_integrations if row.domain == domain]
+            return page(domain or "Unresolved integration", "integration", workspace, domain=domain,
+                        tree=inspection.for_integration(domain or None), coverage=coverage, actual=actual)
+
+    @app.get("/staged/reconciliation")
+    def staged_findings():
+        with read_snapshot(path) as db:
+            workspace = Workspace(db)
+            disposition = _text(request.args, "disposition")
+            category = _text(request.args, "category")
+            display = _text(request.args, "display")
+            number = _number(request.args, "page")
+            projection = workspace.projection
+            findings = projection.findings(dispositions=(disposition,) if disposition else (),
+                                           categories=(category,) if category else (),
+                                           offset=(number - 1) * PAGE_SIZE, limit=PAGE_SIZE)
+            return page("Staged Reconciliation", "findings", workspace, findings=findings, disposition=disposition,
+                        category=category, display=display, number=number, categories=sorted({row.category for row in projection.results
+                                                                            if row.disposition != "coverage"}),
+                        more=findings.filtered_counts.total > number * PAGE_SIZE)
+
+    @app.get("/staged/bulk")
+    def staged_bulk():
+        with read_snapshot(path) as db:
+            return page("Staged Bulk Association", "bulk", Workspace(db))
+
+    def bound(token_signer, payload):
+        # Issue a CSRF cookie before binding any authenticated form state.
+        app.jinja_env.globals["csrf_token"]()
+        token = token_signer.dumps(sign_context(payload))
+        if len(token) > MAX_PROOF:
+            raise ValidationError("The reviewed plan is too large. Select a smaller batch.")
+        return token
+
+    def load(token_signer):
+        token = request.form.get("preview", "")
+        if not token or len(token) > MAX_PROOF:
+            abort(409, description="Reload the association workspace and review the selection again.")
+        try:
+            return load_confirmation(token_signer)
+        except BadSignature:
+            abort(409, description="The review is invalid or belongs to another session.")
+
+    def render_workspace(workspace, state, result, error=None):
+        context = Context(workspace, state)
+        proposals, more = _proposal_page(workspace, state, result)
+        kind = state["kind"]
+        observed_kind = "ha_device" if kind == "asset" else "ha_entity"
+        observed_query = state["actual_query"].casefold()
+        actual = [row for row in workspace.observed_candidates(observed_kind) if context.actual(row)
+                  and any(observed_query in value.casefold() for value in
+                          (row.display_label, row.native_key, row.domain or "", row.entry_key or ""))]
+        actual, more_actual = _page(sorted(actual, key=lambda row: (row.display_label, row.endpoint)), state["actual_page"])
+        targets = [(ref, label) for ref, label in workspace.expected_candidates(kind)
+                   if context.expected(ref) and state["expected_query"].casefold() in label.casefold()]
+        targets, more_targets = _page(sorted(targets, key=lambda row: (row[1], row[0])), state["expected_page"])
+        picked_observed = workspace.observed.get(Reference(observed_kind, state["actual"]))
+        picked_target = Reference(KINDS[kind], state["target"]) if state["target"] else None
+        manual_feedback = None
+        if state["actual"] and state["target"]:
+            try:
+                _check_manual(workspace, state, ("manual", kind, state["target"], state["actual"]))
+            except ValidationError as problem:
+                manual_feedback = str(problem)
+        return page("Review associations", "workspace", workspace, state=state, result=result, proposals=proposals,
+                    actual=actual, targets=targets, back=_return_to(state["origin"]), error=error,
+                    more=more, more_actual=more_actual, more_targets=more_targets,
+                    picked_observed=picked_observed, picked_target=picked_target, manual_feedback=manual_feedback,
+                    selected={tuple(pair) for pair in state["pairs"]},
+                    selected_items={item["pair"]: item for item in result["items"]},
+                    draft=bound(signer, state), can_widen=state["origin"]["name"] != "bulk")
+
+    @app.route("/staged/associations", methods=("GET", "POST"))
+    def staged_workspace():
+        with read_snapshot(path) as db:
+            workspace = Workspace(db)
+            evidence = workspace.projection.evidence
+            stamp = [evidence.epoch, evidence.generation]
+            if request.method == "GET":
+                state = dict(origin=_origin(request.args), wide=False, pairs=[], stamp=stamp, query="", page=1,
+                             kind="asset", actual_query="", expected_query="", actual_page=1, expected_page=1,
+                             actual="", target="")
+                reference_kind, _, identity = state["origin"]["observed"].partition("-")
+                endpoint = workspace.observed.get(Reference(reference_kind, identity))
+                if endpoint and Context(workspace, state).actual(endpoint):
+                    state.update(actual=identity, kind="entity" if reference_kind == "ha_entity" else "asset")
+                return render_workspace(workspace, state, workspace.inspect([]))
+            state, expired = load(signer)
+            if expired:
+                abort(409, description="The workspace expired. Reopen it from its initiating view.")
+            action = request.form.get("action", "")
+            error = None
+            if state["stamp"] != stamp:
+                state.update(stamp=stamp, page=1, actual_page=1, expected_page=1, actual="", target="")
+                error = "Observation changed. Check the refreshed endpoints and review again."
+            else:
+                try:
+                    _edit_selection(workspace, state, action)
+                except (ValidationError, ValueError) as problem:
+                    error = str(problem)
+            result = workspace.inspect(state["pairs"])
+            if result["removed"]:
+                state["pairs"] = [pair for pair in state["pairs"] if tuple(pair) not in result["removed"]]
+                error = error or "A derived Device selection was cleared. Review the selection again."
+            if action == "review" and not error and not result["errors"] and result["items"]:
+                proof, effects = workspace.review(result, with_effects=True)
+                return page("Confirm staged associations", "review", workspace, state=state, result=result,
+                            back=_return_to(state["origin"]), draft=bound(signer, state), effects=effects,
+                            proof=bound(review_signer, dict(operation="confirm-links", command=proof, state=state)))
+            return render_workspace(workspace, state, result, error)
+
+    @app.post("/staged/associations/confirm")
+    def staged_confirm():
+        reviewed, expired = load(review_signer)
+        if reviewed.get("operation") != "confirm-links":
+            abort(409, description="Review the association selection again.")
+        state = reviewed["state"]
+        if not expired:
+            try:
+                _, links = confirm(path, reviewed["command"])
+            except ValidationError as error:
+                problem = str(error)
+            else:
+                session["_status"] = f"Confirmed {len(links)} staged association{'s' if len(links) != 1 else ''}."
+                return redirect(_return_to(state["origin"]), code=303)
+        else:
+            problem = "The review expired. Review the current links before confirming."
+        with read_snapshot(path) as db:
+            workspace = Workspace(db)
+            result = workspace.inspect(state["pairs"])
+            state["pairs"] = [pair for pair in state["pairs"] if tuple(pair) not in result["removed"]]
+            return render_workspace(workspace, state, result, problem), 409
+
+    @app.route("/staged/assets/create", methods=("GET", "POST"))
+    def staged_create_asset():
+        domain = _text(request.args, "domain")
+        with read_snapshot(path) as db:
+            workspace = Workspace(db)
+            command = error = None
+            if request.method == "POST":
+                try:
+                    values = {key: request.form.get(key) for key in ("model_id", "sequence", "display_name", "serial_number", "notes")}
+                    asset = catalogue.preview(dict(values, event="created"), db=db)
+                    command = bound(review_signer, dict(operation="create-fixture-asset", domain=domain,
+                                                        command=asset["command"], digest=asset["digest"]))
+                except ValidationError as problem:
+                    error = str(problem)
+                else:
+                    return page("Confirm staged Asset creation", "create_asset", workspace, asset=asset, proof=command)
+            return page("Create staged Asset", "create_asset", workspace, models=catalogue.options()["models"],
+                        domain=domain, error=error, asset=None)
+
+    @app.post("/staged/assets/create/confirm")
+    def staged_confirm_asset():
+        reviewed, expired = load(review_signer)
+        if expired or reviewed.get("operation") != "create-fixture-asset":
+            abort(409, description="Review the Asset creation again.")
+        try:
+            with connect(path, write=True) as db:
+                require_preview_copy(db)
+                asset = catalogue.commit_preview(reviewed, db=db)
+        except ValidationError as error:
+            abort(409, description=str(error))
+        return completed("staged_asset", "Staged Asset created. Associations require separate review.", asset=asset)
+
+
+def _check_manual(workspace, state, pair):
+    item = workspace._consider(pair)
+    context = Context(workspace, state)
+    if not (context.actual(item["actual"]) and context.expected(Reference(KINDS[pair[1]], pair[2]))):
+        raise ValidationError("Widen the scope before adding this pair.")
+    for selected in state["pairs"]:
+        if tuple(selected[1:]) == pair[1:] and selected[0] != "derived":
+            raise ValidationError("This pair is already selected.")
+        if pair[1] != "asset" and (pair[1:3] == tuple(selected[1:3]) or
+                                   selected[1] != "asset" and pair[3] == selected[3]):
+            raise ValidationError("Another selected pair claims an endpoint.")
+        if pair[1] == selected[1] == "asset" and pair[3] == selected[3] and selected[0] == "manual":
+            raise ValidationError("Another manual pair already claims this Device.")
+
+
+def _edit_selection(workspace, state, action):
+    form = request.form
+    command, _, value = action.partition(":")
+    if command in ("widen", "narrow"):
+        state.update(wide=command == "widen", page=1, actual_page=1, expected_page=1)
+    elif command == "search":
+        kind = form.get("kind", "")
+        if kind not in KINDS:
+            raise ValidationError("Choose a supported pair type.")
+        if kind != state["kind"]:
+            state.update(actual="", target="")
+        state.update(query=_text(form, "query"), kind=kind, actual_query=_text(form, "actual_query"),
+                     expected_query=_text(form, "expected_query"), page=1, actual_page=1, expected_page=1)
+    elif command in ("page", "actual_page", "expected_page"):
+        state[command] = min(100000, max(1, int(value)))
+    elif command in ("actual", "target"):
+        state[command] = uuid_text(value)
+    elif command in ("apply_page", "select_page"):
+        page, _ = _proposal_page(workspace, state, workspace.inspect(state["pairs"]))
+        visible = {item["pair"] for item in page}
+        values = form.getlist("proposal")
+        if len(values) > PAGE_SIZE:
+            raise ValidationError("Only proposals on the displayed page can be selected.")
+        requested = {selection(value.split(",")) for value in values}
+        if not requested <= visible:
+            raise ValidationError("The displayed proposals changed. Review the current page.")
+        wanted = visible if command == "select_page" else requested
+        retained = [pair for pair in state["pairs"] if tuple(pair) not in visible]
+        selected = canonical([*retained, *wanted])
+        state["pairs"] = selected
+    elif command == "remove":
+        pair = selection(value.split(","))
+        state["pairs"] = [row for row in state["pairs"] if tuple(row) != pair]
+    elif command == "manual":
+        pair = selection(("manual", state["kind"], state["target"], state["actual"]))
+        _check_manual(workspace, state, pair)
+        state["pairs"] = canonical([*state["pairs"], pair])
