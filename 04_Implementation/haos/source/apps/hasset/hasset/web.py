@@ -60,7 +60,9 @@ class Ingress:
         return self.application(environ, start_response)
 
 
-def create_app(build=None, *, database_path: Path = DATABASE_PATH):
+def create_app(build=None, *, database_path: Path = DATABASE_PATH, staged_fixture=False):
+    if staged_fixture and build is None:
+        raise ValueError("Staged views require an explicit fixture build.")
     app = Flask(__name__)
     app.wsgi_app = Ingress(app.wsgi_app)
     app.secret_key = secrets.token_bytes(32)
@@ -211,6 +213,13 @@ def create_app(build=None, *, database_path: Path = DATABASE_PATH):
 
     register_ha_routes(app, database_path, page_context, completed, load_confirmation, sign_context)
     register_bulk_routes(app, database_path, page_context, completed, load_confirmation, sign_context)
+    if staged_fixture:
+        from .staged_links import require_preview_copy
+        from .staged_routes import register_staged_routes
+
+        with read_snapshot(database_path) as db:
+            require_preview_copy(db)
+        register_staged_routes(app, database_path, page_context, completed, load_confirmation, sign_context)
     register_asset_routes(app, database_path, page_context, completed, bind_preview, load_confirmation)
     stage_path = (
         Path(gettempdir()) / "hasset-excel-staging" if build is None else database_path.parent / "excel-stages"

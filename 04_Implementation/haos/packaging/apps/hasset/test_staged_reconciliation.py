@@ -1,6 +1,10 @@
 """Synthetic integration cases for the isolated v2 comparison."""
 
+from html import unescape
+import re
+import sqlite3
 import unittest
+from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
 from ha_registry_fixture import ReportedRegistry, _entity
@@ -13,10 +17,15 @@ from hasset.ha_registers import edit_scope
 from hasset.observation_continuity import declare_break, preview_break
 from hasset.reconciliation import findings_view
 from hasset.reconciliation_acceptances import action_preview, commit_action
+from hasset.staged_association import Workspace, confirm as confirm_links
 from hasset.staged_catalogue import (
-    Integration, ModelIntent, Selection, confirm, create_preview_copy, preview,
+    Integration, ModelIntent, Selection, Survivor, confirm, create_preview_copy, preview,
 )
+from hasset.staged_inspection import Inspection
+from hasset.staged_links import create_link_store
 from hasset.staged_reconciliation import Reference, preview_reconciliation
+from hasset.staged_reconciliation_results import Evidence, Projection, Result, ResultKey
+from hasset.web import create_app
 import test_ha_discovery
 
 
@@ -204,6 +213,233 @@ class StagedReconciliationTests(unittest.TestCase):
         self.assertEqual(by_key["e2"].state, "comparable")
         self.assertIsNone(by_key["e2"].device)
         self.assertFalse(self.rows("naming"))
+
+    def test_asset_inspection_nests_extra_entities_without_assigning_ownership(self):
+        self.add_entity("extra", "light.extra", device="child", entry="bridge")
+        self.capture()
+        self.device_link()
+        self.stage()
+        projection = preview_reconciliation(self.path)
+        by_key = {row.native_key: row for row in projection.observed}
+        inspection = Inspection(projection)
+        groups = list(inspection.for_asset(self.owner))
+        rows = [endpoint for group in groups for entry in group.entries
+                for endpoint in (*entry.entities, *(child for device in entry.devices for child in device.entities))]
+        extra, = [row for row in rows if row.observation.endpoint == by_key["extra"].endpoint]
+        self.assertTrue(extra.attachment_only)
+        self.assertIsNone(extra.expected)
+        self.assertIsNone(extra.observation.linked_target)
+        self.assertEqual(list(inspection.expected_only(self.owner))[0].disposition, "Absent")
+        self.assertEqual(len(rows), len({row.observation.endpoint for row in rows}))
+
+    def test_confirm_entity_then_reenter_with_existing_only_device_support(self):
+        self.remove_entity("e1")
+        self.add_entity("e1", self.expectation["expected_entity_id"], device="child", entry="lighting")
+        self.capture()
+        self.stage()
+        with connect(self.path) as db:
+            workspace = Workspace(db)
+            entity, = workspace.exact_proposals()
+            selection = workspace.inspect([entity["pair"]])
+            selected_only, = selection["devices"]
+            self.assertEqual([row["source"] for row in selected_only["support"]], ["Selected exact Entity"])
+            proof = workspace.review(selection)
+        first = confirm_links(self.path, proof)
+        self.assertEqual(confirm_links(self.path, proof), first)
+        self.assertFalse(self.rows("suggested_match", reference=self.target))
+        self.assertTrue(self.rows("device_consistency", reference=self.owner))
+        with connect(self.path) as db:
+            workspace = Workspace(db)
+            existing_only, = workspace.inspect([])["devices"]
+            self.assertEqual([row["source"] for row in existing_only["support"]], ["Confirmed Entity link"])
+            proof = workspace.review(workspace.inspect([existing_only["pair"]]))
+        confirm_links(self.path, proof)
+        self.assertFalse(self.rows("device_consistency", reference=self.owner))
+        with connect(self.path) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM staged_association_creates").fetchone()[0], 2)
+            self.assertEqual(db.execute("SELECT count(*) FROM ha_association_identities").fetchone()[0], 0)
+        with connect(self.original) as db:
+            self.assertFalse(db.execute("SELECT 1 FROM staged_preview_copy").fetchone())
+            self.assertEqual(db.execute("SELECT count(*) FROM ha_association_identities").fetchone()[0], 0)
+
+    def test_exclusion_after_review_rejects_entire_staged_batch(self):
+        self.remove_entity("e1")
+        self.add_entity("e1", self.expectation["expected_entity_id"], device="child", entry="lighting")
+        self.capture()
+        self.stage()
+        with connect(self.path) as db:
+            workspace = Workspace(db)
+            entity, = workspace.exact_proposals()
+            device, = workspace.inspect([entity["pair"]])["devices"]
+            proof = workspace.review(workspace.inspect([entity["pair"], device["pair"]]))
+        observed = self.source.row("devices", "child")
+        edit_scope("devices", [(observed["id"], observed["flag_revision"])], 1, self.path)
+        with self.assertRaisesRegex(ValidationError, "evidence changed"):
+            confirm_links(self.path, proof)
+        with connect(self.path) as db:
+            self.assertFalse(db.execute("SELECT 1 FROM sqlite_schema WHERE name='staged_association_creates'").fetchone())
+
+    def test_joint_confirmation_rolls_back_an_insert_and_retries_on_new_target_uuid(self):
+        self.stage()
+        model = ModelIntent(self.fixture.model, True, (self.lights.id, self.bridge.id),
+                            ((self.definition["id"], self.lights.id), (self.definition["id"], self.bridge.id)))
+        survivor = Survivor(self.asset, self.definition["id"], self.target.id, self.lights.id)
+        plan = preview(self.path, reason="Synthetic concurrent representations", integrations=(self.lights, self.bridge),
+                       models=(model,), selections=(Selection(self.asset, (self.lights.id, self.bridge.id)),),
+                       survivors=(survivor,))
+        confirm(self.path, plan)
+        new = next(item.after for item in plan.impacts if item.after.integration == self.bridge.id)
+        self.assertNotEqual(new.id, self.target.id)
+        self.add_entity("second", new.identifier, platform="bridge", device="child", entry="bridge")
+        self.capture()
+        with connect(self.path, write=True) as db:
+            workspace = Workspace(db)
+            entity, = workspace.exact_proposals()
+            device, = workspace.inspect([entity["pair"]])["devices"]
+            proof = workspace.review(workspace.inspect([entity["pair"], device["pair"]]))
+            create_link_store(db)
+            db.execute("""CREATE TRIGGER fail_fixture_batch BEFORE INSERT ON staged_association_creates
+                WHEN NEW.observed_kind='ha_entity' AND EXISTS(SELECT 1 FROM staged_association_creates)
+                BEGIN SELECT RAISE(ABORT,'synthetic write failure'); END""")
+        with self.assertRaisesRegex(sqlite3.IntegrityError, "synthetic write failure"):
+            confirm_links(self.path, proof)
+        with connect(self.path, write=True) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM staged_association_creates").fetchone()[0], 0)
+            db.execute("DROP TRIGGER fail_fixture_batch")
+        _, committed = confirm_links(self.path, proof)
+        self.assertEqual(len(committed), 2)
+        self.assertFalse(self.rows("suggested_match", reference=Reference("expected_entity", new.id)))
+        with connect(self.path) as db:
+            self.assertIsNone(db.execute("SELECT 1 FROM expected_entities WHERE id=?", (new.id,)).fetchone())
+            self.assertEqual(db.execute("SELECT count(*) FROM ha_association_identities").fetchone()[0], 0)
+
+    def test_six_outstanding_two_context_count_before_paging(self):
+        owners = [self.owner, Reference("asset", str(uuid4())), None]
+        rows = tuple(Result(ResultKey("unassociated" if i < 6 else "linked_unavailable", 1, "registry",
+                                      (Reference("ha_entity", str(uuid4())),)), "incomplete",
+                            "outstanding" if i < 6 else "context", "Synthetic evidence", owners[i % 3])
+                     for i in range(8))
+        projection = Projection(Evidence(1, None, None, "unavailable", None), rows, (), (), (), (), ())
+        page = projection.findings(offset=2, limit=2)
+        self.assertEqual(len(page.rows), 2)
+        counts = page.filtered_counts
+        self.assertEqual((counts.outstanding, counts.context, counts.total), (6, 2, 8))
+        self.assertEqual((counts.affected_owners, counts.unattributed_outstanding), (2, 2))
+
+    def test_review_projects_entity_conflict_with_existing_device_owner(self):
+        other = self.fixture.fixture.create(sequence="10")
+        target = self.fixture.rows(asset_id=other)[0]["id"]
+        self.capture()
+        self.device_link()
+        self.stage(selections=(Selection(self.asset, (self.lights.id,)), Selection(other, (self.lights.id,))))
+        actual = self.source.row("entities", "e1")["id"]
+        child = self.source.row("devices", "child")["id"]
+        with connect(self.path) as db:
+            workspace = Workspace(db)
+            proof, effects = workspace.review(workspace.inspect([("manual", "entity", target, actual)]), with_effects=True)
+        conflicts = [after for before, after in effects["findings"]
+                     if before is None and after.key.kind == "device_consistency"]
+        conflict, = conflicts
+        self.assertEqual(conflict.key.endpoints, (Reference("ha_device", child), Reference("asset", other)))
+        self.assertIn(self.owner, conflict.related)
+        self.assertFalse(self.rows("device_consistency"))
+        confirm_links(self.path, proof)
+        self.assertEqual(self.rows("device_consistency"), (conflict,))
+
+    def test_review_projects_manual_device_conflict_with_confirmed_entity_owner(self):
+        other = self.fixture.fixture.create(sequence="10")
+        self.capture()
+        self.entity_link()
+        self.stage(selections=(Selection(self.asset, (self.lights.id,)), Selection(other, (self.lights.id,))))
+        child = self.source.row("devices", "child")["id"]
+        with connect(self.path) as db:
+            workspace = Workspace(db)
+            result = workspace.inspect([("manual", "asset", other, child)])
+            support, = result["items"][0]["support"]
+            self.assertEqual(support["owner"], self.asset)
+            proof, effects = workspace.review(result, with_effects=True)
+        before, after = next(pair for pair in effects["findings"] if pair[1] and pair[1].key.kind == "device_consistency")
+        self.assertIn("no Asset link", before.reason)
+        self.assertIn("different Asset", after.reason)
+        self.assertIn(Reference("asset", other), after.related)
+        self.device_link()
+        with self.assertRaisesRegex(ValidationError, "evidence changed"):
+            confirm_links(self.path, proof)
+
+    def test_review_projects_acceptance_removal_when_member_gets_an_association(self):
+        self.source.core.rest["group.house"] = GroupEvidence(("light.example",), "state_entity_id")
+        self.capture()
+        _, owner = self.source.create_reconciliation_group()
+        self.source.link_reconciliation_entity("e4", "group", owner)
+        legacy = findings_view({"expected_id": owner, "category": "membership", "status": "all"},
+                               self.original)["rows"]
+        unexpected = next(row for row in legacy if row.kind == "unexpected_direct_edge")
+        _, acceptance = action_preview("accept", unexpected.acceptance_key, self.original)
+        commit_action(acceptance, path=self.original)
+        self.stage()
+        actual = self.source.row("entities", "e1")["id"]
+        with connect(self.path) as db:
+            workspace = Workspace(db)
+            result = workspace.inspect([("manual", "entity", self.target.id, actual)])
+            proof, effects = workspace.review(result, with_effects=True)
+        before, after = effects["acceptances"][0]
+        self.assertEqual((before.disposition, after.disposition), ("retained", "removed"))
+        self.assertEqual(preview_reconciliation(self.path).acceptance_counts, {"retained": 1})
+        confirm_links(self.path, proof)
+        self.assertEqual(preview_reconciliation(self.path).acceptance_counts, {"removed": 1})
+
+    def test_fixture_ingress_views_and_explicit_joint_confirmation(self):
+        self.remove_entity("e1")
+        self.add_entity("e1", self.expectation["expected_entity_id"], device="child", entry="lighting")
+        self.capture()
+        self.stage()
+        options = dict(headers={"X-Ingress-Path": "/api/hassio_ingress/synthetic", "X-Remote-User-ID": "synthetic"},
+                       environ_overrides={"REMOTE_ADDR": "172.30.32.2"}, base_url="https://hasset.example")
+        with self.assertRaisesRegex(ValidationError, "isolated"):
+            create_app({}, database_path=self.original, staged_fixture=True)
+        normal = create_app({}, database_path=self.path).test_client()
+        self.assertEqual(normal.get("/staged/assets", **options).status_code, 404)
+        client = create_app({}, database_path=self.path, staged_fixture=True).test_client()
+        self.assertEqual(client.get("/staged/assets").status_code, 403)
+        for url in ("/staged/assets", f"/staged/assets/{self.asset}", "/staged/integrations",
+                    "/staged/integrations/lights", "/staged/reconciliation", "/staged/bulk"):
+            with self.subTest(url=url):
+                self.assertEqual(client.get(url, **options).status_code, 200)
+
+        filtered = client.get("/staged/reconciliation", query_string={"disposition": "outstanding"}, **options)
+        entry = re.search(r'href="([^"]+)">Review association for this finding', filtered.get_data(as_text=True))[1]
+        query = urlsplit(unescape(entry)).query
+        workspace = client.get("/staged/associations?" + query, **options)
+        back = re.search(r'href="([^"]+)">Return to Reconciliation', workspace.get_data(as_text=True))[1]
+        self.assertEqual(parse_qs(urlsplit(unescape(back)).query)["disposition"], ["outstanding"])
+
+        def proof_from(response, *, review=False):
+            self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
+            html = response.get_data(as_text=True)
+            proof = re.findall(r'name="preview" value="([^"]+)"', html)[-1 if review else 0]
+            csrf = re.search(r'name="_csrf" value="([^"]+)"', html)[1]
+            return dict(preview=proof, _csrf=csrf)
+
+        url = "/staged/associations"
+        response = client.get(url, query_string=dict(origin="asset", value=self.asset), **options)
+        draft = proof_from(response)
+        selection = re.search(r'name="proposal" value="(exact,[^"]+)"', response.get_data(as_text=True))[1]
+        response = client.post(url, data=draft | {"action": "apply_page", "proposal": selection}, **options)
+        draft = proof_from(response)
+        response = client.post(url, data=draft | {"action": "widen"}, **options)
+        self.assertIn("1 selected", response.get_data(as_text=True))
+        derived = re.search(r'name="proposal" value="(derived,[^"]+)"', response.get_data(as_text=True))[1]
+        draft = proof_from(response)
+        draft = proof_from(client.post(url, data=draft | {"action": "apply_page", "proposal": [selection, derived]}, **options))
+        proof = proof_from(client.post(url, data=draft | {"action": "review"}, **options), review=True)
+        self.assertTrue(self.rows("suggested_match", reference=self.target))
+        tampered = proof | {"preview": proof["preview"] + "a"}
+        self.assertEqual(client.post(url + "/confirm", data=tampered, **options).status_code, 409)
+        response = client.post(url + "/confirm", data=proof, **options)
+        self.assertEqual(response.status_code, 303)
+        self.assertTrue(response.location.endswith(f"/staged/assets/{self.asset}"))
+        self.assertFalse(self.rows("suggested_match", reference=self.target))
+        self.assertFalse(self.rows("device_consistency", reference=self.owner))
 
     def test_retired_cell_inside_selected_integration(self):
         other = self.fixture.definition(self.domain, suffix="additional")

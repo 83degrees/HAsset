@@ -2,6 +2,7 @@
 // Set ASTV_LAN_IPV4 to a private IPv4 address assigned to this test host.
 const assert = require("node:assert/strict");
 const { spawn, spawnSync } = require("node:child_process");
+const { mkdir } = require("node:fs/promises");
 const path = require("node:path");
 const readline = require("node:readline");
 const { chromium, webkit } = require(process.env.ASTV_PLAYWRIGHT || "playwright");
@@ -105,13 +106,163 @@ async function exerciseBulkPages(frame, openSection, post) {
   return "Bulk Association page actions, blocked rows, cross-page drafts, manual choices, conflicts, limits and Device dependency loss passed";
 }
 
-async function exercise(browser, mode, scheme, host, bulkPages = false) {
+async function exerciseStaged(page, frame, post) {
+  const navigation = frame.getByRole("navigation", { name: "Staged catalogue views" });
+  const open = name => navigation.getByRole("link", { name, exact: true }).click();
+  const heading = name => frame.getByRole("heading", { name, exact: true });
+  const button = name => frame.getByRole("button", { name, exact: true });
+  const evidenceDir = process.env.ASTV_STAGED_EVIDENCE;
+  const engine = page.context().browser().browserType().name();
+  async function capture(name) {
+    if (!evidenceDir) return;
+    await mkdir(evidenceDir, { recursive: true });
+    await page.locator('iframe[title="HAsset"]').screenshot({
+      path: path.join(evidenceDir, `${engine}-${name}.png`), animations: "disabled", caret: "hide",
+    });
+  }
+  async function expectPost(suffix, action, status) {
+    const result = await post(suffix, action);
+    assert.equal(result.status(), status, JSON.stringify(result.evidence));
+    assert.equal(result.evidence.session_cookie, true);
+    assert.equal(result.evidence.origin, "same-origin");
+  }
+  async function edit(name) {
+    await expectPost("/staged/associations", () => button(name).press("Enter"), 200);
+  }
+  async function commit(count = 1) {
+    await edit("Review selected");
+    await heading("Confirm staged associations").waitFor();
+    await expectPost("/staged/associations/confirm", () => button("Confirm all selected").press("Enter"), 303);
+    await frame.getByRole("status").filter({ hasText: `Confirmed ${count} staged association${count === 1 ? "" : "s"}.` }).waitFor();
+  }
+
+  await heading("Staged Assets").waitFor();
+  await frame.getByRole("link", { name: /_001$/ }).click();
+  await frame.getByRole("link", { name: "Review associations for this Asset" }).click();
+  const entity = frame.getByRole("checkbox", { name: /^Select light\..*_001 and light\..*_001$/ });
+  await entity.press("Space");
+  await edit("Apply checked pairs");
+  await edit("Widen scope");
+  await edit("Next proposal page");
+  await frame.getByText("1 selected", { exact: true }).waitFor();
+  await commit();
+  await heading("Integration coverage").waitFor();
+  await frame.getByText("ID matches", { exact: true }).waitFor();
+  await capture("desktop-asset-inspection");
+
+  await page.setViewportSize({ width: 390, height: 850 });
+  await open("Integrations");
+  await frame.getByRole("link", { name: "bridge", exact: true }).click();
+  await frame.getByRole("link", { name: "Select an Asset or review associations" }).click();
+  await heading("Review associations").waitFor();
+  await frame.getByText(/Confirmed Entity link/).first().waitFor();
+  await open("Bulk");
+  await frame.getByRole("link", { name: "Open Bulk Association" }).click();
+  await frame.getByRole("searchbox", { name: "Search proposals" }).fill("_001");
+  await edit("Apply search");
+  const device = frame.getByRole("checkbox", { name: /^Select .*_001 and / });
+  await device.press("Space");
+  await edit("Apply checked pairs");
+  await commit();
+  await heading("Staged Bulk Association").waitFor();
+  const document = page.frames().find(item => item.parentFrame() === page.mainFrame());
+  assert(await document.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+
+  await open("Reconciliation");
+  const filters = frame.locator("summary").filter({ hasText: /^Filters$/ });
+  await filters.press("Enter");
+  assert(await filters.locator("..").evaluate(element => element.open));
+  await frame.getByLabel("Status", { exact: true }).selectOption("outstanding");
+  const filtered = item => {
+    if (item.parentFrame() !== page.mainFrame()) return false;
+    const url = new URL(item.url());
+    return url.pathname.endsWith("/staged/reconciliation") && url.searchParams.get("disposition") === "outstanding";
+  };
+  await Promise.all([page.waitForEvent("framenavigated", { predicate: filtered }), button("Apply filters").press("Enter")]);
+  const count = async (name, metric) => Number(await frame.getByRole("region", { name })
+    .getByText(metric, { exact: true }).locator("..").locator("dd").innerText());
+  assert(await count("All findings", "Context") > 0);
+  assert.equal(await count("Filtered findings", "Context"), 0);
+  assert(await count("Filtered findings", "Total") > 50);
+  await frame.getByRole("link", { name: "Review association for this finding" }).first().click();
+  await Promise.all([page.waitForEvent("framenavigated", { predicate: filtered }),
+    frame.getByRole("link", { name: "Return to Reconciliation" }).click()]);
+  assert.equal(await frame.getByLabel("Status", { exact: true }).inputValue(), "outstanding");
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await capture("desktop-filtered-reconciliation");
+
+  await open("Bulk");
+  await frame.getByRole("link", { name: "Open Bulk Association" }).click();
+  await edit("Select all 50 on this page");
+  await frame.getByText("50 selected", { exact: true }).waitFor();
+  await edit("Next proposal page");
+  const exact = frame.locator('input[name="proposal"][value^="exact,"]');
+  await exact.nth(0).press("Space");
+  await exact.nth(1).press("Space");
+  await edit("Apply checked pairs");
+  await frame.getByText("52 selected", { exact: true }).waitFor();
+
+  await page.setViewportSize({ width: 390, height: 850 });
+  await frame.getByRole("searchbox", { name: "Search observed" }).fill("Duplicate Device");
+  await frame.getByRole("searchbox", { name: "Search expected" }).fill("_104");
+  await edit("Apply endpoint search");
+  await frame.getByRole("button", { name: /Duplicate Device.*Entry bridge ·/ }).waitFor();
+  await heading("Observed endpoint").evaluate(element => element.scrollIntoView({ block: "start" }));
+  await capture("narrow-duplicate-devices");
+  await expectPost("/staged/associations", () => frame.getByRole("button", {
+    name: /Duplicate Device.*Annex bridge.*duplicate_annex/,
+  }).press("Enter"), 200);
+  await expectPost("/staged/associations", () => frame.getByRole("button", { name: /_104.*Synthetic model/ }).press("Enter"), 200);
+  await frame.getByRole("searchbox", { name: "Search expected" }).fill("");
+  await edit("Apply endpoint search");
+  await edit("Next expected page");
+  const summary = frame.getByRole("region", { name: "Manual pair in progress" });
+  await summary.getByText(/Registry key duplicate_annex/).waitFor();
+  await summary.getByText(/_104/, { exact: false }).first().waitFor();
+  const action = button("Review selected");
+  await summary.scrollIntoViewIfNeeded();
+  const actionBounds = await action.boundingBox();
+  const iframe = await page.locator('iframe[title="HAsset"]').boundingBox();
+  assert(actionBounds && iframe && actionBounds.y >= iframe.y && actionBounds.y + actionBounds.height <= iframe.y + iframe.height);
+  await capture("narrow-manual-selection");
+  await edit("Select manual pair");
+
+  await frame.getByLabel("Pair type", { exact: true }).selectOption("entity");
+  await frame.getByRole("searchbox", { name: "Search observed" }).fill("domain_mismatch");
+  await frame.getByRole("searchbox", { name: "Search expected" }).fill("_104");
+  await edit("Apply endpoint search");
+  await expectPost("/staged/associations", () => frame.getByRole("button", { name: /switch\.domain_mismatch/ }).press("Enter"), 200);
+  await expectPost("/staged/associations", () => frame.getByRole("button", { name: /^light\..*_104/ }).press("Enter"), 200);
+  await summary.getByRole("status").filter({ hasText: "Choose endpoints in the same Entity domain." }).waitFor();
+  assert(await button("Select manual pair").isDisabled());
+  await frame.getByRole("searchbox", { name: "Search observed" }).fill("manual_browser");
+  await edit("Apply endpoint search");
+  await expectPost("/staged/associations", () => frame.getByRole("button", { name: /light\.manual_browser/ }).press("Enter"), 200);
+  await summary.getByRole("status").filter({ hasText: "Eligible to add" }).waitFor();
+  await edit("Select manual pair");
+  await frame.getByText("54 selected", { exact: true }).waitFor();
+  await edit("Review selected");
+  const reviewHeading = heading("Confirm staged associations");
+  assert(await reviewHeading.evaluate(element => element.ownerDocument.activeElement === element));
+  await frame.getByText("Attached Device belongs to a different Asset.", { exact: true }).waitFor();
+  await capture("narrow-conflict-review");
+  await expectPost("/staged/associations/confirm", () => button("Confirm all selected").press("Enter"), 303);
+  await frame.getByRole("status").filter({ hasText: "Confirmed 54 staged associations." }).waitFor();
+  await open("Reconciliation");
+  await frame.getByText(/Attached Device belongs to a different Asset/).first().waitFor();
+  return "104 synthetic Assets; four entry paths; labelled global and filtered counts; 54-pair batch across proposal pages; duplicate Devices and persistent manual endpoints; keyboard and sticky narrow review; projected conflict, confirmation and reconciliation readback passed";
+}
+
+async function exercise(browser, mode, scheme, host, scenario = "legacy") {
+  const bulkPages = scenario === "bulk";
+  const staged = scenario === "staged";
   const fixture = spawn(process.env.ASTV_PY, [
     "-B", "-u", path.join(__dirname, "ingress_browser_fixture.py"),
     mode, scheme, process.env.ASTV_CERT, process.env.ASTV_KEY, host,
   ], {
     stdio: ["ignore", "pipe", "inherit"],
-    env: bulkPages ? {...process.env, ASTV_BULK_PAGE_CASE: "1"} : process.env,
+    env: bulkPages ? {...process.env, ASTV_BULK_PAGE_CASE: "1"}
+      : staged ? {...process.env, ASTV_STAGED_CASE: "1"} : process.env,
   });
   let context;
   const lines = readline.createInterface({ input: fixture.stdout });
@@ -132,7 +283,7 @@ async function exercise(browser, mode, scheme, host, bulkPages = false) {
     }
   };
   try {
-    const port = await nextLine(bulkPages ? 45000 : 10000);
+    const port = await nextLine(bulkPages || staged ? 60000 : 10000);
     const origin = `${scheme}://${host}:${port}`;
     context = await browser.newContext({ ignoreHTTPSErrors: true });
     const page = await context.newPage();
@@ -186,6 +337,7 @@ async function exercise(browser, mode, scheme, host, bulkPages = false) {
       return { evidence, status: () => evidence.status, text: () => destination.locator("body").innerText() };
     };
     if (bulkPages) return await exerciseBulkPages(frame, openSection, post);
+    if (staged) return await exerciseStaged(page, frame, post);
     if (scheme === "https" && mode === "core-policy" && process.env.ASTV_BASELINE !== "1") {
       const catalogue = nav.locator("summary").filter({ hasText: "Catalogue" });
       const main = frame.getByRole("main");
@@ -853,7 +1005,8 @@ async function exercise(browser, mode, scheme, host, bulkPages = false) {
         console.log(`${name} ${scheme} ${location} ${mode}: ${await exercise(browser, mode, scheme, host)}`);
       }
       if (process.env.ASTV_BASELINE !== "1") {
-        console.log(`${name} HTTPS bulk pages: ${await exercise(browser, "core-policy", "https", lanHost || "127.0.0.1", true)}`);
+        console.log(`${name} HTTPS bulk pages: ${await exercise(browser, "core-policy", "https", lanHost || "127.0.0.1", "bulk")}`);
+        console.log(`${name} HTTPS staged inspection: ${await exercise(browser, "core-policy", "https", lanHost || "127.0.0.1", "staged")}`);
       }
     } finally {
       await browser.close();
