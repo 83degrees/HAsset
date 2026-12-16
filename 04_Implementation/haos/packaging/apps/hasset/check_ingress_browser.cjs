@@ -110,16 +110,19 @@ async function exerciseStaged(page, frame, post) {
   const open = name => navigation.getByRole("link", { name, exact: true }).click();
   const heading = name => frame.getByRole("heading", { name, exact: true });
   const button = name => frame.getByRole("button", { name, exact: true });
+  async function expectPost(suffix, action, status) {
+    const result = await post(suffix, action);
+    assert.equal(result.status(), status, JSON.stringify(result.evidence));
+    assert.equal(result.evidence.session_cookie, true);
+    assert.equal(result.evidence.origin, "same-origin");
+  }
   async function edit(name) {
-    assert.equal((await post("/staged/associations", () => button(name).press("Enter"))).status(), 200);
+    await expectPost("/staged/associations", () => button(name).press("Enter"), 200);
   }
   async function commit() {
     await edit("Review selected");
     await heading("Confirm staged associations").waitFor();
-    const result = await post("/staged/associations/confirm", () => button("Confirm all selected").press("Enter"));
-    assert.equal(result.status(), 303);
-    assert.equal(result.evidence.session_cookie, true);
-    assert.equal(result.evidence.origin, "same-origin");
+    await expectPost("/staged/associations/confirm", () => button("Confirm all selected").press("Enter"), 303);
     await frame.getByRole("status").filter({ hasText: "Confirmed 1 staged association." }).waitFor();
   }
 
@@ -127,7 +130,7 @@ async function exerciseStaged(page, frame, post) {
   await frame.getByRole("link", { name: /_001$/ }).click();
   await frame.getByRole("link", { name: "Review associations for this Asset" }).click();
   const entity = frame.getByRole("button", { name: /^Select light\..*_001 and light\..*_001$/ });
-  assert.equal((await post("/staged/associations", () => entity.press("Enter"))).status(), 200);
+  await expectPost("/staged/associations", () => entity.press("Enter"), 200);
   await edit("Widen scope");
   await edit("Next proposal page");
   await frame.getByText("1 selected", { exact: true }).waitFor();
@@ -146,7 +149,7 @@ async function exerciseStaged(page, frame, post) {
   await frame.getByRole("searchbox", { name: "Search proposals" }).fill("_001");
   await edit("Apply search");
   const device = frame.getByRole("button", { name: /^Select .*_001 and / });
-  assert.equal((await post("/staged/associations", () => device.press("Enter"))).status(), 200);
+  await expectPost("/staged/associations", () => device.press("Enter"), 200);
   await commit();
   await heading("Staged Bulk Association").waitFor();
   const document = page.frames().find(item => item.parentFrame() === page.mainFrame());

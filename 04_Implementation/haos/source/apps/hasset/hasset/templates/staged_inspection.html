@@ -1,5 +1,6 @@
 {% extends 'shell.html' %}
 {% block document_policy %}
+<meta name="referrer" content="same-origin">
 <link rel="stylesheet" href="{{ url_for('static', filename='staged.css') }}">
 {% endblock %}
 
