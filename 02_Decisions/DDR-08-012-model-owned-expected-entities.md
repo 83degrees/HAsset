@@ -2,7 +2,11 @@
 
 ## Status
 
-`Accepted`
+`Superseded`
+
+Superseded in the scope below by [DDR-08-021](DDR-08-021-integration-intent-and-expected-entity-identity.md) under [ASTV-416](https://linear.app/83degrees/issue/ASTV-416/formalise-hasset-v20-multi-integration-and-reconciliation-architecture).
+
+For v2.0, this replaces automatic inheritance of all active definitions, the universal Asset/definition key and the Entity naming mask. Immutable UUIDs, persistent derived rows, atomic impact, frozen retirement and dependency-safe deletion carry forward.
 
 ## Decision
 

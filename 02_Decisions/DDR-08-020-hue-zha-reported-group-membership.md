@@ -2,7 +2,11 @@
 
 ## Status
 
-`Accepted`
+`Superseded`
+
+Superseded in the scope below by [DDR-08-022](DDR-08-022-two-way-reconciliation-and-joint-association.md) under [ASTV-416](https://linear.app/83degrees/issue/ASTV-416/formalise-hasset-v20-multi-integration-and-reconciliation-architecture).
+
+For v2.0, this retires Group friendly-name comparison only. The approved Hue and ZHA producer/read and membership evidence rules, along with observed name provenance for display, carry forward.
 
 Owner product: HAsset.
 

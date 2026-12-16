@@ -2,11 +2,11 @@
 
 ## Status
 
-`Proposed`
+`Accepted`
 
 Owner: HAsset.
 
-The draft incorporates the owner decisions recorded on ASTV-416 on 16 December 2026. The revised record remains Proposed pending governed review and completion.
+[ASTV-416 owner acceptance, 16 December 2026 at 16:47:05 UTC](https://linear.app/83degrees/issue/ASTV-416/formalise-hasset-v20-multi-integration-and-reconciliation-architecture) covers [PR #59](https://github.com/83degrees/HAsset/pull/59) review head `92aabeb136738240e8a9cc0d521d7407787c8f1d`.
 
 ## Decision
 
@@ -35,8 +35,8 @@ Unresolved scope and inactive evidence remain visible. A matching name can coexi
 
 ## Source Linear issue
 
-[ASTV-416](https://linear.app/83degrees/issue/ASTV-416/formalise-hasset-v20-multi-integration-and-reconciliation-architecture) carries the proposal. [ASTV-415](https://linear.app/83degrees/issue/ASTV-415/define-hasset-functional-and-ux-overhaul) records the functional baseline.
+[ASTV-416](https://linear.app/83degrees/issue/ASTV-416/formalise-hasset-v20-multi-integration-and-reconciliation-architecture) records acceptance and completion. [ASTV-415](https://linear.app/83degrees/issue/ASTV-415/define-hasset-functional-and-ux-overhaul) records the functional baseline.
 
-## Proposed supersession
+## Supersedes
 
-On acceptance, supersede [DDR-08-016](DDR-08-016-current-reconciliation-findings-and-acceptances.md) for the comparison fields, finding and count contract, carrying forward typed comparison, current-only derivation and acceptance lifecycle. Supersede [DDR-08-019](DDR-08-019-bulk-association-and-exact-match-suggestions.md) for positive Device evidence and the joint review flow, carrying forward explicit confirmation, dependency handling and replay protection. Amend only Group friendly-name comparison in [DDR-08-020](DDR-08-020-hue-zha-reported-group-membership.md). Its approved read and membership projection remain. Extend [DDR-08-018](DDR-08-018-v10-ui-and-common-interactions.md) with the inspection and workspace flow. Retain [DDR-08-015](DDR-08-015-home-assistant-registry-continuity.md) as the continuity authority.
+Supersedes the comparison fields and the finding and count contract in [DDR-08-016](DDR-08-016-current-reconciliation-findings-and-acceptances.md) for v2.0. Typed comparison, current-only derivation and acceptance lifecycle carry forward. Supersedes the positive Device-evidence criteria and the review flow in [DDR-08-019](DDR-08-019-bulk-association-and-exact-match-suggestions.md). Explicit confirmation, dependency handling and replay protection carry forward. Supersedes only Group friendly-name comparison in [DDR-08-020](DDR-08-020-hue-zha-reported-group-membership.md). Its approved producer/read and membership evidence rules and observed name provenance for display carry forward. Extends [DDR-08-018](DDR-08-018-v10-ui-and-common-interactions.md) with the inspection and workspace flow. [DDR-08-015](DDR-08-015-home-assistant-registry-continuity.md) remains the continuity authority.

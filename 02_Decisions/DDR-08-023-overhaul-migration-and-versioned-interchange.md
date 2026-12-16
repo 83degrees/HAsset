@@ -2,11 +2,11 @@
 
 ## Status
 
-`Proposed`
+`Accepted`
 
 Owner: HAsset.
 
-The draft incorporates the owner decisions recorded on ASTV-416 on 16 December 2026. The revised record remains Proposed pending governed review and completion.
+[ASTV-416 owner acceptance, 16 December 2026 at 16:47:05 UTC](https://linear.app/83degrees/issue/ASTV-416/formalise-hasset-v20-multi-integration-and-reconciliation-architecture) covers [PR #59](https://github.com/83degrees/HAsset/pull/59) review head `92aabeb136738240e8a9cc0d521d7407787c8f1d`.
 
 ## Decision
 
@@ -34,8 +34,8 @@ Unresolved intent extends review time and holds activation. A pre-upgrade cold b
 
 ## Source Linear issue
 
-[ASTV-416](https://linear.app/83degrees/issue/ASTV-416/formalise-hasset-v20-multi-integration-and-reconciliation-architecture) carries the proposal. [ASTV-415](https://linear.app/83degrees/issue/ASTV-415/define-hasset-functional-and-ux-overhaul) records the functional baseline.
+[ASTV-416](https://linear.app/83degrees/issue/ASTV-416/formalise-hasset-v20-multi-integration-and-reconciliation-architecture) records acceptance and completion. [ASTV-415](https://linear.app/83degrees/issue/ASTV-415/define-hasset-functional-and-ux-overhaul) records the functional baseline.
 
-## Proposed supersession
+## Supersedes
 
-On acceptance, supersede the current catalogue shape and format-scope decisions in [DDR-08-017](DDR-08-017-versioned-excel-interchange-and-atomic-import.md). Its separate profiles, typed UUIDs, atomic validation and receipts carry forward. Preserve existing HAsset-only recovery and deployment identity controls.
+Supersedes the catalogue shape and workbook format scope in [DDR-08-017](DDR-08-017-versioned-excel-interchange-and-atomic-import.md) for v2.0. Separate profiles, typed UUIDs, atomic validation and receipts carry forward. Existing HAsset-only recovery and deployment identity controls continue.

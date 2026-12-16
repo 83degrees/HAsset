@@ -2,11 +2,11 @@
 
 ## Status
 
-`Proposed`
+`Accepted`
 
 Owner: HAsset.
 
-The draft incorporates the owner decisions recorded on ASTV-416 on 16 December 2026. The revised record remains Proposed pending governed review and completion.
+[ASTV-416 owner acceptance, 16 December 2026 at 16:47:05 UTC](https://linear.app/83degrees/issue/ASTV-416/formalise-hasset-v20-multi-integration-and-reconciliation-architecture) covers [PR #59](https://github.com/83degrees/HAsset/pull/59) review head `92aabeb136738240e8a9cc0d521d7407787c8f1d`.
 
 ## Decision
 
@@ -34,8 +34,8 @@ Changing concurrency or applicability can affect many expected rows. Collisions 
 
 ## Source Linear issue
 
-[ASTV-416](https://linear.app/83degrees/issue/ASTV-416/formalise-hasset-v20-multi-integration-and-reconciliation-architecture) carries the proposal. [ASTV-415](https://linear.app/83degrees/issue/ASTV-415/define-hasset-functional-and-ux-overhaul) records the functional baseline.
+[ASTV-416](https://linear.app/83degrees/issue/ASTV-416/formalise-hasset-v20-multi-integration-and-reconciliation-architecture) records acceptance and completion. [ASTV-415](https://linear.app/83degrees/issue/ASTV-415/define-hasset-functional-and-ux-overhaul) records the functional baseline.
 
-## Proposed supersession
+## Supersedes
 
-On acceptance, supersede the inheritance, pair-key and Entity name mask decision of [DDR-08-012](DDR-08-012-model-owned-expected-entities.md). Carry forward immutable UUIDs, persistent derived rows, atomic impact, frozen retirement and dependency-safe deletion. Amend the Expected Location portion of [DDR-08-011](DDR-08-011-physical-asset-identity-allocation-and-lifecycle.md) only. Its durable Asset identity and ledger continue. [DDR-08-013](DDR-08-013-groups-membership-and-shared-expected-entity-namespace.md) remains authoritative for Group names, typed membership and the shared namespace.
+Supersedes the automatic inheritance, universal Asset/definition key and Entity naming mask in [DDR-08-012](DDR-08-012-model-owned-expected-entities.md) for v2.0. Immutable UUIDs, persistent derived rows, atomic impact, frozen retirement and dependency-safe deletion carry forward. The v2.0 design retires the Expected Location field of the earlier catalogue architecture. [DDR-08-011](DDR-08-011-physical-asset-identity-allocation-and-lifecycle.md) continues to govern durable Asset identity, sequence allocation and lifecycle. [DDR-08-013](DDR-08-013-groups-membership-and-shared-expected-entity-namespace.md) remains authoritative for Group names, typed membership and the shared namespace.
