@@ -46,7 +46,7 @@
 {% set step=editor.step %}{% set focus=editor.focus %}
 <h2>{{ dict(steps)[step] }}</h2>
 {% if step != 'review' %}
-<form method="post" action="{{ url_for(endpoint) }}">
+<form method="post" class="intent-record-picker" action="{{ url_for(endpoint) }}">
   {{ state(draft, step) }}
   <label>Choose {{ {'integrations':'an Intended Integration','models':'a Model','assets':'an Asset or Model',
                      'survivors':'an identity transition','retirements':'a held expectation'}[step] }}
@@ -99,6 +99,7 @@
     <p>Save the Model choices to display the selected Integrations as matrix columns.</p>
   </fieldset>
   {% if editor.matrix.integrations %}
+  <p class="intent-matrix-hint">On narrow screens, scroll the matrix to see more Integration columns.</p>
   <div class="table-wrap intent-matrix" role="region" tabindex="0" aria-label="Scrollable Definition applicability matrix">
     <table>
       <caption>Definition applicability matrix</caption>

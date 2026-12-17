@@ -484,9 +484,15 @@ async function exercise(browser, mode, scheme, host, scenario = "legacy") {
       await page.setViewportSize({width: 390, height: 850});
       await fitFixtureFrame();
       await frame.getByRole("link", {name: "Review activation confirmation"}).click();
+      const confirmation = frame.getByRole("checkbox", {name: /Activate the reviewed catalogue/});
+      await confirmation.waitFor();
       await showConsequences();
-      await capture("activation-links-narrow", section("Confirmed Device and Entity links"));
-      await frame.getByRole("checkbox", {name: /Activate the reviewed catalogue/}).check();
+      await section("Affected Assets and Expected Entity identities").press("Enter");
+      const activationLinks = section("Confirmed Device and Entity links");
+      assert.notEqual(await activationLinks.locator("..").getAttribute("open"), null);
+      await capture("activation-links-narrow", frame.getByText("Entity · light.sensormaker1_001", {exact: true}));
+      await capture("activation-acceptance-narrow", section("Material comparison evidence").first());
+      await confirmation.check();
       await capture("activation-narrow", button("Confirm catalogue activation"));
       assert.equal((await post("/catalogue-migration/activate",
         () => frame.getByRole("button", {name: "Confirm catalogue activation"}).press("Enter"))).status(), 303);

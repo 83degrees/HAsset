@@ -49,3 +49,17 @@
 .intent-matrix td {
   min-width: 8rem;
 }
+
+.intent-record-picker select {
+  max-width: 100%;
+}
+
+.intent-matrix-hint {
+  display: none;
+}
+
+@media (max-width: 42rem) {
+  .intent-matrix-hint {
+    display: block;
+  }
+}

@@ -1,9 +1,9 @@
 {% macro consequences(report) %}
-<section aria-labelledby="consequences-title">
+<section class="staged-content" aria-labelledby="consequences-title">
 <h2 id="consequences-title">Catalogue consequences</h2>
 <p>{{ report.assets|length }} affected Assets · {{ report.representations }} representations ·
-   {{ report.links|length }} confirmed links · {{ report.memberships|length }} direct Group memberships ·
-   {{ report.acceptances|length }} acceptance dispositions</p>
+   {{ report.links|length }} confirmed links · {{ report.memberships|length }} direct Group membership{{ '' if report.memberships|length == 1 else 's' }} ·
+   {{ report.acceptances|length }} acceptance disposition{{ '' if report.acceptances|length == 1 else 's' }}</p>
 <details>
   <summary>Affected Assets and Expected Entity identities ({{ report.assets|length }})</summary>
   {% for asset in report.assets %}
