@@ -1,6 +1,8 @@
 {% extends "shell.html" %}
+{% from "intent_consequences.html" import consequences %}
 {% block document_policy %}
 <meta name="referrer" content="same-origin">
+  <link rel="stylesheet" href="{{ url_for('static', filename='staged.css') }}">
 {% endblock %}
 {% block content %}
 <p><a href="{{ url_for('catalogue_migration_intent') }}">Catalogue intent review</a></p>
@@ -11,6 +13,7 @@
   <dt>Approved retirements</dt><dd>{{ inventory.counts.approved_retirement }}</dd>
   <dt>Outstanding held expectations</dt><dd>{{ inventory.counts.held }}</dd>
 </dl>
+{{ consequences(inventory.consequences) }}
 {% if inventory.counts.held %}
 <p role="status">Resolve each held expectation before activation.</p>
 {% elif proof %}

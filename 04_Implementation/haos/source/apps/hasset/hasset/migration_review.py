@@ -133,26 +133,28 @@ def review_migration(path):
         prepared = source["schema"] == PREPARED_SCHEMA_VERSION
         preparation = dict(verify_migration_preparation(db)) if prepared else None
 
-        capture = capture_status(db)
-        device_rows = list(reconciliation_observations(db, "devices"))
-        entities = _confirmed_evidence(
-            reconciliation_observations(db, "entities"), capture, devices=False,
-            attached_domains={row["id"]: row["integration_key"] for row in device_rows},
-        )
-        devices = _confirmed_evidence(device_rows, capture, devices=True)
-        expectations = _expectations(db, entities)
-        by_definition = defaultdict(list)
-        by_asset = defaultdict(list)
-        for row in expectations:
-            if row["status"] == "active":
-                by_definition[row["definition_id"]].extend(entities[row["id"]])
-                by_asset[row["asset_id"]].extend(entities[row["id"]])
-        definitions = db.execute("SELECT id FROM expected_entity_definitions ORDER BY id")
-        assets = db.execute("SELECT id FROM physical_assets ORDER BY id")
-        return {
-            **source, "digest": _source_digest(source), "preparation": preparation,
-            "epoch": capture["epoch"], "freshness": capture["freshness"],
-            "expectations": expectations,
-            "definitions": {row[0]: _suggestion(by_definition[row[0]]) for row in definitions},
-            "assets": {row[0]: _suggestion(by_asset[row[0]] + devices[row[0]]) for row in assets},
-        }
+        return {**source, "digest": _source_digest(source), "preparation": preparation, **intent_evidence(db)}
+
+
+def intent_evidence(db):
+    capture = capture_status(db)
+    device_rows = list(reconciliation_observations(db, "devices"))
+    entities = _confirmed_evidence(
+        reconciliation_observations(db, "entities"), capture, devices=False,
+        attached_domains={row["id"]: row["integration_key"] for row in device_rows},
+    )
+    devices = _confirmed_evidence(device_rows, capture, devices=True)
+    expectations = _expectations(db, entities)
+    by_definition = defaultdict(list)
+    by_asset = defaultdict(list)
+    for row in expectations:
+        if row["status"] == "active":
+            by_definition[row["definition_id"]].extend(entities[row["id"]])
+            by_asset[row["asset_id"]].extend(entities[row["id"]])
+    definitions = db.execute("SELECT id FROM expected_entity_definitions ORDER BY id")
+    assets = db.execute("SELECT id FROM physical_assets ORDER BY id")
+    return {
+        "epoch": capture["epoch"], "freshness": capture["freshness"], "expectations": expectations,
+        "definitions": {row[0]: _suggestion(by_definition[row[0]]) for row in definitions},
+        "assets": {row[0]: _suggestion(by_asset[row[0]] + devices[row[0]]) for row in assets},
+    }

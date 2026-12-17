@@ -1,0 +1,201 @@
+{% extends "shell.html" %}
+{% from "intent_consequences.html" import consequences %}
+{% block document_policy %}
+<meta name="referrer" content="same-origin">
+<link rel="stylesheet" href="{{ url_for('static', filename='staged.css') }}">
+{% endblock %}
+{% macro evidence(summary) %}
+  {% if summary and summary.status == 'suggested' %}Suggested HA domain: {{ summary.domain }}
+  {% elif summary and summary.status == 'ambiguous' %}Ambiguous confirmed evidence
+  {% else %}No comparable confirmed evidence{% endif %}
+  {% if summary and summary.evidence %}
+  <details><summary>Confirmed evidence and provenance</summary><ul>
+    {% for row in summary.evidence %}<li>{{ row.domain or 'Unresolved domain' }} · {{ row.status|capitalize }}
+      {% if row.entry_title or row.entry %} · {{ row.entry_title or row.entry }}{% endif %}
+      {% if row.attached_domain and row.attached_domain != row.domain %} · attached Device domain {{ row.attached_domain }}{% endif %}
+      {% if row.reason %} · {{ row.reason }}{% endif %}
+      · Epoch {{ row.epoch }}{% if row.generation %} · Capture <code>{{ row.generation }}</code>{% endif %}
+      · Confirmed link <code>{{ row.association }}</code></li>{% endfor %}
+  </ul></details>
+  {% endif %}
+{% endmacro %}
+{% macro state(draft, step, focus='') %}
+<input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+<input type="hidden" name="draft" value="{{ draft }}">
+<input type="hidden" name="step" value="{{ step }}">
+<input type="hidden" name="focus" value="{{ focus }}">
+{% endmacro %}
+{% block content %}
+{% if migration %}<p><a href="{{ url_for('catalogue_migration_review') }}">Migration preflight</a> ·
+  <a href="{{ url_for('catalogue_migration_activation_inventory') }}">Check the saved activation inventory</a></p>
+{% else %}<p><a href="{{ url_for('model_index') }}">Models</a> · <a href="{{ url_for('staged_assets') }}">Assets</a></p>{% endif %}
+{% if notice %}<p role="status" data-command-notice>{{ notice }}</p>{% endif %}
+{% if error %}<div role="alert" class="errors"><h2>Review blocked</h2><p>{{ error }}</p></div>{% endif %}
+{% set steps = [('integrations','Intended Integrations'),('models','Model applicability'),('assets','Asset selections'),
+                ('survivors','Identity survivors'),('retirements','Held retirements'),('review','Review consequences')] %}
+<nav aria-label="Catalogue decision steps">
+  <form class="staged-actions" method="post" action="{{ url_for(endpoint) }}">
+    {{ state(draft, editor.step, editor.focus) }}
+    {% for key, label in steps if migration or key != 'retirements' %}
+    <button name="action" value="step:{{ key }}"{% if key == editor.step %} aria-current="step"{% endif %}>{{ label }}</button>
+    {% endfor %}
+  </form>
+</nav>
+<p role="status">{{ editor.incomplete_models }} Models awaiting intent · {{ editor.incomplete_assets }} Assets awaiting selections
+  {% if migration %}· {{ (editor.held.keys()|list|reject('in', editor.retirements)|list)|length }} held expectations awaiting decisions{% endif %}</p>
+{% set step=editor.step %}{% set focus=editor.focus %}
+<h2>{{ dict(steps)[step] }}</h2>
+{% if step != 'review' %}
+<form method="post" action="{{ url_for(endpoint) }}">
+  {{ state(draft, step) }}
+  <label>Choose {{ {'integrations':'an Intended Integration','models':'a Model','assets':'an Asset or Model',
+                     'survivors':'an identity transition','retirements':'a held expectation'}[step] }}
+  <select name="record" required>
+    <option value="">Choose a record</option>
+    {% if step == 'integrations' %}
+      <option value="new">Add Intended Integration</option>
+      {% for id, row in editor.registered.items() %}<option value="{{ id }}"{% if id == focus %} selected{% endif %}>{{ row.name }} · {{ row.domain }}{% if not row.active %} · Retired{% endif %}</option>{% endfor %}
+    {% elif step in ('models','assets') %}
+      {% for id, row in editor.models.items() %}<option value="{{ id }}"{% if id == focus %} selected{% endif %}>{{ row.generated_identifier }}{% if step == 'assets' %} · All active Assets of this Model{% endif %}</option>{% endfor %}
+      {% if step == 'assets' %}{% for id, row in editor.assets.items() %}<option value="{{ id }}"{% if id == focus %} selected{% endif %}>{{ row.generated_identifier }}</option>{% endfor %}{% endif %}
+    {% elif step == 'survivors' %}
+      {% for id, row in editor.transitions.items() %}<option value="{{ id }}"{% if id == focus %} selected{% endif %}>{{ editor.assets[row.asset].generated_identifier }} · {{ editor.definitions[row.definition].name }}{% if id in editor.chosen %} · Reviewed{% endif %}</option>{% endfor %}
+      {% for id in editor.chosen if id not in editor.transitions %}
+        {% set pair=id.split(':') %}
+        <option value="{{ id }}"{% if id == focus %} selected{% endif %}>{{ editor.assets.get(pair[0], {}).generated_identifier or 'Asset' }} · {{ editor.definitions.get(pair[1], {}).name or 'Definition' }} · Earlier decision</option>
+      {% endfor %}
+    {% elif step == 'retirements' %}
+      {% for id, row in editor.held.items() %}<option value="{{ id }}"{% if id == focus %} selected{% endif %}>{{ row.identifier }}{% if id in editor.retirements %} · Retirement approved{% endif %}</option>{% endfor %}
+      {% for id in editor.retirements if id not in editor.held %}{% if id in editor.expectations %}<option value="{{ id }}">{{ editor.expectations[id].identifier }} · Earlier approval</option>{% endif %}{% endfor %}
+    {% endif %}
+  </select></label>
+  <button name="action" value="open">Open decision</button>
+</form>
+{% if editor.problem %}<p role="alert">{{ editor.problem }}</p>{% endif %}
+{% if not focus and step == 'survivors' and not editor.transitions and not editor.problem %}<p>No identity transition requires a survivor.</p>{% endif %}
+{% if focus %}
+<form method="post" class="editor" action="{{ url_for(endpoint) }}">
+{{ state(draft, step, focus) }}
+{% if step == 'integrations' %}
+  {% set item=editor.registered.get(focus,{}) %}
+  <h3>{{ item.name or 'Add Intended Integration' }}</h3>
+  <label>Display name <input name="name" maxlength="128" value="{{ item.name or '' }}" required></label>
+  <label>Code <input name="code" maxlength="64" pattern="[a-z0-9]+" value="{{ item.code or '' }}" required></label>
+  <label>HA Integration domain <input name="domain" maxlength="64" value="{{ item.domain or '' }}" required></label>
+  <label class="check"><input type="checkbox" name="active" value="yes"{% if item.active or focus == 'new' %} checked{% endif %}>Active mapping</label>
+  <p>The code and HA domain identify the intended mapping. Applicability and selections are separate decisions.</p>
+{% elif step == 'models' and focus in editor.models %}
+  <h3>{{ editor.models[focus].generated_identifier }}</h3>
+  <fieldset><legend>Model Integrations</legend>
+    <label>Concurrent Integrations
+      <select name="concurrent" required><option value="">Choose concurrency</option>
+        <option value="no"{% if editor.matrix.concurrent is sameas false %} selected{% endif %}>No — exclusive</option>
+        <option value="yes"{% if editor.matrix.concurrent is sameas true %} selected{% endif %}>Yes — concurrent</option>
+      </select>
+    </label>
+    {% for id, item in editor.options.items() %}
+      <label class="check"><input type="checkbox" name="applicable" value="{{ id }}"{% if id in editor.matrix.integrations %} checked{% endif %}>{{ item.name }} · {{ item.domain }}</label>
+    {% else %}<p>Add an Intended Integration before selecting applicability.</p>{% endfor %}
+    <p>Save the Model choices to display the selected Integrations as matrix columns.</p>
+  </fieldset>
+  {% if editor.matrix.integrations %}
+  <div class="table-wrap intent-matrix" role="region" tabindex="0" aria-label="Scrollable Definition applicability matrix">
+    <table>
+      <caption>Definition applicability matrix</caption>
+      <thead><tr><th scope="col">Definition</th>{% for id in editor.matrix.integrations if id in editor.registered %}
+        <th scope="col">{{ editor.registered[id].name }} <small>{{ editor.registered[id].code }}</small></th>{% endfor %}</tr></thead>
+      <tbody>{% for id, defn in editor.definitions.items() if defn.model_id == focus %}
+        <tr><th scope="row">{{ defn.name }}{% if defn.status == 'retired' %} · Retired{% endif %}
+          <small>{{ evidence(editor.evidence.definitions.get(id)) }}</small></th>
+          {% for integration in editor.matrix.integrations if integration in editor.registered %}
+          <td><input type="checkbox" name="cell" value="{{ id }}:{{ integration }}"
+                     aria-label="{{ defn.name }} — {{ editor.registered[integration].name }}"{% if (id,integration) in editor.cells %} checked{% endif %}></td>
+          {% endfor %}
+        </tr>
+      {% endfor %}</tbody>
+    </table>
+  </div>
+  {% endif %}
+{% elif step == 'assets' and editor.model_id in editor.models %}
+  {% set single=focus in editor.assets %}
+  <h3>{{ editor.assets[focus].generated_identifier if single else editor.models[focus].generated_identifier }}</h3>
+  {% if single %}<div>{{ evidence(editor.evidence.assets.get(focus)) }}</div>{% else %}
+  <details><summary>Asset evidence for this Model</summary><ul>
+    {% for id,row in editor.assets.items() if row.model_id == focus %}
+      <li>{{ row.generated_identifier }} · {{ evidence(editor.evidence.assets.get(id)) }}</li>
+    {% endfor %}
+  </ul></details>{% endif %}
+  <fieldset><legend>Selected Integrations</legend>
+    {% for id, item in editor.selectable.items() %}
+    <label class="check"><input type="{{ 'checkbox' if editor.matrix.concurrent else 'radio' }}" name="selected"
+      value="{{ id }}"{% if id in editor.selected %} checked{% endif %}>{{ item.name }} · {{ item.domain }}</label>
+    {% else %}<p>Configure the Model before assigning an Integration.</p>{% endfor %}
+    <label class="check"><input type="checkbox" name="no_selection" value="yes"{% if single and focus in editor.selections and not editor.selected %} checked{% endif %}>Explicitly record an empty selection</label>
+  </fieldset>
+  {% if not single %}<label class="check"><input type="checkbox" name="apply_model" value="yes" required>
+    Apply only these choices to every active Asset of this Model</label>{% endif %}
+{% elif step == 'survivors' %}
+  {% set transition=editor.transitions.get(focus) %}
+  {% if transition %}
+    <h3>{{ editor.assets[transition.asset].generated_identifier }} · {{ editor.definitions[transition.definition].name }}</h3>
+    <p>{{ 'Choose which Integration keeps the existing UUID.' if transition.kind == 'split' else 'Choose the existing representation whose UUID survives.' }}</p>
+    <div>{{ evidence(editor.evidence.assets.get(transition.asset)) }}</div>
+    <label>Surviving representation
+      <select name="survivor">
+        <option value="">Leave undecided or clear the earlier decision</option>
+        {% for row in transition.choices %}
+        {% set value=row.entity ~ ':' ~ row.integration %}
+        <option value="{{ value }}"{% if editor.chosen.get(focus) == value %} selected{% endif %}>
+          {{ editor.anchors[row.entity].identifier if row.entity in editor.anchors else editor.expectations[row.entity].identifier }}
+          → {{ editor.registered[row.integration].name }}{% if row == transition.suggestion %} · suggested from confirmed evidence{% endif %}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label>Reason for the survivor decision <input name="survivor_reason" maxlength="500" value="{{ editor.survivor_reasons.get(focus, '') }}"></label>
+  {% else %}<p>Save to clear the earlier survivor decision for this pair.</p>{% endif %}
+{% elif step == 'retirements' and focus in editor.expectations %}
+  {% set item=editor.expectations[focus] %}
+  <h3>{{ item.identifier }}</h3>
+  <div>{{ evidence(item.suggestion) }}</div>
+  <p>Retirement takes effect at activation. The identifier stays reserved, and confirmed links and direct Group edges stay attached to this identity.</p>
+  <label class="check"><input type="checkbox" name="approve" value="yes"{% if focus in editor.retirements %} checked{% endif %}>Approve this held expectation for retirement</label>
+  <label>Retirement reason <input name="retirement_reason" maxlength="500" value="{{ editor.retirements.get(focus,'') }}"></label>
+{% endif %}
+<button name="action" value="edit">Apply to draft</button>
+</form>
+{% endif %}
+{% else %}
+  {% if review %}
+    <h3>Impact preview</h3>
+    {% if migration %}
+    <p>{{ review.inventory|length }} legacy expectations reviewed · {{ review.outstanding|length }} still held</p>
+    <details><summary>Legacy expectation dispositions</summary><ul>
+      {% for item in review.inventory %}
+      <li><code>{{ item.identifier }}</code> ·
+        {% if item.retirement_reason %}Retirement approved · {{ item.retirement_reason }}
+        {% else %}{{ item.disposition|capitalize }}{% if item.reason %} · {{ item.reason }}{% endif %}{% endif %}
+      </li>
+      {% else %}<li>No legacy expectations.</li>{% endfor %}
+    </ul></details>
+    <details><summary>Catalogue workbook impact</summary><ul>
+      <li>{{ review.workbook.intended_integrations }} Intended Integration rows</li>
+      <li>{{ review.workbook.model_integrations }} Model applicability rows</li>
+      <li>{{ review.workbook.definition_integrations }} Definition applicability rows</li>
+      <li>{{ review.workbook.asset_integrations }} Asset selection rows</li>
+    </ul></details>
+    {% endif %}
+    {{ consequences(review.consequences) }}
+    <form method="post" action="{{ url_for('catalogue_migration_intent_confirm' if migration else 'catalogue_active_intent_confirm') }}">
+      {{ state(draft, step) }}
+      <input type="hidden" name="preview" value="{{ proof }}">
+      <button class="primary">{{ 'Save reviewed intent' if migration else 'Confirm catalogue changes' }}</button>
+    </form>
+  {% else %}
+    <form method="post" class="editor" action="{{ url_for(endpoint) }}">
+      {{ state(draft, step) }}
+      <label>Reason <input name="reason" value="{{ reason }}" maxlength="500" required></label>
+      <button name="action" value="preview">Preview {{ 'migration impact' if migration else 'catalogue impact' }}</button>
+    </form>
+  {% endif %}
+{% endif %}
+{% endblock %}

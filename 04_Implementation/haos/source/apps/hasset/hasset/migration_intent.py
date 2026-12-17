@@ -8,6 +8,7 @@ import sqlite3
 
 from .catalogue import ValidationError
 from .database import _configure, connect, read_snapshot, verify_migration_preparation
+from .intent_consequences import catalogue_consequences
 from .migration_review import _source, _source_digest
 from .migration_schema import PREPARED_SCHEMA_VERSION
 from .staged_catalogue import Integration, ModelIntent, Selection, Survivor, _plan, materialize_target
@@ -75,6 +76,7 @@ def _review(db, command, reason, intent, *, include_plan=False):
         "inventory": [dict(asdict(item), retirement_reason=retirements.get(item.id)) for item in current.values()],
         "outstanding": sorted(held - retirements.keys()),
         "unresolved_assets": list(projection.unresolved_assets),
+        "consequences": catalogue_consequences(db, projection, retirements=retirements, migration=True),
         "workbook": {
             "intended_integrations": len(projection.integrations),
             "model_integrations": sum(len(item.integrations) for item in projection.models),
@@ -126,6 +128,13 @@ def latest_migration_intent(path):
         return {"integrations": [], "models": [], "selections": [], "survivors": [], "retirements": {}}
 
 
+def same_saved_effects(saved, current):
+    # A review saved before consequences were added still has its original
+    # inventory and source fingerprint. New activation proofs bind the full report.
+    return _json(saved) == _json({key: value for key, value in current.items()
+                                  if key in saved or key != "consequences"})
+
+
 def activation_inventory(path):
     """Check the recorded dispositions against current legacy expectations."""
     with read_snapshot(path) as db:
@@ -136,7 +145,7 @@ def activation_inventory(path):
             raise ValidationError("Save a reviewed catalogue intent before checking activation inventory.")
         effects = json.loads(saved["effects"])
         current = _review(db, saved["command"], effects["reason"], json.loads(saved["intent"]))
-        if current["source"] != saved["source_digest"] or _json(current["effects"]) != _json(effects):
+        if current["source"] != saved["source_digest"] or not same_saved_effects(effects, current["effects"]):
             raise ValidationError("Catalogue records changed after the intent review. Review the current effects again.")
         source = {row[0] for row in db.execute("SELECT id FROM expected_entities")}
         inventory = effects["inventory"]
@@ -146,7 +155,8 @@ def activation_inventory(path):
         counts = dict(mapped=0, retired=0, approved_retirement=0, held=0)
         for row in inventory:
             counts["approved_retirement" if row["retirement_reason"] else row["disposition"]] += 1
-        return {"revision": saved["revision"], "inventory": inventory, "counts": counts}
+        return {"revision": saved["revision"], "inventory": inventory, "counts": counts,
+                "consequences": current["effects"]["consequences"]}
 
 
 @contextmanager
@@ -164,7 +174,7 @@ def target_review_snapshot(path):
             if existing:
                 intent, effects = json.loads(existing["intent"]), json.loads(existing["effects"])
                 review, plan = _review(target, existing["command"], effects["reason"], intent, include_plan=True)
-                if review["source"] != existing["source_digest"] or _json(review["effects"]) != _json(effects):
+                if review["source"] != existing["source_digest"] or not same_saved_effects(effects, review["effects"]):
                     raise ValidationError("The catalogue changed since the last intent review. Review it again.")
                 materialize_target(target, plan)
         yield target

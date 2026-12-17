@@ -1,0 +1,64 @@
+{% macro consequences(report) %}
+<section aria-labelledby="consequences-title">
+<h2 id="consequences-title">Catalogue consequences</h2>
+<p>{{ report.assets|length }} affected Assets · {{ report.representations }} representations ·
+   {{ report.links|length }} confirmed links · {{ report.memberships|length }} direct Group memberships ·
+   {{ report.acceptances|length }} acceptance dispositions</p>
+<details>
+  <summary>Affected Assets and Expected Entity identities ({{ report.assets|length }})</summary>
+  {% for asset in report.assets %}
+  <details>
+    <summary>{{ asset.label }} · {{ asset.representations|length }} representations</summary>
+    <p>Integration selections: {{ asset.current|join(', ') or 'None' }} → {{ asset.proposed|join(', ') or 'None' }}</p>
+    <ul>
+      {% for item in asset.representations %}
+      <li>{{ report.definitions[item.after.definition] }}
+        <dl>
+          <dt>Current identity and Entity ID</dt><dd>{% if item.before %}<code>{{ item.before.id }}</code> ·
+            <code>{{ item.before.identifier }}</code> · {{ 'Active' if item.before.active else 'Retired' }}{% else %}None{% endif %}</dd>
+          <dt>Proposed identity and Entity ID</dt><dd><code>{{ item.after.id }}</code> · <code>{{ item.after.identifier }}</code>
+            · {{ 'New representation' if not item.before else 'Retained representation' if item.after.active else 'Retired, ID reserved' }}
+            {% if item.after.integration %} · {{ report.integrations[item.after.integration] }}{% endif %}</dd>
+          {% if item.retirement_reason %}<dt>Approved retirement reason</dt><dd>{{ item.retirement_reason }}</dd>{% endif %}
+        </dl>
+      </li>
+      {% endfor %}
+    </ul>
+  </details>
+  {% else %}<p>No Asset or representation changes.</p>{% endfor %}
+</details>
+<details>
+  <summary>Confirmed Device and Entity links ({{ report.links|length }})</summary>
+  <ul>{% for row in report.links %}
+    <li><strong>{{ row.kind }} · {{ row.name or row.identifier }}</strong>
+      <p>Link retained on the same identity. {{ row.current or 'Current target' }}{% if row.current != row.proposed %} → {{ row.proposed }}{% endif %}
+        · {{ row.target_state|capitalize }} · {{ row.state|capitalize }}{% if row.reason %} · {{ row.reason }}{% endif %}</p>
+      <p>{{ row.domain or 'Unresolved domain' }}{% if row.entry %} · Entry {{ row.entry }}{% endif %}
+        · Link <code>{{ row.id }}</code> · Expected identity <code>{{ row.target_uuid }}</code></p></li>
+    {% else %}<li>No affected confirmed links.</li>{% endfor %}</ul>
+</details>
+<details>
+  <summary>Direct Group memberships ({{ report.memberships|length }})</summary>
+  <ul>{% for row in report.memberships %}
+    <li><strong>{{ row.group }}</strong> · {{ row.group_identifier }} · {{ row.state }} on the same member identity
+      <p>{{ row.current }}{% if row.current != row.proposed %} → {{ row.proposed }}{% endif %} · Membership <code>{{ row.id }}</code>
+         · Member <code>{{ row.target_uuid }}</code></p></li>
+    {% else %}<li>No affected direct Group memberships.</li>{% endfor %}</ul>
+</details>
+<details>
+  <summary>Acceptance dispositions ({{ report.acceptances|length }})</summary>
+  <ul>{% for row in report.acceptances %}
+    <li><strong>{{ row.kind|replace('_', ' ')|capitalize }}</strong> · {{ row.current|capitalize }} → {{ row.disposition|replace('_', ' ')|capitalize }}
+      <p>{{ row.reason }} · Acceptance <code>{{ row.id }}</code></p>
+      {% if row.material or row.proposed_material %}
+      <details><summary>Material comparison evidence</summary>
+        <p>Epoch {{ row.epoch }}{% if row.generation %} · Capture {{ row.generation }}{% endif %}
+          {% if row.scope %} · {{ row.scope|replace('_', ' ') }}{% endif %}</p>
+        {% if row.material %}<p>Recorded operands</p><ul>{% for operand in row.material %}<li>{{ operand|join(' · ') if operand is sequence and operand is not string else operand }}</li>{% endfor %}</ul>{% endif %}
+        {% if row.proposed_material %}<p>Projected operands</p><ul>{% for operand in row.proposed_material %}<li>{{ operand|join(' · ') if operand is sequence and operand is not string else operand }}</li>{% endfor %}</ul>{% endif %}
+      </details>
+      {% endif %}</li>
+    {% else %}<li>No affected acceptance dispositions.</li>{% endfor %}</ul>
+</details>
+</section>
+{% endmacro %}

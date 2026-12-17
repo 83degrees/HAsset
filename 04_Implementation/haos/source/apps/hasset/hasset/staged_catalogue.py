@@ -227,32 +227,37 @@ def _observations(db):
     return linked, comparable
 
 
+def transition_options(pair, requested, rows, source, comparable, integrations):
+    exclusive = next((row.id for row in rows if not row.concurrent), None)
+    concurrent = {row.integration: row.id for row in rows if row.concurrent}
+    if next(iter(requested.values()))[0] and (exclusive or (source and not rows)):
+        original = exclusive or source["id"]
+        choices = tuple(Survivor(*pair, original, key) for key in sorted(set(requested) - concurrent.keys()))
+        supported = [choice for choice in choices if integrations[choice.integration].domain == comparable.get(original)]
+        return "split", choices, supported[0] if len(supported) == 1 else None
+    if not next(iter(requested.values()))[0] and not exclusive and concurrent:
+        choices = tuple(Survivor(*pair, identity, next(iter(requested))) for identity in sorted(concurrent.values()))
+        return "contract", choices, None
+    return None, (), None
+
+
 def _choose_group(pair, requested, rows, source, approval, comparable, integrations, command, *, explicit):
     """Preserve existing anchors and return target rows plus a split suggestion, if supported."""
     pair_anchor = next((row for row in rows if not row.concurrent), None)
     concurrent_anchors = {row.integration: row for row in rows if row.concurrent}
     concurrent = next(iter(requested.values()))[0]
-    suggestion = None
+    transition, choices, suggestion = transition_options(pair, requested, rows, source, comparable, integrations)
     chosen = {}
-    if concurrent and (pair_anchor or (source and not rows)):
+    if transition == "split":
         original = pair_anchor.id if pair_anchor else source["id"]
-        candidates = set(requested) - concurrent_anchors.keys()
-        evidenced = [
-            identity for identity in sorted(candidates)
-            if integrations[identity].domain == comparable.get(original)
-        ]
-        if len(evidenced) == 1:
-            suggestion = Survivor(*pair, original, evidenced[0])
         decision = approval if explicit else approval or suggestion
-        if decision is None or decision.entity != original or decision.integration not in candidates:
+        if decision is None or not any((decision.entity, decision.integration) == (item.entity, item.integration) for item in choices):
             raise ValidationError(f"Select a valid representation for retained identity {original}.")
         chosen[decision.integration] = original
-    elif not concurrent and not pair_anchor and concurrent_anchors:
-        integration = next(iter(requested))
-        if (approval is None or approval.integration != integration
-                or approval.entity not in {row.id for row in concurrent_anchors.values()}):
+    elif transition == "contract":
+        if approval is None or not any((approval.entity, approval.integration) == (item.entity, item.integration) for item in choices):
             raise ValidationError(f"Confirm the surviving identity for Asset {pair[0]}, definition {pair[1]}.")
-        chosen[integration] = approval.entity
+        chosen[approval.integration] = approval.entity
     elif approval:
         raise ValidationError("Survivor selection does not match an identity transition.")
 
@@ -308,16 +313,20 @@ def _review_legacy_expectations(legacy, final, models, selections):
     return tuple(review)
 
 
-def _project(db, command, targets, current, integrations, survivors, models, selections, *, explicit):
-    activated = table_is_activated(db)
-    legacy = {
+def legacy_expectations(db):
+    return {
         (row["asset_id"], row["definition_id"]): row for row in db.execute(
             """SELECT l.id,i.asset_id,i.definition_id,l.expected_entity_id,l.status,a.model_id
                 FROM expected_entities l JOIN expected_entity_identities i ON i.id=l.id
                 JOIN physical_assets a ON a.id=i.asset_id
                 ORDER BY i.asset_id,i.definition_id"""
         )
-    } if not activated else {}
+    }
+
+
+def _project(db, command, targets, current, integrations, survivors, models, selections, *, explicit):
+    activated = table_is_activated(db)
+    legacy = legacy_expectations(db) if not activated else {}
     groups = defaultdict(list)
     for row in current.values():
         groups[(row.asset, row.definition)].append(row)
@@ -358,7 +367,16 @@ def _project(db, command, targets, current, integrations, survivors, models, sel
         owner = ("entity", row.id)
         holder = claims.get(row.identifier)
         if holder is not None and holder != owner:
-            raise ValidationError(f"Identifier {row.identifier} is reserved by {holder[1]}; requested by {row.id}.")
+            if holder[0] == "group":
+                label = db.execute("SELECT display_name FROM groups WHERE id=?", (holder[1],)).fetchone()
+            else:
+                held = final.get(holder[1])
+                label = db.execute("SELECT generated_identifier FROM physical_assets WHERE id=?", (held.asset,)).fetchone() if held else db.execute(
+                    """SELECT a.generated_identifier FROM expected_entity_identities i
+                       JOIN physical_assets a ON a.id=i.asset_id WHERE i.id=?""", (holder[1],)).fetchone()
+            asset = db.execute("SELECT generated_identifier FROM physical_assets WHERE id=?", (row.asset,)).fetchone()[0]
+            reserved = f"{'Group' if holder[0] == 'group' else 'Asset'} {label[0]}" if label else "an existing identity"
+            raise ValidationError(f"Identifier {row.identifier} is reserved by {reserved} ({holder[1]}); requested by Asset {asset} ({row.id}).")
         claims[row.identifier] = owner
         if row.key in anchors:
             raise ValidationError(f"Two staged identities would claim the same key for {row.id}.")

@@ -166,7 +166,7 @@ class StagedCatalogueTests(unittest.TestCase):
         keep = Survivor(self.asset, self.definition, self.legacy_id, self.a.id)
         split = self.apply((self.a, self.b), model=concurrent, survivors=(keep,))
         alternate = next(impact.after.id for impact in split.impacts if impact.after.integration == self.b.id)
-        with self.assertRaisesRegex(ValidationError, f"reserved by {self.legacy_id}"):
+        with self.assertRaisesRegex(ValidationError, rf"reserved by Asset \S+ \({self.legacy_id}\)"):
             self.preview((self.b,), survivors=(Survivor(self.asset, self.definition, alternate, self.b.id),))
 
     def test_split_join_repeat_expansion_and_retirement(self):

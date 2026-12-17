@@ -13,7 +13,7 @@ from .database import (
 )
 from .entity_impact import finish_entities, stage_entities
 from .group_impact import plan_group_impact
-from .migration_intent import _json, _latest, _review
+from .migration_intent import _latest, _review, same_saved_effects
 from .migration_review import _source_digest
 from .migration_schema import PREPARED_SCHEMA_VERSION, use_v2_expected_anchors
 from .staged_catalogue import materialize_target
@@ -38,7 +38,7 @@ def _activation_review(db):
     effects = json.loads(saved["effects"])
     intent = json.loads(saved["intent"])
     current, plan = _review(db, saved["command"], effects["reason"], intent, include_plan=True)
-    if current["source"] != saved["source_digest"] or _json(current["effects"]) != _json(effects):
+    if current["source"] != saved["source_digest"] or not same_saved_effects(effects, current["effects"]):
         raise ValidationError("The catalogue changed since the saved intent review.")
     if effects["outstanding"]:
         raise ValidationError("Every held legacy expectation requires an explicit mapping or approved retirement.")
@@ -47,7 +47,7 @@ def _activation_review(db):
     if len(source) != len(inventory) or {row["id"] for row in inventory} != source:
         raise ValidationError("The activation inventory does not account for every legacy expectation.")
     return {
-        "revision": saved["revision"], "source": current["source"], "effects": effects,
+        "revision": saved["revision"], "source": current["source"], "effects": current["effects"],
     }, plan
 
 
@@ -128,7 +128,8 @@ def activate_catalogue(path, *, command, digest, actor):
                 raise ValidationError("Activation evidence changed. Review the current inventory again.")
             protected = _catalogue_digest(db, _PROTECTED)
             materialize_target(db, plan)
-            comparison = _Comparison(db).project(db)
+            retirements = {row["id"] for row in review["effects"]["inventory"] if row["retirement_reason"]}
+            comparison = _Comparison(db, retirements=retirements).project(db)
             now = datetime.now(UTC).isoformat()
             db.execute("INSERT INTO catalogue_activation VALUES (1,?,?,?,?,?)",
                        (command, review["revision"], digest, actor, now))
@@ -136,7 +137,6 @@ def activate_catalogue(path, *, command, digest, actor):
                 db.execute("INSERT INTO catalogue_activation_acceptances VALUES (1,?,?,?)",
                            (result.id, result.disposition, result.reason))
             use_v2_expected_anchors(db)
-            retirements = {row["id"] for row in review["effects"]["inventory"] if row["retirement_reason"]}
             updates = _namespace_plan(db, retirements)
             stage_entities(db, updates)
             finish_entities(db, updates, now=now)

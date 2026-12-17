@@ -6,6 +6,7 @@ from dataclasses import asdict
 from .catalogue import ValidationError
 from .database import connect, read_snapshot, table_is_activated
 from .excel_target_intent import review_details, stored_intent
+from .intent_consequences import catalogue_consequences
 from .migration_activation import apply_active_target_plan
 from .migration_intent import _parse_intent
 from .migration_review import _source_digest
@@ -40,6 +41,7 @@ def _preview(db, command, reason, intent):
     if result.unresolved_assets:
         raise ValidationError("Supply explicit Integration selections for Assets with applicable Expected Entities.")
     details = review_details(result)
+    details["consequences"] = catalogue_consequences(db, result)
     digest = _source_digest({"baseline": result.source.hex(), "reason": reason, "target": details})
     return result, details, digest
 

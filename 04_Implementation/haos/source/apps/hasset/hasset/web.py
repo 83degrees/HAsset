@@ -14,7 +14,6 @@ from uuid import uuid4
 from flask import Flask, abort, g, redirect, render_template, request, session, url_for
 from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 from werkzeug.wrappers import Response
-from .active_catalogue_intent import confirm_active_intent, preview_active_intent, read_intent
 from .asset_routes import register_asset_routes
 from .entity_routes import register_entity_routes
 from .excel_routes import register_excel_routes
@@ -26,7 +25,8 @@ from .ha_refresh import capture_status, recover_on_startup, start_manual_refresh
 from .ha_routes import register_ha_routes
 from .ha_bulk_routes import register_bulk_routes
 from .migration_activation import activate_catalogue, preview_activation
-from .migration_intent import activation_inventory, latest_migration_intent, preview_migration_intent, save_migration_intent
+from .migration_intent import activation_inventory
+from .intent_routes import register_intent_routes
 from .migration_review import prepare_migration, review_migration
 from .models import ModelCatalogue, PAGE_SIZE
 from .observation_continuity import ContinuityImpact, ContinuityPreviewChanged, declare_break, preview_break
@@ -91,9 +91,7 @@ def create_app(build=None, *, database_path: Path = DATABASE_PATH, staged_fixtur
     continuity_signer = URLSafeTimedSerializer(app.secret_key, salt="hasset-continuity-v1")
     reconciliation_signer = URLSafeTimedSerializer(app.secret_key, salt="hasset-reconciliation-v1")
     migration_signer = URLSafeTimedSerializer(app.secret_key, salt="hasset-migration-preparation-v1")
-    intent_signer = URLSafeTimedSerializer(app.secret_key, salt="hasset-migration-intent-v1")
     activation_signer = URLSafeTimedSerializer(app.secret_key, salt="hasset-catalogue-activation-v1")
-    active_intent_signer = URLSafeTimedSerializer(app.secret_key, salt="hasset-active-intent-v1")
 
     def csrf_token():
         token = session.get("_csrf")
@@ -299,48 +297,7 @@ def create_app(build=None, *, database_path: Path = DATABASE_PATH, staged_fixtur
             return show_migration_review(str(error))
         return completed("catalogue_migration_review", "Migration preparation saved. Catalogue mode is staged.")
 
-    def show_migration_intent(*, document=None, reason="", review=None, proof=None, error=None):
-        if document is None:
-            document = json.dumps(latest_migration_intent(database_path), indent=2, sort_keys=True)
-        return render_template(
-            "catalogue_migration_intent.html",
-            **page_context("Review catalogue intent", document=document, reason=reason, review=review,
-                           proof=proof, error=error),
-        ), 422 if error else 200
-
-    @app.route("/settings/catalogue-migration/intent", methods=["GET", "POST"])
-    def catalogue_migration_intent():
-        if request.method == "GET":
-            if not review_migration(database_path)["preparation"]:
-                return redirect(url_for("catalogue_migration_review"), code=303)
-            return show_migration_intent()
-        document, reason = request.form.get("intent", ""), request.form.get("reason", "").strip()
-        try:
-            intent = json.loads(document)
-            command = str(uuid4())
-            review, digest = preview_migration_intent(database_path, command=command, reason=reason, intent=intent)
-        except (ValidationError, ValueError, RecursionError) as error:
-            problem = str(error) if isinstance(error, ValidationError) else "Check the structure of the intent document."
-            return show_migration_intent(document=document, reason=reason, error=problem)
-        proof = intent_signer.dumps(sign_context({"command": command, "digest": digest}))
-        return show_migration_intent(document=document, reason=reason, review=review, proof=proof)
-
-    @app.post("/settings/catalogue-migration/intent/confirm")
-    def catalogue_migration_intent_confirm():
-        document, reason = request.form.get("intent", ""), request.form.get("reason", "").strip()
-        try:
-            proof, expired = load_confirmation(intent_signer)
-        except BadSignature:
-            abort(400, description="Open a new intent preview before confirming.")
-        if expired:
-            return show_migration_intent(document=document, reason=reason, error="The review expired. Preview it again.")
-        try:
-            revision = save_migration_intent(database_path, **proof, reason=reason, intent=json.loads(document),
-                                             reviewed_by=request.headers["X-Remote-User-ID"])
-        except (ValidationError, ValueError, RecursionError) as error:
-            problem = str(error) if isinstance(error, ValidationError) else "Check the structure of the intent document."
-            return show_migration_intent(document=document, reason=reason, error=problem)
-        return completed("catalogue_migration_intent", f"Catalogue intent review {revision} saved.")
+    register_intent_routes(app, database_path, page_context, completed, load_confirmation, sign_context)
 
     @app.get("/settings/catalogue-migration/activation-inventory")
     def catalogue_migration_activation_inventory():
@@ -349,7 +306,7 @@ def create_app(build=None, *, database_path: Path = DATABASE_PATH, staged_fixtur
         try:
             inventory = activation_inventory(database_path)
         except ValidationError as error:
-            return show_migration_intent(error=str(error))
+            abort(409, description=str(error))
         per_page = 50
         total = len(inventory["inventory"])
         pages = max(1, (total + per_page - 1) // per_page)
@@ -360,7 +317,10 @@ def create_app(build=None, *, database_path: Path = DATABASE_PATH, staged_fixtur
             try:
                 reviewed = preview_activation(database_path)
             except ValidationError as error:
-                return show_migration_intent(error=str(error))
+                abort(409, description=str(error))
+            if (reviewed["revision"] != inventory["revision"] or reviewed["effects"]["inventory"] != inventory["inventory"]
+                    or reviewed["effects"]["consequences"] != inventory["consequences"]):
+                abort(409, description="Activation evidence changed. Open a new review.")
             csrf_token()
             proof = activation_signer.dumps(sign_context({"command": reviewed["command"], "digest": reviewed["digest"]}))
         return render_template(
@@ -376,107 +336,13 @@ def create_app(build=None, *, database_path: Path = DATABASE_PATH, staged_fixtur
         except BadSignature:
             abort(400, description="Open a new activation review.")
         if expired or request.form.get("confirm_activation") != "yes":
-            return show_migration_intent(error="Review the activation inventory and explicitly confirm the change.")
+            abort(409, description="Review the activation inventory and explicitly confirm the change.")
         try:
             activate_catalogue(database_path, **proof, actor=request.headers["X-Remote-User-ID"])
         except ValidationError as error:
-            return show_migration_intent(error=str(error))
+            abort(409, description=str(error))
         return completed("staged_assets", "Catalogue v2 is active.")
 
-    @app.route("/catalogue/intent", methods=["GET", "POST"])
-    def catalogue_active_intent():
-        intent = read_intent(database_path)
-        reason = request.form.get("reason", "").strip()
-        model, asset, integration = (request.values.get(key, "") for key in ("model", "asset", "integration"))
-        fields = {}
-        choices = {row["id"]: row for row in intent["integrations"] if row["active"]}
-        if asset or model:
-            with read_snapshot(database_path) as db:
-                if asset:
-                    owner = db.execute("SELECT * FROM physical_assets WHERE id=? AND status='active'", (asset,)).fetchone()
-                    if owner is None:
-                        abort(404)
-                    model = owner["model_id"]
-                    fields["asset"] = dict(owner)
-                owner = db.execute("SELECT id,generated_identifier FROM models WHERE id=?", (model,)).fetchone()
-                if owner is None:
-                    abort(404)
-                fields["model"] = dict(owner)
-                fields["definitions"] = db.execute(
-                    "SELECT id,name,status FROM expected_entity_definitions WHERE model_id=? ORDER BY name,id", (model,),
-                ).fetchall()
-            model_intent = next((row for row in intent["models"] if row["id"] == model), {
-                "id": model, "concurrent": None, "integrations": [], "cells": [],
-            })
-            fields["matrix"] = model_intent
-            fields["choices"] = choices if not asset else {
-                key: row for key, row in choices.items() if key in model_intent["integrations"]
-            }
-            fields["selected"] = next((row["integrations"] for row in intent["selections"] if row["asset"] == asset), ())
-        if integration:
-            fields["integration"] = next((row for row in intent["integrations"] if row["id"] == integration), None)
-            if fields["integration"] is None and integration != "new":
-                abort(404)
-        details, proof, error = None, None, None
-        document = json.dumps(intent, indent=2, sort_keys=True)
-        if request.method == "POST":
-            if asset:
-                selected = [value for value in request.form.getlist("selected") if value]
-                intent["selections"] = [row for row in intent["selections"] if row["asset"] != asset]
-                intent["selections"].append({"asset": asset, "integrations": selected})
-                fields["selected"] = selected
-            elif model:
-                concurrent = request.form.get("concurrent")
-                if concurrent not in {"yes", "no"}:
-                    abort(400, description="Select the Model's concurrency.")
-                proposal = {
-                    "id": model, "concurrent": concurrent == "yes",
-                    "integrations": request.form.getlist("applicable"),
-                    "cells": [value.split(":", 1) for value in request.form.getlist("cell")],
-                }
-                intent["models"] = [row for row in intent["models"] if row["id"] != model] + [proposal]
-                fields["matrix"] = proposal
-            elif integration:
-                proposed = {
-                    "id": str(uuid4()) if integration == "new" else integration,
-                    "code": request.form.get("code", ""), "name": request.form.get("name", ""),
-                    "domain": request.form.get("domain", ""), "active": request.form.get("active") == "yes",
-                }
-                intent["integrations"] = [row for row in intent["integrations"] if row["id"] != integration] + [proposed]
-                fields["integration"] = proposed
-            else:
-                document = request.form.get("intent", "")
-            if fields:
-                document = json.dumps(intent, indent=2, sort_keys=True)
-            try:
-                command = str(uuid4())
-                details, digest = preview_active_intent(database_path, command=command, reason=reason,
-                                                        intent=json.loads(document))
-                proof = active_intent_signer.dumps(sign_context({"command": command, "digest": digest}))
-            except (ValidationError, ValueError, RecursionError) as exc:
-                error = str(exc) if isinstance(exc, ValidationError) else "Check the structure of the intent document."
-        return render_template(
-            "active_catalogue_intent.html",
-            **page_context("Catalogue Integration intent", active="models", document=document, reason=reason,
-                           details=details, proof=proof, error=error, fields=fields,
-                           integrations=intent["integrations"], integration=integration,
-                           selected_cells={tuple(cell) for cell in fields.get("matrix", {}).get("cells", ())}),
-        ), 422 if error else 200
-
-    @app.post("/catalogue/intent/confirm")
-    def catalogue_active_intent_confirm():
-        try:
-            proof, expired = load_confirmation(active_intent_signer)
-        except BadSignature:
-            abort(400, description="Open a new operational intent review.")
-        if expired:
-            abort(409, description="Review this catalogue change again.")
-        try:
-            confirm_active_intent(database_path, **proof, reason=request.form.get("reason", "").strip(),
-                                  intent=json.loads(request.form.get("intent", "")))
-        except (ValidationError, ValueError, RecursionError):
-            abort(409, description="The catalogue changed. Review the current operational impact again.")
-        return completed("catalogue_active_intent", "Catalogue intent saved.")
     def confirmation(label, back, *, error=None):
         return render_template(
             "settings.html",
