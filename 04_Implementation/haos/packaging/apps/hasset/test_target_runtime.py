@@ -18,6 +18,7 @@ from hasset.excel_format import CATALOGUE_V2_HEADERS, CatalogueRow
 from hasset.excel_import import ImportDiagnostics, commit_stage, preview_import
 from hasset.excel_transaction import ImportPreviewChanged
 from hasset.excel_workbooks import read_catalogue
+from hasset.groups import GroupCatalogue
 from hasset.migration_activation import activate_catalogue, preview_activation
 from hasset.migration_intent import preview_migration_intent, save_migration_intent
 from hasset.migration_review import prepare_migration, review_migration
@@ -217,3 +218,38 @@ class TargetRuntimeTests(TestCase):
         with read_snapshot(self.path) as db:
             projected = _Comparison(db).project(db)
             self.assertEqual(next(item.disposition for item in projected.results if item.key == row.key), "outstanding")
+
+    def test_target_and_group_rekeys_validate_the_final_shared_namespace(self):
+        from hasset.migration_intent import latest_migration_intent
+
+        group_catalogue = GroupCatalogue(self.path)
+        with read_snapshot(self.path) as db:
+            domain = db.execute("SELECT domain_id FROM expected_entity_definitions WHERE id=?",
+                                (self.expected["definition_id"],)).fetchone()[0]
+        prefix, sequence = self.expected["asset_identifier"].split("_", 1)
+        catalogue = self.fixture.fixture.catalogue
+        group_class = catalogue.save_register("group_classes", {"code": prefix[:-1], "display_name": "Fixture Group Class"})
+        controller = catalogue.save_register("controllers", {"code": prefix[-1], "display_name": "Fixture Controller"})
+        group = group_catalogue.commit(group_catalogue.preview({
+            "kind": "group", "action": "create", "group_class_id": group_class,
+            "controller_id": controller, "domain_id": domain,
+            "technical_id": f"{sequence}_beta", "display_name": "Group namespace holder",
+        }))
+        intent = latest_migration_intent(self.path)
+        intent["models"][0]["concurrent"] = True
+        intent["survivors"] = [{"asset": self.expected["asset_id"], "definition": self.expected["definition_id"],
+                                "entity": self.legacy_id, "integration": self.integration}]
+        command = str(uuid4())
+        _, digest = preview_migration_intent(self.path, command=command, reason="Synthetic concurrent review", intent=intent)
+        save_migration_intent(self.path, command=command, reason="Synthetic concurrent review", intent=intent, digest=digest,
+                             reviewed_by="synthetic")
+        self.activate()
+        integration = self.row("Intended Integrations", "Update", UUID=self.integration, Code="beta")
+        with self.assertRaises(ImportDiagnostics):
+            self.make_stage([integration])
+        _, stage = self.make_stage([integration, self.row("Groups", "Update", UUID=group, **{"Technical ID": "spare"})])
+        commit_stage(self.path, stage, lambda: None)
+        with read_snapshot(self.path) as db:
+            entity = db.execute("SELECT expected_entity_id FROM expected_entities WHERE id=?", (self.legacy_id,)).fetchone()[0]
+            self.assertEqual(entity, self.expected["identifier"] + "_beta")
+            self.assertTrue(group_catalogue.get(group)["expected_entity_id"].endswith("_spare"))

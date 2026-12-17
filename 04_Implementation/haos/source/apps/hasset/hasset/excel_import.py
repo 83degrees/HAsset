@@ -219,6 +219,11 @@ def _plan_commands(db, path, stage_id, rows, *, version):
         "Model Attributes", "Model Attribute Choices", "Model Mask Components", "Asset Sequence Formats",
         "Models", "Model Attribute Values", "Expected Entity Definitions", "Physical Assets",
     ))
+    if active:
+        has_catalogue_rekeys |= any(grouped[sheet] for sheet in (
+            "Intended Integrations", "Model Integrations", "Definition Integrations",
+            "Asset Integrations", "Identity Transitions",
+        ))
     if namespace_changes and has_catalogue_rekeys:
         execute(namespace_changes[0], domain.release_group_namespace, namespace_changes)
     for sheet in ("Model Attributes", "Model Attribute Choices"):
@@ -322,13 +327,6 @@ def _plan_commands(db, path, stage_id, rows, *, version):
             changed.add(command.identity)
             row = domain.row("physical_assets", command.identity)
             effect_rows.append((command.worksheet, command.row, "Create", row["generated_identifier"]))
-    current_groups = [command for command in groups if command.operation != "Retire"]
-    if current_groups:
-        for command in execute(current_groups[0], domain.group_batch, current_groups, related=tuple(current_groups[1:])):
-            counts[_FLAGS[command.operation]] += 1
-            changed.add(command.identity)
-            row = domain.row("groups", command.identity)
-            effect_rows.append((command.worksheet, command.row, command.operation, row["group_identifier"]))
     target_review = None
     if active:
         try:
@@ -351,6 +349,13 @@ def _plan_commands(db, path, stage_id, rows, *, version):
                 raw_impacts.append(("Entity", after.id, before.identifier if before else None, after.identifier,
                                     ("active" if before.active else "retired") if before else None,
                                     "active" if after.active else "retired"))
+    current_groups = [command for command in groups if command.operation != "Retire"]
+    if current_groups:
+        for command in execute(current_groups[0], domain.group_batch, current_groups, related=tuple(current_groups[1:])):
+            counts[_FLAGS[command.operation]] += 1
+            changed.add(command.identity)
+            row = domain.row("groups", command.identity)
+            effect_rows.append((command.worksheet, command.row, command.operation, row["group_identifier"]))
     if member_commands:
         execute(member_commands[0], domain.memberships, member_commands, related=tuple(member_commands[1:]))
         for item in member_commands:
