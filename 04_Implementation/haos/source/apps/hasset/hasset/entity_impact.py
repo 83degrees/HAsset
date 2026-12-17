@@ -200,8 +200,15 @@ def _plan_active_entities(db, targets, *, cause, affected_models, definition, do
     assets = {row["id"]: dict(row) for row in db.execute(_ASSET_ROWS)}
     intended = {key: dict(row) for key, row in assets.items() if row["model_id"] in affected_models}
     intended.update((row["id"], row) for row in targets)
-    if any(row["status"] == "deleted" for row in intended.values()):
-        raise ValidationError("Retire Assets to retain their v2 identity history.")
+    for asset_id, asset in intended.items():
+        if asset["status"] != "deleted":
+            continue
+        has_intent = db.execute("""SELECT 1 FROM staged_asset_selections WHERE asset_id=?
+            UNION ALL SELECT 1 FROM staged_retired_asset_selections WHERE asset_id=?
+            UNION ALL SELECT 1 FROM staged_expected_entities WHERE asset_id=? LIMIT 1""",
+            (asset_id, asset_id, asset_id)).fetchone()
+        if has_intent or _restrictive_dependencies(db, "physical_assets", (asset_id,)):
+            raise ValidationError("This Asset has catalogue dependencies. Retire it to retain its identity and history.")
     if definition:
         definitions[definition["id"]] = definition
     if domain:

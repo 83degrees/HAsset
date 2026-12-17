@@ -11,6 +11,8 @@ from uuid import uuid4
 from openpyxl import load_workbook
 
 from hasset.active_acceptance import acceptance_preview, confirm_acceptance, result_identity
+from hasset.assets import AssetCatalogue
+from hasset.catalogue import ValidationError
 from hasset.database import connect, read_snapshot
 from hasset.excel_analysis_v2 import export_active_analysis
 from hasset.excel_catalogue_export import export_active_catalogue
@@ -103,6 +105,19 @@ class TargetRuntimeTests(TestCase):
         with export_active_analysis(self.path, "synthetic") as stream, closing(load_workbook(stream, read_only=True)) as book:
             snapshot = dict(book["Snapshot"].iter_rows(min_row=2, max_col=2, values_only=True))
             self.assertEqual(snapshot["Catalogue Mode"], "activated")
+
+    def test_asset_deletion_keeps_the_ledger_and_refuses_catalogue_dependencies(self):
+        self.activate()
+        catalogue = AssetCatalogue(self.path)
+        asset = self.expected["asset_id"]
+        with self.assertRaisesRegex(ValidationError, "catalogue dependencies"):
+            catalogue.apply(asset, {"action": "delete", "revision": catalogue.get(asset)["revision"]})
+        empty = self.fixture.fixture.fixture.create(sequence=2)
+        catalogue.apply(empty, {"action": "delete", "revision": catalogue.get(empty)["revision"]})
+        with read_snapshot(self.path) as db:
+            self.assertIsNone(db.execute("SELECT id FROM physical_assets WHERE id=?", (empty,)).fetchone())
+            self.assertEqual(db.execute("SELECT sequence FROM physical_asset_sequence_allocations WHERE asset_id=?",
+                                        (empty,)).fetchone()[0], 2)
 
     def test_atomic_exclusive_integration_replacement(self):
         self.activate()

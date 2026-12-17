@@ -28,7 +28,7 @@
   {% for key in (['model_reassigned','sequence_amended','retire'] if asset.status == 'active' else ['reactivated']) %}
   <li><a href="{{ url_for('asset_action', asset_id=asset.id, action=key) }}">{{ actions[key] }}</a></li>
   {% endfor %}
-  {% if not asset.history and not catalogue_active %}<li><a href="{{ url_for('asset_action', asset_id=asset.id, action='delete') }}">Delete asset</a></li>{% endif %}
+  {% if not asset.history %}<li><a href="{{ url_for('asset_action', asset_id=asset.id, action='delete') }}">Delete asset</a></li>{% endif %}
 </ul>
 {{ actions_close() }}
 {% endcall %}
