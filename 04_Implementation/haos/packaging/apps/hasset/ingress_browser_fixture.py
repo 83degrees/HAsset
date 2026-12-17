@@ -73,7 +73,7 @@ def main(mode, scheme, cert, key, browser_host="127.0.0.1"):
         initialize(db)
         staged = os.environ.get("ASTV_STAGED_CASE") == "1"
         migration = os.environ.get("ASTV_MIGRATION_CASE") == "1"
-        if staged or os.environ.get("ASTV_BULK_PAGE_CASE") == "1":
+        if staged or migration or os.environ.get("ASTV_BULK_PAGE_CASE") == "1":
             from bulk_page_fixture import seed_bulk_page_fixture
 
             seed_bulk_page_fixture(db, staged=staged)
@@ -118,6 +118,23 @@ def main(mode, scheme, cert, key, browser_host="127.0.0.1"):
             confirm(db, preview(db, reason="Catalogue-scale Ingress fixture", integrations=(lights,),
                                 models=(ModelIntent(model, False, (lights.id,), ((definition, lights.id),)),),
                                 selections=tuple(Selection(asset, (lights.id,)) for asset in assets)))
+        migration_intent = None
+        if migration:
+            from uuid import uuid4
+
+            from hasset.database import connect
+
+            integration = str(uuid4())
+            with connect(db) as reader:
+                model = reader.execute("SELECT id FROM models").fetchone()[0]
+                definition = reader.execute("SELECT id FROM expected_entity_definitions").fetchone()[0]
+                assets = [row[0] for row in reader.execute("SELECT id FROM physical_assets ORDER BY id")]
+            migration_intent = {
+                "integrations": [{"id": integration, "code": "light", "name": "Synthetic lights", "domain": "lights"}],
+                "models": [{"id": model, "concurrent": False, "integrations": [integration],
+                            "cells": [[definition, integration]]}],
+                "selections": [{"asset": asset, "integrations": [integration]} for asset in assets],
+            }
         app = create_app({}, database_path=db, staged_fixture=staged)
         first_page = ("/staged/assets" if staged else "/settings/catalogue-migration" if migration
                       else f"/settings/controllers{initial_editor}")
@@ -215,6 +232,8 @@ def main(mode, scheme, cert, key, browser_host="127.0.0.1"):
                             server.socket, server_side=True
                         )
                     print(server.server_port, flush=True)
+                    if migration_intent is not None:
+                        print(json.dumps(migration_intent), flush=True)
                     server.serve_forever()
 
 

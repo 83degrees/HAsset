@@ -285,7 +285,8 @@ async function exercise(browser, mode, scheme, host, scenario = "legacy") {
     }
   };
   try {
-    const port = await nextLine(bulkPages || staged ? 60000 : 10000);
+    const port = await nextLine(bulkPages || staged || migration ? 60000 : 10000);
+    const intentFixture = migration ? JSON.parse(await nextLine()) : null;
     const origin = `${scheme}://${host}:${port}`;
     context = await browser.newContext({ ignoreHTTPSErrors: true });
     const page = await context.newPage();
@@ -353,15 +354,18 @@ async function exercise(browser, mode, scheme, host, scenario = "legacy") {
       }
       await frame.getByRole("link", {name: "Review migration preparation"}).click();
       await frame.getByRole("checkbox", {name: /verified the matching/}).check();
-      assert.equal((await post("/catalogue-migration/prepare",
-        () => frame.getByRole("button", {name: "Confirm preparation"}).press("Enter"))).status(), 303);
+      const preparation = await post("/catalogue-migration/prepare",
+        () => frame.getByRole("button", {name: "Confirm preparation"}).press("Enter"));
+      assert.equal(preparation.status(), 303, await preparation.text());
       await frame.getByRole("link", {name: "Review catalogue intent", exact: true}).click();
       await frame.getByRole("textbox", {name: "Reason", exact: true}).fill("Synthetic activation");
+      await frame.getByRole("textbox", {name: "Integration and catalogue decisions"}).fill(JSON.stringify(intentFixture));
       assert.equal((await post("/catalogue-migration/intent",
         () => frame.getByRole("button", {name: "Preview migration impact"}).press("Enter"))).status(), 200);
       assert.equal((await post("/catalogue-migration/intent/confirm",
         () => frame.getByRole("button", {name: "Save reviewed intent"}).press("Enter"))).status(), 303);
       await frame.getByRole("link", {name: /Check the saved activation inventory/}).click();
+      await frame.getByText("Page 1 of 3", {exact: true}).waitFor();
       await page.setViewportSize({width: 390, height: 850});
       await fitFixtureFrame();
       await frame.getByRole("link", {name: "Review activation confirmation"}).click();

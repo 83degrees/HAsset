@@ -1,4 +1,7 @@
 {% extends "shell.html" %}
+{% block document_policy %}
+<meta name="referrer" content="same-origin">
+{% endblock %}
 {% block content %}
 <p><a href="{{ url_for('catalogue_migration_review') }}">Migration preflight</a></p>
 <p><a href="{{ url_for('catalogue_migration_activation_inventory') }}">Check the saved activation inventory</a></p>

@@ -1,4 +1,7 @@
 {% extends "shell.html" %}
+{% block document_policy %}
+<meta name="referrer" content="same-origin">
+{% endblock %}
 {% block content %}
 <p><a href="{{ url_for('model_index') }}">Models</a> · <a href="{{ url_for('staged_assets') }}">Assets</a></p>
 {% if fields.asset %}<h2>{{ fields.asset.generated_identifier }} Integration selections</h2>

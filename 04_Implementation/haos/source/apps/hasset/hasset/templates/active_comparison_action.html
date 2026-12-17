@@ -1,4 +1,7 @@
 {% extends "shell.html" %}
+{% block document_policy %}
+<meta name="referrer" content="same-origin">
+{% endblock %}
 {% block content %}
 {% if row %}
 <h2>{{ row.category }}</h2>

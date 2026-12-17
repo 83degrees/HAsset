@@ -1,4 +1,7 @@
 {% extends "shell.html" %}
+{% block document_policy %}
+<meta name="referrer" content="same-origin">
+{% endblock %}
 {% macro suggestion(summary, empty_message) %}
   {% if summary.domain %}{{ summary.domain }} · Suggested
   {% elif summary.status == 'ambiguous' %}Multiple domains · Review required
