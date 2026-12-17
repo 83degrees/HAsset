@@ -51,9 +51,21 @@ def create_migration_schema(db):
         method TEXT NOT NULL CHECK(method IN ('manual','exact','derived')),
         evidence TEXT NOT NULL CHECK(json_valid(evidence) AND json_type(evidence)='object')
     ) STRICT""")
+    db.execute("""CREATE TABLE catalogue_acceptance_events (
+        revision INTEGER PRIMARY KEY CHECK(revision>0),
+        id TEXT NOT NULL UNIQUE,
+        result_id TEXT NOT NULL,
+        comparison TEXT NOT NULL,
+        epoch INTEGER NOT NULL,
+        material_digest TEXT NOT NULL,
+        action TEXT NOT NULL CHECK(action IN ('accept','withdraw')),
+        note TEXT,
+        actor TEXT NOT NULL CHECK(length(trim(actor))>0),
+        occurred_at TEXT NOT NULL
+    ) STRICT""")
     for table in ("catalogue_migration_preparation", "catalogue_migration_reviews",
                   "catalogue_activation", "catalogue_activation_acceptances", "catalogue_association_batches",
-                  "catalogue_association_evidence"):
+                  "catalogue_association_evidence", "catalogue_acceptance_events"):
         for action in ("UPDATE", "DELETE"):
             db.execute(f"""CREATE TRIGGER {table}_no_{action.lower()}
                 BEFORE {action} ON {table}

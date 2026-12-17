@@ -4,6 +4,7 @@
 from .database import connect, read_snapshot, table_is_activated
 from .excel_format import CATALOGUE_HEADERS, CATALOGUE_V2_HEADERS, TARGET_FORMAT_VERSION, WorkbookError, encode_field
 from .excel_workbooks import write_catalogue
+from .staged_catalogue import retained_selection_rows
 
 
 def _register(table, extra=""):
@@ -157,9 +158,9 @@ def export_active_catalogue(database_path):
         for name, query in {
             "Model Integrations": "SELECT model_id,integration_id FROM staged_model_integrations",
             "Definition Integrations": "SELECT definition_id,integration_id FROM staged_definition_integrations",
-            "Asset Integrations": "SELECT asset_id,integration_id FROM staged_asset_selections",
         }.items():
             result[name] = [(None, f"uuid:{owner}", f"uuid:{target}") for owner, target in db.execute(query + " ORDER BY 1,2")]
+        result["Asset Integrations"] = [(None, f"uuid:{owner}", f"uuid:{target}") for owner, target in retained_selection_rows(db)]
         result["Generated Expected Entities"] = [tuple(row) for row in db.execute("""
             SELECT 'Entity',e.id,e.asset_id,i.definition_id,s.integration_id,e.expected_entity_id,e.status,NULL
             FROM expected_entities e JOIN expected_entity_identities i ON i.id=e.id

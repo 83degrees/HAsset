@@ -12,6 +12,7 @@ from .excel_format import TARGET_FORMAT_VERSION, WorkbookError
 from .excel_workbooks import write_workbook
 from .ha_registers import export_observations
 from .migration_intent import target_review_snapshot
+from .staged_catalogue import retained_selection_rows
 from .staged_reconciliation import _Comparison
 
 _REFERENCE_SELECT = "SELECT id,code,display_name,description FROM "
@@ -48,7 +49,6 @@ _CATALOGUE = {
         FROM staged_integrations""",
     "Model Integrations": "SELECT model_id,integration_id FROM staged_model_integrations",
     "Definition Integrations": "SELECT definition_id,model_id,integration_id FROM staged_definition_integrations",
-    "Asset Integrations": "SELECT asset_id,integration_id FROM staged_asset_selections",
     "Expected Groups": """SELECT g.id,g.group_class_id,g.controller_id,g.domain_id,c.code,r.code,d.code,
         g.technical_id,g.group_identifier,g.expected_entity_id,g.display_name,g.description,g.status
         FROM groups g JOIN group_classes c ON c.id=g.group_class_id JOIN controllers r ON r.id=g.controller_id
@@ -262,6 +262,10 @@ def _project_findings(db, projection, sections, observed):
         LEFT JOIN ha_entity_associations ol ON ol.id=a.owner_association_id
         LEFT JOIN ha_entities owner ON owner.id=ol.entity_id
     """)}
+    if table_is_activated(db):
+        acceptances.update({row["id"]: row for row in db.execute(
+            "SELECT id,epoch AS association_epoch,note FROM catalogue_acceptance_events"
+        )})
     dispositions = []
     for item in projection.acceptances:
         row = acceptances[item.id]
@@ -272,10 +276,12 @@ def _project_findings(db, projection, sections, observed):
         else:
             disposition = {"retained": "carried_forward", "obsolete": "comparison_removed",
                            "review": "review_required", "resolved": "resolved",
-                           "suspended": "suspended"}.get(item.disposition, "review_required")
+                           "suspended": "suspended"}.get(
+                               item.disposition, item.disposition if item.disposition in _DISPOSITIONS else "review_required",
+                           )
         finding = key_map.get(item.result)
         dispositions.append((item.id, finding, row["association_epoch"], item.kind, disposition, reason,
-                             row["note"] if finding and disposition == "carried_forward" else None))
+                             row["note"] if finding and disposition in {"current", "carried_forward"} else None))
     sections["Acceptance Dispositions"] = dispositions
     totals = Counter(row[4] for row in dispositions)
     sections["Acceptance Counts"] = [(name, totals[name]) for name in _DISPOSITIONS]
@@ -457,7 +463,8 @@ def _validate_joins(sections):
         verify("Definition Integrations", model == single["Expected Entity Definitions"][definition][1]
                and (model, integration) in matrix)
     for asset, integration in sections["Asset Integrations"]:
-        verify("Asset Integrations", (single["Expected Assets"][asset][1], integration) in matrix)
+        owner = single["Expected Assets"][asset]
+        verify("Asset Integrations", owner[-2] == "retired" or (owner[1], integration) in matrix)
     for model, attribute, choice, _ in sections["Model Attribute Values"]:
         verify("Model Attribute Values", single["Models"][model][2] == single["Model Attributes"][attribute][1]
                and (choice is None or single["Model Attribute Choices"][choice][1] == attribute))
@@ -521,6 +528,7 @@ def _export_target_analysis(path, app_version, filters, *, mode):
             projected = model.project(db)
             sections = {name: [] for name in HEADERS}
             sections.update({name: [tuple(row) for row in db.execute(query)] for name, query in _CATALOGUE.items()})
+            sections["Asset Integrations"] = [tuple(row) for row in retained_selection_rows(db)]
             _expected_rows(db, model, sections)
             observed = _observed_rows(db, model, sections)
             keys = _project_findings(db, projected, sections, observed)

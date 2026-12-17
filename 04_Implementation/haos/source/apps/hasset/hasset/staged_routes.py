@@ -13,6 +13,8 @@ from .staged_association import KINDS, Workspace, _digest, confirm
 from .staged_inspection import Inspection
 from .staged_links import require_preview_copy
 from .staged_reconciliation_results import Reference
+from .active_acceptance import acceptance_preview, confirm_acceptance
+from .ha_associations import commit_association, preview_association
 
 
 FINDING_LABELS = {"suggested_match": "Potential association", "association_claim": "Competing claim"}
@@ -116,6 +118,8 @@ def register_staged_routes(app, path, page_context, completed, load_confirmation
     prefix = "/staged" if fixture else "/catalogue"
     signer = URLSafeTimedSerializer(app.secret_key, salt="hasset-staged-workspace-v1")
     review_signer = URLSafeTimedSerializer(app.secret_key, salt="hasset-staged-review-v1")
+    acceptance_signer = URLSafeTimedSerializer(app.secret_key, salt="hasset-v2-acceptance-v1")
+    unlink_signer = URLSafeTimedSerializer(app.secret_key, salt="hasset-v2-unlink-v1")
     catalogue = AssetCatalogue(path)
 
     def page(title, view, workspace, **context):
@@ -373,6 +377,53 @@ def register_staged_routes(app, path, page_context, completed, load_confirmation
     if fixture:
         app.add_url_rule(prefix + "/assets/create", view_func=staged_create_asset, methods=("GET", "POST"))
         app.add_url_rule(prefix + "/assets/create/confirm", view_func=staged_confirm_asset, methods=("POST",))
+    else:
+        @app.route(prefix + "/acceptance", methods=("GET", "POST"))
+        def active_acceptance():
+            if request.method == "GET":
+                action = _text(request.args, "action")
+                try:
+                    row, details = acceptance_preview(path, _text(request.args, "finding", 64), action)
+                except ValidationError as error:
+                    abort(409, description=str(error))
+                return render_template("active_comparison_action.html", **page_context(
+                    "Confirm comparison acceptance" if action == "accept" else "Confirm acceptance withdrawal",
+                    active="reconciliation", row=row, action=action, proof=bound(acceptance_signer, details),
+                ))
+            proof, expired = load(acceptance_signer)
+            if expired:
+                abort(409, description="The comparison review expired. Open it again.")
+            try:
+                confirm_acceptance(path, proof, note=_text(request.form, "note", 1000) or None,
+                                   actor=request.headers["X-Remote-User-ID"])
+            except ValidationError as error:
+                abort(409, description=str(error))
+            return completed("staged_findings", "Comparison review saved.")
+
+        @app.route(prefix + "/associations/remove", methods=("GET", "POST"))
+        def active_remove_association():
+            if request.method == "GET":
+                kind, identifier = _text(request.args, "kind"), _text(request.args, "id", 64)
+                try:
+                    preview = preview_association({
+                        "kind": kind, "observation_id": identifier, "action": "remove",
+                        "target_kind": None, "target_id": None,
+                    }, path)
+                except ValidationError as error:
+                    abort(409, description=str(error))
+                proof = bound(unlink_signer, {"command": preview["command"], "digest": preview["digest"],
+                                             "freshness": preview["evidence"]["freshness"] if preview["evidence"] else None})
+                return render_template("active_comparison_action.html", **page_context(
+                    "Confirm association removal", active="reconciliation", association=preview["impact"], proof=proof,
+                ))
+            proof, expired = load(unlink_signer)
+            if expired:
+                abort(409, description="The association review expired. Open it again.")
+            try:
+                commit_association(proof, path)
+            except ValidationError as error:
+                abort(409, description=str(error))
+            return completed("staged_bulk", "Association removed.")
 
 
 def _check_manual(workspace, state, pair):

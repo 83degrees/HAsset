@@ -58,6 +58,9 @@ def register_excel_routes(app, database_path, page_context, app_version, stage_p
             return show(stage=stage.identity, receipt=receipt(stage.receipt_id))
         if stage.data.get("kind") == "conversion":
             return show(stage=stage.identity, conversion=stage.data, diagnostics=stage.data["diagnostics"])
+        if stage.data.get("version", FORMAT_VERSION) != version():
+            return show("The catalogue mode changed. Close this review and upload a workbook in the current format.",
+                        409, stage=stage.identity)
         return show(stage=stage.identity, review=stage.data.get("review"), diagnostics=stage.data["diagnostics"])
 
     @app.get("/settings/excel")

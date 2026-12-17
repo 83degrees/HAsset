@@ -14,7 +14,7 @@ from .excel_commands import Command, parse_commands
 from .excel_domain import LocatedValidation, WorkbookDomain
 from .excel_format import CatalogueRow, Diagnostic, FORMAT_VERSION, TARGET_FORMAT_VERSION
 from .excel_identities import IdentityResolver, UnresolvedReference
-from .excel_target_intent import apply_workbook_intent, review_details
+from .excel_target_intent import apply_workbook_intent, release_reassigned_selections, review_details, stored_intent
 from .excel_transaction import ImportCounts, ImportPreviewChanged, confirm_import, fingerprint
 from .group_schema import verify_group_state
 from .reconciliation_revalidation import invalid_acceptances
@@ -150,6 +150,7 @@ def _plan_commands(db, path, stage_id, rows, *, version):
     grouped = defaultdict(list)
     for command in commands:
         grouped[command.worksheet].append(command)
+    starting_intent = stored_intent(db) if active else None
     plan_data, effect_rows, changed, raw_impacts = [], [], set(), []
     domain = WorkbookDomain(db, path, resolver, plan_data.append)
     before_acceptances = _acceptance_rows(db)
@@ -311,6 +312,8 @@ def _plan_commands(db, path, stage_id, rows, *, version):
     plan_data.append(ledger)
     for command in _sorted(grouped["Physical Assets"]):
         if command.operation in {"Update", "Reactivate"}:
+            if active:
+                execute(command, release_reassigned_selections, db, command, grouped["Asset Integrations"])
             execute(command, domain.asset, command, sequences.get(command.row))
     creations = [command for command in _sorted(grouped["Physical Assets"]) if command.operation == "Create"]
     if creations:
@@ -329,7 +332,7 @@ def _plan_commands(db, path, stage_id, rows, *, version):
     target_review = None
     if active:
         try:
-            target, changes = apply_workbook_intent(db, grouped, stage_id, baseline)
+            target, changes = apply_workbook_intent(db, grouped, stage_id, baseline, starting_intent)
         except (ValidationError, sqlite3.IntegrityError) as error:
             message = str(error) if isinstance(error, ValidationError) else "Final catalogue intent violates a required relationship."
             raise ImportDiagnostics([Diagnostic("intent.invalid", message)]) from None

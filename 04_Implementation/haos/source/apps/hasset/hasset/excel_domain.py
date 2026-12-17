@@ -203,7 +203,11 @@ class WorkbookDomain:
             return
         supplied = item.fields["Value"]
         if definition["value_type"] == "choice":
-            supplied = self.resolver.resolve(parse_reference("choice", supplied))
+            from .database import table_is_activated
+            from .excel_format import FORMAT_VERSION, TARGET_FORMAT_VERSION
+
+            version = TARGET_FORMAT_VERSION if table_is_activated(self.db) else FORMAT_VERSION
+            supplied = self.resolver.resolve(parse_reference("choice", supplied, version=version))
         if definition["value_type"] == "boolean":
             if supplied not in {"Yes", "No"}:
                 raise ValidationError("Use Yes or No for a Boolean value.", "value")

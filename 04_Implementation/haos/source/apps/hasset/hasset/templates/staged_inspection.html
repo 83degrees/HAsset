@@ -62,7 +62,7 @@
 {% block page_heading %}<div class="page-heading"><h1{% if view == 'review' %} tabindex="-1" data-focus-on-load{% endif %}>{{ title }}</h1></div>{% endblock %}
 {% block content %}
 <div class="staged-content">
-  <nav class="staged-actions" aria-label="Catalogue views">
+  <nav class="staged-actions" aria-label="{{ 'Staged catalogue views' if staged_fixture else 'Catalogue views' }}">
     <a href="{{ url_for('staged_assets') }}">Assets</a>
     <a href="{{ url_for('staged_integration') }}">Integrations</a>
     <a href="{{ url_for('staged_findings') }}">Reconciliation</a>
@@ -143,6 +143,13 @@
     </ul></details>
     {% if row.owner and row.owner.kind == 'asset' %}<a href="{{ url_for('staged_asset', asset=row.owner.id) }}">Inspect {{ label(row.owner) }}</a>{% endif %}
     <a href="{{ url_for('staged_workspace', origin='reconciliation', finding=finding_key(row), disposition=disposition, category=category, page=number, display=display) }}">Review association for this finding</a>
+    {% if not staged_fixture and evidence.freshness == 'current' %}
+      {% if row.disposition == 'outstanding' and row.classification == 'discrepancy' %}
+      <a href="{{ url_for('active_acceptance', action='accept', finding=finding_key(row)) }}">Review acceptance</a>
+      {% elif row.disposition == 'accepted' %}
+      <a href="{{ url_for('active_acceptance', action='withdraw', finding=finding_key(row)) }}">Review acceptance withdrawal</a>
+      {% endif %}
+    {% endif %}
   </li>{% else %}<li>No findings match these filters.</li>{% endfor %}</ol>
   {{ pagination('staged_findings') }}
 

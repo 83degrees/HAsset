@@ -5,7 +5,7 @@ from dataclasses import asdict, replace
 
 from .catalogue import ValidationError
 from .migration_activation import apply_active_target_plan
-from .staged_catalogue import Integration, ModelIntent, Selection, Survivor, _plan
+from .staged_catalogue import Integration, ModelIntent, Selection, Survivor, _plan, retained_selection_rows
 
 _RELATIONSHIPS = {
     "Model Integrations": "Model", "Definition Integrations": "Definition", "Asset Integrations": "Asset",
@@ -21,10 +21,11 @@ def stored_intent(db):
     for name, query in {
         "Model Integrations": "SELECT model_id,integration_id FROM staged_model_integrations",
         "Definition Integrations": "SELECT definition_id,integration_id FROM staged_definition_integrations",
-        "Asset Integrations": "SELECT asset_id,integration_id FROM staged_asset_selections",
     }.items():
         for owner, target in db.execute(query):
             edges[name][owner].add(target)
+    for owner, target in retained_selection_rows(db):
+        edges["Asset Integrations"][owner].add(target)
     return integrations, concurrency, edges
 
 
@@ -64,9 +65,27 @@ def _apply_relationships(edges, commands, summary):
             summary.append((command, None))
 
 
-def apply_workbook_intent(db, grouped, stage_id, baseline):
+def release_reassigned_selections(db, command, relationships):
+    """Vacate only explicitly removed edges before a reviewed Asset model reassignment."""
+    if command.operation != "Update" or "Model" not in command.fields:
+        return
+    prior = db.execute("SELECT model_id FROM physical_assets WHERE id=?", (command.identity,)).fetchone()
+    if not prior or prior[0] == command.fields["Model"]:
+        return
+    released = {entry.fields["Intended Integration"] for entry in relationships
+                if entry.operation == "Remove" and entry.fields["Asset"] == command.identity}
+    selected = {row[0] for row in db.execute(
+        "SELECT integration_id FROM staged_asset_selections WHERE asset_id=?", (command.identity,),
+    )}
+    if not selected <= released:
+        raise ValidationError("Remove each old Asset Integration explicitly when reassigning its Model.")
+    if selected:
+        db.execute("DELETE FROM staged_asset_selections WHERE asset_id=?", (command.identity,))
+
+
+def apply_workbook_intent(db, grouped, stage_id, baseline, starting_intent):
     """Materialize full final Model, definition and Asset intent before writing memberships."""
-    register, concurrency, edges = stored_intent(db)
+    register, concurrency, edges = starting_intent
     old_concurrency = dict(concurrency)
     summary = []
     _integration_changes(register, grouped["Intended Integrations"], summary)

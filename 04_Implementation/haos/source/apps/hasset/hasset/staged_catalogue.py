@@ -125,6 +125,20 @@ def _stage_rows(db):
     }
 
 
+def retained_selection_rows(db):
+    """Return active selections and the latest history for retired Assets."""
+    return db.execute("""SELECT asset_id,integration_id FROM staged_asset_selections
+        UNION
+        SELECT prior.asset_id,prior.integration_id
+        FROM staged_retired_asset_selections prior
+        JOIN physical_assets a ON a.id=prior.asset_id AND a.status='retired'
+        JOIN staged_commands c ON c.id=prior.command_id
+        WHERE NOT EXISTS (SELECT 1 FROM staged_asset_selections s WHERE s.asset_id=prior.asset_id)
+          AND c.revision=(SELECT max(cmd.revision) FROM staged_retired_asset_selections prev
+                         JOIN staged_commands cmd ON cmd.id=prev.command_id WHERE prev.asset_id=prior.asset_id)
+        ORDER BY 1,2""")
+
+
 def _source(db):
     tables = [row[0] for row in db.execute(
         "SELECT name FROM sqlite_schema WHERE type='table' AND name NOT GLOB 'sqlite_*' ORDER BY name"

@@ -10,6 +10,7 @@ from uuid import uuid4
 
 from openpyxl import load_workbook
 
+from hasset.active_acceptance import acceptance_preview, confirm_acceptance, result_identity
 from hasset.database import connect, read_snapshot
 from hasset.excel_analysis_v2 import export_active_analysis
 from hasset.excel_catalogue_export import export_active_catalogue
@@ -21,6 +22,7 @@ from hasset.migration_activation import activate_catalogue, preview_activation
 from hasset.migration_intent import preview_migration_intent, save_migration_intent
 from hasset.migration_review import prepare_migration, review_migration
 from hasset.staged_association import Workspace, confirm
+from hasset.staged_reconciliation import _Comparison
 from hasset.web import create_app
 import test_ha_discovery
 
@@ -148,3 +150,70 @@ class TargetRuntimeTests(TestCase):
             self.assertEqual(db.execute("SELECT method FROM catalogue_association_evidence WHERE link_id=?", (link,)).fetchone()[0],
                              "manual")
             self.assertIsNone(db.execute("SELECT name FROM sqlite_schema WHERE name='staged_association_creates'").fetchone())
+
+    def test_new_concurrent_catalogue_and_typed_membership_in_one_workbook(self):
+        group_catalogue, group = self.fixture.create_reconciliation_group()
+        self.activate_after_group_edit()
+        fixture = self.fixture.fixture.fixture
+        with read_snapshot(self.path) as db:
+            domain = db.execute("SELECT domain_id FROM expected_entity_definitions WHERE id=?",
+                                (self.expected["definition_id"],)).fetchone()[0]
+        rows = [
+            self.row("Group Memberships", "Add", **{
+                "Group": f"uuid:{group}", "Member Type": "Entity", "Member": "entity(@asset,@power,@beta)",
+            }),
+            self.row("Physical Assets", "Create", **{"Model": "@model", "Workbook Reference": "asset", "Display Name": "Room"}),
+            self.row("Models", "Create", **{
+                "Workbook Reference": "model", "Manufacturer": f"uuid:{fixture.manufacturer}",
+                "Device Class": f"uuid:{fixture.device_class}", "Model Number": "2",
+                "Display Name": "Concurrent model", "Concurrent Integrations": "Yes",
+            }),
+            self.row("Intended Integrations", "Create", **{
+                "Workbook Reference": "beta", "Code": "beta", "Display Name": "Beta", "HA Integration Domain": "bridge",
+            }),
+            self.row("Expected Entity Definitions", "Create", **{
+                "Workbook Reference": "power", "Model": "@model", "Domain": f"uuid:{domain}",
+                "Suffix": "power", "Name": "Power",
+            }),
+            self.row("Model Integrations", "Add", **{"Model": "@model", "Intended Integration": "@beta"}),
+            self.row("Definition Integrations", "Add", **{"Definition": "@power", "Intended Integration": "@beta"}),
+            self.row("Asset Integrations", "Add", **{"Asset": "@asset", "Intended Integration": "@beta"}),
+        ]
+        review, stage = self.make_stage(rows)
+        self.assertEqual(review["counts"]["created"], 4)
+        self.assertEqual(review["counts"]["added"], 4)
+        commit_stage(self.path, stage, lambda: None)
+        with connect(self.path) as db:
+            row = db.execute("""SELECT e.expected_entity_id,e.status FROM group_memberships m
+                JOIN expected_entities e ON e.id=m.asset_entity_id WHERE m.owner_group_id=?""", (group,)).fetchone()
+            self.assertTrue(row[0].endswith("_beta_power"))
+            self.assertEqual(row[1], "active")
+        self.assertTrue(group_catalogue.get(group))
+
+    def activate_after_group_edit(self):
+        from hasset.migration_intent import latest_migration_intent
+
+        intent = latest_migration_intent(self.path)
+        command = str(uuid4())
+        _, digest = preview_migration_intent(self.path, command=command, reason="Review Group", intent=intent)
+        save_migration_intent(self.path, command=command, reason="Review Group", intent=intent, digest=digest,
+                              reviewed_by="synthetic")
+        self.activate()
+
+    def test_current_acceptance_is_explicit_and_withdrawable(self):
+        self.activate()
+        with read_snapshot(self.path) as db:
+            projection = _Comparison(db).project(db)
+            row = next(row for row in projection.results if row.key.kind == "naming")
+        identity = result_identity(row.key)
+        _, proof = acceptance_preview(self.path, identity, "accept")
+        confirm_acceptance(self.path, proof, note="Synthetic comparison", actor="synthetic")
+        confirm_acceptance(self.path, proof, note="Synthetic comparison", actor="synthetic")
+        with export_active_analysis(self.path, "synthetic") as stream, closing(load_workbook(stream, read_only=True)) as book:
+            accepted = list(book["Acceptance Dispositions"].values)[1:]
+            self.assertEqual((accepted[0][4], accepted[0][6]), ("current", "Synthetic comparison"))
+        _, proof = acceptance_preview(self.path, identity, "withdraw")
+        confirm_acceptance(self.path, proof, note=None, actor="synthetic")
+        with read_snapshot(self.path) as db:
+            projected = _Comparison(db).project(db)
+            self.assertEqual(next(item.disposition for item in projected.results if item.key == row.key), "outstanding")

@@ -161,7 +161,9 @@ def create_app(build=None, *, database_path: Path = DATABASE_PATH, staged_fixtur
         if request.path in {"/reconciliation", "/assets", "/home-assistant/bulk-association"}:
             if request.method == "GET" and active_catalogue():
                 endpoint = {"/reconciliation": "staged_findings", "/assets": "staged_assets"}.get(request.path, "staged_bulk")
-                return redirect(url_for(endpoint, **request.args.to_dict()), code=303)
+                filters = {key: request.args[key] for key in ("q", "search", "model_id", "category", "disposition",
+                                                              "page", "display") if key in request.args}
+                return redirect(url_for(endpoint, **filters), code=303)
         if request.method == "POST" and (
             request.path.startswith("/reconciliation/")
             or request.path.startswith("/home-assistant/") and "/association" in request.path

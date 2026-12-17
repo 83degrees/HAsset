@@ -1,7 +1,7 @@
 """Two-way reconciliation preview over staged catalogue and retained HA evidence."""
 
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import json
 
 from .database import read_snapshot
@@ -501,6 +501,14 @@ class _Comparison:
                          owner=owner, scope="integration")
         integrations = self._integrations()
         acceptances = preview_acceptances(db, self)
+        from .active_acceptance import apply_active_acceptances
+
+        active_acceptances = apply_active_acceptances(db, self)
+        acceptances = tuple(
+            replace(item, disposition="comparison_removed", reason="The legacy acceptance was withdrawn.", result=None)
+            if item.result and item.disposition == "retained" and self.results[item.result].acceptance_id != item.id
+            else item for item in acceptances
+        )
         captured = self.capture["generation"]
         terminal = self.capture["terminal"]
         reason = ("Refresh attempt expired." if self.capture["expired"] else
@@ -522,7 +530,7 @@ class _Comparison:
                        for (asset, domain), endpoints in sorted(self.actual.items()) if endpoints)
         return Projection(evidence, tuple(self.results[key] for key in sorted(self.results)),
                           tuple(sorted(observed, key=lambda row: row.endpoint)), tuple(expected),
-                          integrations, actual, acceptances)
+                          integrations, actual, (*acceptances, *active_acceptances))
 
 
 def preview_reconciliation(path):
