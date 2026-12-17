@@ -10,6 +10,7 @@
 {% if view == 'detail' %}
 {% call record_header('Model', model.generated_identifier, model.display_name, none, url_for('model_index'), 'Models') %}
 <a class="title-action" href="{{ url_for('model_edit',model_id=model.id) }}">Edit model</a>
+{% if catalogue_active %}<a class="title-action" href="{{ url_for('catalogue_active_intent',model=model.id) }}">Edit Integration applicability</a>{% endif %}
 {{ actions_open("Model actions") }}
 <form class="inline" method="post" action="{{ url_for('model_delete',model_id=model.id) }}"><input type="hidden" name="_csrf" value="{{ csrf_token() }}"><input type="hidden" name="revision" value="{{ model.revision }}"><button class="danger">Delete model</button></form>
 {{ actions_close() }}

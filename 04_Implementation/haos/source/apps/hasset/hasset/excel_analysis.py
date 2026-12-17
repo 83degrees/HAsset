@@ -6,9 +6,9 @@ from datetime import UTC, datetime
 import json
 from operator import itemgetter
 
-from .database import connect
+from .database import connect, table_is_activated
 from .excel_catalogue_export import catalogue_rows
-from .excel_format import CATALOGUE_HEADERS
+from .excel_format import CATALOGUE_HEADERS, WorkbookError
 from .excel_workbooks import write_workbook
 from .ha_registers import export_observations
 from .reconciliation import Snapshot, _status
@@ -228,6 +228,8 @@ def _snapshot_rows(snapshot, app_version, version, names, findings):
 def export_analysis(database_path, app_version):
     with connect(database_path) as db:
         db.execute("BEGIN")
+        if table_is_activated(db):
+            raise WorkbookError("catalogue.mode", "Catalogue mode changed. Open the current Analysis profile.")
         snapshot = Snapshot(db)
         findings = sorted(accepted_findings(db, snapshot), key=lambda entry: entry.identity)
         version = db.execute("PRAGMA user_version").fetchone()[0]

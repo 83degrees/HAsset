@@ -13,7 +13,7 @@
   {{ receipt.reactivated_count }} reactivated, {{ receipt.added_count }} memberships added,
   {{ receipt.removed_count }} memberships removed, {{ receipt.induced_count }} dependent changes.</p>
 {% elif stage %}
-<h2>Upload review</h2>
+<h2>{{ 'V1 conversion review' if conversion else 'Upload review' }}</h2>
 {% if diagnostics %}
 <div class="table-wrap">
 <table><thead><tr><th>Worksheet</th><th>Row</th><th>Field</th><th>Severity</th><th>Reason</th></tr></thead>
@@ -23,11 +23,38 @@
 {% endfor %}</tbody></table>
 </div>
 {% if diagnostics|length > 100 %}<p>The Validation Report contains all {{ diagnostics|length }} diagnostics.</p>{% endif %}
+{% endif %}
+{% if diagnostics or conversion %}
 <form method="post" action="{{ url_for('excel_diagnostics') }}">
   <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
   <input type="hidden" name="stage" value="{{ stage }}">
   <button>Download Validation Report</button>
 </form>
+{% endif %}
+{% if conversion %}
+<p>Review material for a future v2 import. The catalogue remains in its current mode.</p>
+<div class="table-wrap">
+  <table>
+    <thead><tr><th>Worksheet</th><th>Row</th><th>Field</th><th>Disposition</th><th>Reason</th></tr></thead>
+    <tbody>
+      {% for sheet, row, field, disposition, kind, identity, reason in conversion.conversion[:100] %}
+        <tr><td>{{ sheet }}</td><td>{{ row or '' }}</td><td>{{ field or '' }}</td>
+            <td>{{ disposition|replace('_', ' ')|capitalize }}</td><td>{{ reason }}</td></tr>
+      {% else %}<tr><td colspan="5">No conversion decisions are required.</td></tr>{% endfor %}
+    </tbody>
+  </table>
+</div>
+{% if conversion.candidate is not none %}
+<form method="post" action="{{ url_for('excel_conversion_candidate') }}">
+  <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+  <input type="hidden" name="stage" value="{{ stage }}">
+  {% if conversion.acknowledge %}
+    <label class="check"><input type="checkbox" name="acknowledge" value="yes" required>
+      I reviewed the removed Location fields.</label>
+  {% endif %}
+  <button>Download v2 review candidate</button>
+</form>
+{% endif %}
 {% endif %}
 {% if review %}
 <p>{{ review.counts.created }} created, {{ review.counts.updated }} updated, {{ review.counts.retired }} retired,
@@ -67,7 +94,7 @@
 <form method="post" action="{{ url_for('excel_cancel') }}">
   <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
   <input type="hidden" name="stage" value="{{ stage }}">
-  <button>{{ 'Close receipt' if receipt else 'Cancel import' }}</button>
+  <button>{{ 'Close receipt' if receipt else 'Close conversion' if conversion else 'Cancel import' }}</button>
 </form>
 {% else %}
 <h2>Import a Catalogue</h2>
@@ -75,6 +102,12 @@
   <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
   <label>Catalogue workbook <input type="file" name="workbook" accept=".xlsx" required></label>
   <button>Upload for review</button>
+</form>
+<h2>Convert a Catalogue v1 workbook</h2>
+<form method="post" action="{{ url_for('excel_convert') }}" enctype="multipart/form-data">
+  <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+  <label>Catalogue v1 workbook <input type="file" name="workbook" accept=".xlsx" required></label>
+  <button>Run conversion review</button>
 </form>
 {% endif %}
 <h2>Download workbooks</h2>

@@ -336,6 +336,10 @@ def fingerprint_prior_rows(*, schema_nine):
             if table.startswith("staged_"):
                 assert db.execute(f'SELECT 1 FROM "{table}" LIMIT 1').fetchone() is None
                 continue
+            if table in {"catalogue_migration_preparation", "catalogue_migration_reviews", "catalogue_activation",
+                         "catalogue_activation_acceptances", "catalogue_association_batches",
+                         "catalogue_association_evidence", "catalogue_acceptance_events"}:
+                continue
             columns = "id,generation_id,epoch,entity_id,observation_id,coverage,provenance" if (
                 schema_nine and table == "ha_group_observations"
             ) else "*"

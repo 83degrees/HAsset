@@ -10,7 +10,8 @@ import re
 import secrets
 import sqlite3
 from urllib.parse import urlsplit
-from flask import Flask, abort, redirect, render_template, request, session, url_for
+from uuid import uuid4
+from flask import Flask, abort, g, redirect, render_template, request, session, url_for
 from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 from werkzeug.wrappers import Response
 from .asset_routes import register_asset_routes
@@ -18,11 +19,15 @@ from .entity_routes import register_entity_routes
 from .excel_routes import register_excel_routes
 from .group_routes import register_group_routes
 from .catalogue import Catalogue, REGISTER_LABELS, ValidationError
-from .database import DATABASE_PATH, SCHEMA_VERSION, DatabaseError, connect, read_initialized_at, read_snapshot
+from .database import DATABASE_PATH, DatabaseError, _read_marker, connect, read_snapshot, table_is_activated
 from .ha_catalogue_impact import CatalogueResult, catalogue_result
 from .ha_refresh import capture_status, recover_on_startup, start_manual_refresh
 from .ha_routes import register_ha_routes
 from .ha_bulk_routes import register_bulk_routes
+from .migration_activation import activate_catalogue, preview_activation
+from .migration_intent import activation_inventory
+from .intent_routes import register_intent_routes
+from .migration_review import prepare_migration, review_migration
 from .models import ModelCatalogue, PAGE_SIZE
 from .observation_continuity import ContinuityImpact, ContinuityPreviewChanged, declare_break, preview_break
 from .overview import overview
@@ -85,6 +90,8 @@ def create_app(build=None, *, database_path: Path = DATABASE_PATH, staged_fixtur
 
     continuity_signer = URLSafeTimedSerializer(app.secret_key, salt="hasset-continuity-v1")
     reconciliation_signer = URLSafeTimedSerializer(app.secret_key, salt="hasset-reconciliation-v1")
+    migration_signer = URLSafeTimedSerializer(app.secret_key, salt="hasset-migration-preparation-v1")
+    activation_signer = URLSafeTimedSerializer(app.secret_key, salt="hasset-catalogue-activation-v1")
 
     def csrf_token():
         token = session.get("_csrf")
@@ -137,6 +144,31 @@ def create_app(build=None, *, database_path: Path = DATABASE_PATH, staged_fixtur
                 ):
                     abort(403, description="The request origin is not allowed.")
 
+    def active_catalogue():
+        if "catalogue_active" not in g:
+            with read_snapshot(database_path) as db:
+                g.catalogue_active = table_is_activated(db)
+        return g.catalogue_active
+
+    @app.before_request
+    def route_catalogue_mode():
+        if request.path.startswith("/catalogue/"):
+            if not active_catalogue():
+                abort(404)
+            return
+        if request.path in {"/reconciliation", "/assets", "/home-assistant/bulk-association"}:
+            if request.method == "GET" and active_catalogue():
+                endpoint = {"/reconciliation": "staged_findings", "/assets": "staged_assets"}.get(request.path, "staged_bulk")
+                filters = {key: request.args[key] for key in ("q", "search", "model_id", "category", "disposition",
+                                                              "page", "display") if key in request.args}
+                return redirect(url_for(endpoint, **filters), code=303)
+        if request.method == "POST" and (
+            request.path.startswith("/reconciliation/")
+            or request.path.startswith("/home-assistant/") and "/association" in request.path
+            or request.path.startswith("/home-assistant/bulk-association")
+        ) and active_catalogue():
+            abort(409, description="Review this action in the unified catalogue association workspace.")
+
     @app.before_request
     def protect_writes():
         if request.method != "POST":
@@ -144,7 +176,7 @@ def create_app(build=None, *, database_path: Path = DATABASE_PATH, staged_fixtur
         check_origin()
         # Upload takes a parser reservation and sets its request-specific size
         # limit before Flask reads its multipart CSRF field.
-        if request.endpoint != "excel_upload":
+        if request.endpoint not in {"excel_upload", "excel_convert"}:
             check_csrf()
 
     @app.errorhandler(DatabaseError)
@@ -186,6 +218,7 @@ def create_app(build=None, *, database_path: Path = DATABASE_PATH, staged_fixtur
             "sections": SECTIONS,
             "active": active,
             "title": title,
+            "catalogue_active": active_catalogue(),
             "notice": session.pop("_status", None),
             **extra,
         }
@@ -213,18 +246,102 @@ def create_app(build=None, *, database_path: Path = DATABASE_PATH, staged_fixtur
 
     register_ha_routes(app, database_path, page_context, completed, load_confirmation, sign_context)
     register_bulk_routes(app, database_path, page_context, completed, load_confirmation, sign_context)
+    from .staged_routes import register_staged_routes
     if staged_fixture:
         from .staged_links import require_preview_copy
-        from .staged_routes import register_staged_routes
 
         with read_snapshot(database_path) as db:
             require_preview_copy(db)
-        register_staged_routes(app, database_path, page_context, completed, load_confirmation, sign_context)
+    register_staged_routes(app, database_path, page_context, completed, load_confirmation, sign_context,
+                           fixture=staged_fixture)
     register_asset_routes(app, database_path, page_context, completed, bind_preview, load_confirmation)
     stage_path = (
         Path(gettempdir()) / "hasset-excel-staging" if build is None else database_path.parent / "excel-stages"
     )
     register_excel_routes(app, database_path, page_context, identity.get("version"), stage_path, check_csrf, check_origin)
+
+    def show_migration_review(error=None):
+        review = review_migration(database_path)
+        page_size = 50
+        total = len(review["expectations"])
+        last_page = max(1, (total + page_size - 1) // page_size)
+        page_number = min(last_page, max(1, request.args.get("page", 1, type=int)))
+        offset = (page_number - 1) * page_size
+        proof = None
+        if request.args.get("prepare") == "1" and review["preparation"] is None:
+            csrf_token()
+            proof = migration_signer.dumps(sign_context({"command": str(uuid4()), "digest": review["digest"]}))
+        return render_template(
+            "catalogue_migration.html",
+            **page_context("Catalogue migration preflight", review=review, total=total, page=page_number,
+                           pages=last_page, rows=review["expectations"][offset:offset + page_size],
+                           proof=proof, error=error),
+        ), 409 if error else 200
+
+    @app.get("/settings/catalogue-migration")
+    def catalogue_migration_review():
+        return show_migration_review()
+
+    @app.post("/settings/catalogue-migration/prepare")
+    def catalogue_migration_prepare():
+        try:
+            proof, expired = load_confirmation(migration_signer)
+        except BadSignature:
+            abort(400, description="Open a new migration preflight before confirming.")
+        if expired or request.form.get("backup_verified") != "yes":
+            return show_migration_review("Review the current inventory and confirm the matching cold backup.")
+        try:
+            prepare_migration(database_path, command=proof["command"], source_digest=proof["digest"],
+                              prepared_by=request.headers["X-Remote-User-ID"])
+        except ValidationError as error:
+            return show_migration_review(str(error))
+        return completed("catalogue_migration_review", "Migration preparation saved. Catalogue mode is staged.")
+
+    register_intent_routes(app, database_path, page_context, completed, load_confirmation, sign_context)
+
+    @app.get("/settings/catalogue-migration/activation-inventory")
+    def catalogue_migration_activation_inventory():
+        if active_catalogue():
+            return redirect(url_for("staged_assets"), code=303)
+        try:
+            inventory = activation_inventory(database_path)
+        except ValidationError as error:
+            abort(409, description=str(error))
+        per_page = 50
+        total = len(inventory["inventory"])
+        pages = max(1, (total + per_page - 1) // per_page)
+        page_number = min(pages, max(1, request.args.get("page", 1, type=int)))
+        start = (page_number - 1) * per_page
+        proof = None
+        if request.args.get("confirm") == "1" and not inventory["counts"]["held"]:
+            try:
+                reviewed = preview_activation(database_path)
+            except ValidationError as error:
+                abort(409, description=str(error))
+            if (reviewed["revision"] != inventory["revision"] or reviewed["effects"]["inventory"] != inventory["inventory"]
+                    or reviewed["effects"]["consequences"] != inventory["consequences"]):
+                abort(409, description="Activation evidence changed. Open a new review.")
+            csrf_token()
+            proof = activation_signer.dumps(sign_context({"command": reviewed["command"], "digest": reviewed["digest"]}))
+        return render_template(
+            "catalogue_activation_inventory.html",
+            **page_context("Activation inventory", inventory=inventory, page=page_number, pages=pages,
+                           rows=inventory["inventory"][start:start + per_page], proof=proof),
+        )
+
+    @app.post("/settings/catalogue-migration/activate")
+    def catalogue_migration_activate():
+        try:
+            proof, expired = load_confirmation(activation_signer)
+        except BadSignature:
+            abort(400, description="Open a new activation review.")
+        if expired or request.form.get("confirm_activation") != "yes":
+            abort(409, description="Review the activation inventory and explicitly confirm the change.")
+        try:
+            activate_catalogue(database_path, **proof, actor=request.headers["X-Remote-User-ID"])
+        except ValidationError as error:
+            abort(409, description=str(error))
+        return completed("staged_assets", "Catalogue v2 is active.")
 
     def confirmation(label, back, *, error=None):
         return render_template(
@@ -409,6 +526,8 @@ def create_app(build=None, *, database_path: Path = DATABASE_PATH, staged_fixtur
     def page(section="overview"):
         if section not in SECTIONS:
             abort(404)
+        if section == "overview" and active_catalogue():
+            return redirect(url_for("staged_findings"), code=303)
         if section == "entities":
             return redirect(url_for("entity_index"))
         if section == "groups":
@@ -969,9 +1088,11 @@ def create_app(build=None, *, database_path: Path = DATABASE_PATH, staged_fixtur
     @app.get("/diagnostics")
     def diagnostics():
         try:
-            marker = read_initialized_at(database_path)
-        except DatabaseError:
+            with read_snapshot(database_path) as db:
+                schema = db.execute("PRAGMA user_version").fetchone()[0]
+                marker = _read_marker(db)
+        except (DatabaseError, sqlite3.Error):
             abort(503, description="Database diagnostics are unavailable.")
-        return {**identity, "schema_version": SCHEMA_VERSION, "initialized_at": marker}
+        return {**identity, "schema_version": schema, "initialized_at": marker}
 
     return app

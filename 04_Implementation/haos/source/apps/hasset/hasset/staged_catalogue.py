@@ -13,7 +13,7 @@ import sqlite3
 from uuid import UUID, uuid4, uuid5
 
 from .catalogue import DOMAIN_CODE, ValidationError
-from .database import _catalogue_digest, connect, read_snapshot
+from .database import _catalogue_digest, connect, read_snapshot, table_is_activated
 from .entity_impact import render_entity_id
 from .ha_refresh import capture_status
 from .ha_registers import reconciliation_observations
@@ -48,6 +48,7 @@ class Survivor:
     definition: str
     entity: str
     integration: str
+    reason: str | None = None
 
 
 @dataclass(frozen=True)
@@ -122,6 +123,20 @@ def _stage_rows(db):
                           bool(row["concurrent"]), bool(row["active"]), row["identifier"])
         for row in db.execute("SELECT * FROM staged_expected_entities")
     }
+
+
+def retained_selection_rows(db):
+    """Return active selections and the latest history for retired Assets."""
+    return db.execute("""SELECT asset_id,integration_id FROM staged_asset_selections
+        UNION
+        SELECT prior.asset_id,prior.integration_id
+        FROM staged_retired_asset_selections prior
+        JOIN physical_assets a ON a.id=prior.asset_id AND a.status='retired'
+        JOIN staged_commands c ON c.id=prior.command_id
+        WHERE NOT EXISTS (SELECT 1 FROM staged_asset_selections s WHERE s.asset_id=prior.asset_id)
+          AND c.revision=(SELECT max(cmd.revision) FROM staged_retired_asset_selections prev
+                         JOIN staged_commands cmd ON cmd.id=prev.command_id WHERE prev.asset_id=prior.asset_id)
+        ORDER BY 1,2""")
 
 
 def _source(db):
@@ -212,32 +227,37 @@ def _observations(db):
     return linked, comparable
 
 
-def _choose_group(pair, requested, rows, source, approval, comparable, integrations, command):
+def transition_options(pair, requested, rows, source, comparable, integrations):
+    exclusive = next((row.id for row in rows if not row.concurrent), None)
+    concurrent = {row.integration: row.id for row in rows if row.concurrent}
+    if next(iter(requested.values()))[0] and (exclusive or (source and not rows)):
+        original = exclusive or source["id"]
+        choices = tuple(Survivor(*pair, original, key) for key in sorted(set(requested) - concurrent.keys()))
+        supported = [choice for choice in choices if integrations[choice.integration].domain == comparable.get(original)]
+        return "split", choices, supported[0] if len(supported) == 1 else None
+    if not next(iter(requested.values()))[0] and not exclusive and concurrent:
+        choices = tuple(Survivor(*pair, identity, next(iter(requested))) for identity in sorted(concurrent.values()))
+        return "contract", choices, None
+    return None, (), None
+
+
+def _choose_group(pair, requested, rows, source, approval, comparable, integrations, command, *, explicit):
     """Preserve existing anchors and return target rows plus a split suggestion, if supported."""
     pair_anchor = next((row for row in rows if not row.concurrent), None)
     concurrent_anchors = {row.integration: row for row in rows if row.concurrent}
     concurrent = next(iter(requested.values()))[0]
-    suggestion = None
+    transition, choices, suggestion = transition_options(pair, requested, rows, source, comparable, integrations)
     chosen = {}
-    if concurrent and (pair_anchor or (source and not rows)):
+    if transition == "split":
         original = pair_anchor.id if pair_anchor else source["id"]
-        candidates = set(requested) - concurrent_anchors.keys()
-        evidenced = [
-            identity for identity in sorted(candidates)
-            if integrations[identity].domain == comparable.get(original)
-        ]
-        if len(evidenced) == 1:
-            suggestion = Survivor(*pair, original, evidenced[0])
-        decision = approval or suggestion
-        if decision is None or decision.entity != original or decision.integration not in candidates:
+        decision = approval if explicit else approval or suggestion
+        if decision is None or not any((decision.entity, decision.integration) == (item.entity, item.integration) for item in choices):
             raise ValidationError(f"Select a valid representation for retained identity {original}.")
         chosen[decision.integration] = original
-    elif not concurrent and not pair_anchor and concurrent_anchors:
-        integration = next(iter(requested))
-        if (approval is None or approval.integration != integration
-                or approval.entity not in {row.id for row in concurrent_anchors.values()}):
+    elif transition == "contract":
+        if approval is None or not any((approval.entity, approval.integration) == (item.entity, item.integration) for item in choices):
             raise ValidationError(f"Confirm the surviving identity for Asset {pair[0]}, definition {pair[1]}.")
-        chosen[integration] = approval.entity
+        chosen[approval.integration] = approval.entity
     elif approval:
         raise ValidationError("Survivor selection does not match an identity transition.")
 
@@ -293,8 +313,8 @@ def _review_legacy_expectations(legacy, final, models, selections):
     return tuple(review)
 
 
-def _project(db, command, targets, current, integrations, survivors, models, selections):
-    legacy = {
+def legacy_expectations(db):
+    return {
         (row["asset_id"], row["definition_id"]): row for row in db.execute(
             """SELECT l.id,i.asset_id,i.definition_id,l.expected_entity_id,l.status,a.model_id
                 FROM expected_entities l JOIN expected_entity_identities i ON i.id=l.id
@@ -302,6 +322,11 @@ def _project(db, command, targets, current, integrations, survivors, models, sel
                 ORDER BY i.asset_id,i.definition_id"""
         )
     }
+
+
+def _project(db, command, targets, current, integrations, survivors, models, selections, *, explicit):
+    activated = table_is_activated(db)
+    legacy = legacy_expectations(db) if not activated else {}
     groups = defaultdict(list)
     for row in current.values():
         groups[(row.asset, row.definition)].append(row)
@@ -320,7 +345,7 @@ def _project(db, command, targets, current, integrations, survivors, models, sel
         source = legacy.get(pair)
         rows, suggestion = _choose_group(
             pair, target, groups[pair], source if source and source["status"] == "active" else None,
-            survivors.pop(pair, None), comparable, integrations, command,
+            survivors.pop(pair, None), comparable, integrations, command, explicit=explicit,
         )
         if suggestion is not None:
             suggestions.append(suggestion)
@@ -335,14 +360,23 @@ def _project(db, command, targets, current, integrations, survivors, models, sel
     for row in db.execute("SELECT * FROM expected_entity_identifiers"):
         if row["group_id"] is not None:
             claims[row["expected_entity_id"]] = ("group", row["group_id"])
-        elif row["asset_entity_id"] not in mapped:
+        elif row["asset_entity_id"] not in mapped and (not activated or row["asset_entity_id"] not in current):
             claims[row["expected_entity_id"]] = ("entity", row["asset_entity_id"])
     anchors = set()
     for row in sorted(final.values(), key=lambda item: item.id):
         owner = ("entity", row.id)
         holder = claims.get(row.identifier)
         if holder is not None and holder != owner:
-            raise ValidationError(f"Identifier {row.identifier} is reserved by {holder[1]}; requested by {row.id}.")
+            if holder[0] == "group":
+                label = db.execute("SELECT display_name FROM groups WHERE id=?", (holder[1],)).fetchone()
+            else:
+                held = final.get(holder[1])
+                label = db.execute("SELECT generated_identifier FROM physical_assets WHERE id=?", (held.asset,)).fetchone() if held else db.execute(
+                    """SELECT a.generated_identifier FROM expected_entity_identities i
+                       JOIN physical_assets a ON a.id=i.asset_id WHERE i.id=?""", (holder[1],)).fetchone()
+            asset = db.execute("SELECT generated_identifier FROM physical_assets WHERE id=?", (row.asset,)).fetchone()[0]
+            reserved = f"{'Group' if holder[0] == 'group' else 'Asset'} {label[0]}" if label else "an existing identity"
+            raise ValidationError(f"Identifier {row.identifier} is reserved by {reserved} ({holder[1]}); requested by Asset {asset} ({row.id}).")
         claims[row.identifier] = owner
         if row.key in anchors:
             raise ValidationError(f"Two staged identities would claim the same key for {row.id}.")
@@ -372,8 +406,8 @@ def _project(db, command, targets, current, integrations, survivors, models, sel
     return tuple(impacts), tuple(suggestions), legacy_review
 
 
-def _plan(db, command, reason, integrations, models, selections, survivors):
-    if not db.execute("SELECT 1 FROM staged_preview_copy").fetchone():
+def _plan(db, command, reason, integrations, models, selections, survivors, *, migration_source=None):
+    if migration_source is None and not db.execute("SELECT 1 FROM staged_preview_copy").fetchone():
         raise ValidationError("Create an isolated database copy for staged catalogue preview.")
     _uuid(command)
     if not isinstance(reason, str) or not reason.strip():
@@ -403,10 +437,11 @@ def _plan(db, command, reason, integrations, models, selections, survivors):
     impacts, suggestions, legacy_review = _project(
         db, command, targets, current, registry,
         _unique_map(survivors, lambda item: (item.asset, item.definition), "survivor decision"),
-        model_intent, asset_selections,
+        model_intent, asset_selections, explicit=migration_source is not None,
     )
     unresolved_assets = set(unresolved) | {row.asset for row in legacy_review if row.disposition == "held"}
-    return Plan(command, reason, _source(db), integrations, models, selections, survivors,
+    source = _source(db) if migration_source is None else migration_source
+    return Plan(command, reason, source, integrations, models, selections, survivors,
                 suggestions, tuple(sorted(unresolved_assets)), legacy_review, impacts)
 
 
@@ -489,6 +524,23 @@ def _save_entities(db, plan):
         ))
 
 
+def materialize_target(db, plan):
+    db.execute(
+        """INSERT INTO staged_commands
+            SELECT ?,coalesce(max(revision),0)+1,?,?,? FROM staged_commands""",
+        (plan.command, plan.reason, json.dumps({
+            "integrations": [asdict(item) for item in plan.integrations],
+            "models": [asdict(item) for item in plan.models],
+            "selections": [asdict(item) for item in plan.selections],
+            "survivors": [asdict(item) for item in plan.survivors],
+            "unresolved_assets": plan.unresolved_assets,
+            "legacy_expectations": [asdict(item) for item in plan.legacy_expectations],
+        }), datetime.now(UTC).isoformat()),
+    )
+    _save_intent(db, plan)
+    _save_entities(db, plan)
+
+
 def confirm(path, plan):
     """Recompute under the writer lock and atomically apply an exact preview."""
     try:
@@ -499,19 +551,6 @@ def confirm(path, plan):
                           plan.selections, plan.survivors)
             if fresh != plan:
                 raise ValidationError("Staged impact has changed. Review a fresh preview.")
-            db.execute(
-                """INSERT INTO staged_commands
-                    SELECT ?,coalesce(max(revision),0)+1,?,?,? FROM staged_commands""",
-                (plan.command, plan.reason, json.dumps({
-                    "integrations": [asdict(item) for item in plan.integrations],
-                    "models": [asdict(item) for item in plan.models],
-                    "selections": [asdict(item) for item in plan.selections],
-                    "survivors": [asdict(item) for item in plan.survivors],
-                    "unresolved_assets": plan.unresolved_assets,
-                    "legacy_expectations": [asdict(item) for item in plan.legacy_expectations],
-                }), datetime.now(UTC).isoformat()),
-            )
-            _save_intent(db, plan)
-            _save_entities(db, plan)
+            materialize_target(db, plan)
     except sqlite3.IntegrityError as error:
         raise ValidationError("Staged command violates catalogue integrity.") from error

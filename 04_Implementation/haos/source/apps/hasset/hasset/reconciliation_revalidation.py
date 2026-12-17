@@ -178,5 +178,9 @@ def invalid_acceptances(db):
 
 
 def revalidate_acceptances(db):
+    from .database import table_is_activated
+
+    if table_is_activated(db):
+        return
     for identity in invalid_acceptances(db):
         db.execute("DELETE FROM reconciliation_acceptances WHERE id=?", (identity,))

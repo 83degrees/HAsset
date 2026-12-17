@@ -40,17 +40,22 @@ upgrade11=hasset-schema11-upgrade
 rollback10=hasset-schema10-rollback
 hot=hasset-restore-hot-journal
 fresh=hasset-first-install
+staged_backup=hasset-schema11-backup
+staged_prepared=hasset-schema11-prepared
+staged_recovered=hasset-schema11-recovered
+staged_volumes=("$staged_backup" "$staged_prepared" "$staged_recovered")
 
 cleanup() {
     docker logs "$container" || true
     docker rm -f "$container" || true
     docker volume rm "$volume" "$readable" "$private" "$populated" "$schema2" "$schema3" "$upgrade" "$rollback" "$schema4" "$upgrade4" "$rollback4" "$schema5" "$upgrade5" "$rollback5" "$schema6" "$upgrade6" "$rollback6" "${schema7_volumes[@]}" "$schema8" "$schema9" "$rollback8" "$receipt_restore" "$prior9" "$upgrade10" "$rollback9" "$failed10" "$corrected10" "$accepted10" "$upgrade11" "$rollback10" "$hot" "$fresh" || true
+    docker volume rm "${staged_volumes[@]}" || true
     docker network rm "$network" || true
 }
 trap cleanup EXIT
 
 docker network create --subnet 172.30.32.0/24 "$network"
-for name in "$volume" "$readable" "$private" "$populated" "$schema2" "$schema3" "$upgrade" "$rollback" "$schema4" "$upgrade4" "$rollback4" "$schema5" "$upgrade5" "$rollback5" "$schema6" "$upgrade6" "$rollback6" "${schema7_volumes[@]}" "$schema8" "$schema9" "$rollback8" "$receipt_restore" "$prior9" "$upgrade10" "$rollback9" "$failed10" "$corrected10" "$accepted10" "$upgrade11" "$rollback10" "$hot" "$fresh"; do
+for name in "$volume" "$readable" "$private" "$populated" "$schema2" "$schema3" "$upgrade" "$rollback" "$schema4" "$upgrade4" "$rollback4" "$schema5" "$upgrade5" "$rollback5" "$schema6" "$upgrade6" "$rollback6" "${schema7_volumes[@]}" "$schema8" "$schema9" "$rollback8" "$receipt_restore" "$prior9" "$upgrade10" "$rollback9" "$failed10" "$corrected10" "$accepted10" "$upgrade11" "$rollback10" "$hot" "$fresh" "${staged_volumes[@]}"; do
     docker volume create "$name"
 done
 
@@ -107,6 +112,37 @@ restore_copy() {
 
 store_operation() {
     docker exec -i --user 10001:10001 "$container" python - "$@" < "$checks/restore_fixture.py"
+}
+
+prepare_catalogue() {
+    docker exec -i --user 10001:10001 "$container" python - <<'PY'
+from uuid import uuid4
+from hasset.database import DATABASE_PATH
+from hasset.migration_review import prepare_migration, review_migration
+
+review = review_migration(DATABASE_PATH)
+command = dict(command=str(uuid4()), source_digest=review["digest"], prepared_by="synthetic")
+receipt = prepare_migration(DATABASE_PATH, **command)
+assert receipt["schema_version"] == review["schema"]
+assert prepare_migration(DATABASE_PATH, **command) == receipt
+after = review_migration(DATABASE_PATH)
+assert {name: after["tables"][name] for name in review["tables"]} == review["tables"]
+PY
+}
+
+refuse_newer_schema() {
+    local volume_name="$1" old_image="$2"
+    docker run --rm --user 10001:10001 \
+        --mount "type=volume,source=$volume_name,target=/data" \
+        --entrypoint python "$old_image" -c '
+from hasset.database import DatabaseError, initialize
+try:
+    initialize()
+except DatabaseError as error:
+    assert "Unsupported database schema version" in str(error), error
+else:
+    raise AssertionError("Old candidate opened the newer data")
+'
 }
 
 verify_identity() {
@@ -384,28 +420,39 @@ stop_app
 restore_copy "$accepted10" "$upgrade11"
 restore_copy "$accepted10" "$rollback10"
 start_app hasset-check "$upgrade11"
-test "$(check_ingress 172.30.32.2 hasset-check allowed 11)" = "$accepted_marker10"
+test "$(check_ingress 172.30.32.2 hasset-check allowed 10)" = "$accepted_marker10"
+test "$(store_operation fingerprint-schema-ten-rows)" = "$accepted_rows10"
+prepare_catalogue
+test "$(check_ingress 172.30.32.2 hasset-check allowed 12)" = "$accepted_marker10"
 test "$(store_operation fingerprint-schema-ten-rows)" = "$accepted_rows10"
 docker restart -t 45 "$container"
-test "$(check_ingress 172.30.32.2 hasset-check allowed 11)" = "$accepted_marker10"
+test "$(check_ingress 172.30.32.2 hasset-check allowed 12)" = "$accepted_marker10"
 test "$(store_operation fingerprint-schema-ten-rows)" = "$accepted_rows10"
 stop_app
-docker run --rm --user 10001:10001 \
-    --mount "type=volume,source=$upgrade11,target=/data" \
-    --entrypoint python hasset-schema10-accepted-check -c '
-from hasset.database import DatabaseError, initialize
-try:
-    initialize()
-except DatabaseError as error:
-    assert "Unsupported database schema version" in str(error), error
-else:
-    raise AssertionError("Old candidate opened the newer data")
-'
+refuse_newer_schema "$upgrade11" hasset-schema10-accepted-check
 start_app hasset-schema10-accepted-check "$rollback10"
 test "$(check_ingress 172.30.32.2 hasset-schema10-accepted-check allowed 10)" = "$accepted_marker10"
 test "$(store_operation fingerprint-schema-ten-rows)" = "$accepted_rows10"
 stop_app
-echo "Schema 11 preserved the accepted v1.2.0 fixture. The old App refused the upgraded data and recovered with its paired cold backup."
+echo "Explicit schema 12 preparation preserved the v1.2.0 fixture. Its prior App refused newer data and recovered from its matching cold backup."
+
+restore_copy "$accepted10" "$staged_backup"
+start_app hasset-schema11-accepted-check "$staged_backup"
+test "$(check_ingress 172.30.32.2 hasset-schema11-accepted-check allowed 11)" = "$accepted_marker10"
+stop_app
+restore_copy "$staged_backup" "$staged_prepared"
+restore_copy "$staged_backup" "$staged_recovered"
+start_app hasset-check "$staged_prepared"
+test "$(check_ingress 172.30.32.2 hasset-check allowed 11)" = "$accepted_marker10"
+prepare_catalogue
+test "$(check_ingress 172.30.32.2 hasset-check allowed 12)" = "$accepted_marker10"
+stop_app
+refuse_newer_schema "$staged_prepared" hasset-schema11-accepted-check
+start_app hasset-schema11-accepted-check "$staged_recovered"
+test "$(check_ingress 172.30.32.2 hasset-schema11-accepted-check allowed 11)" = "$accepted_marker10"
+test "$(store_operation fingerprint-schema-ten-rows)" = "$accepted_rows10"
+stop_app
+echo "Explicit preparation and paired recovery retained the populated beta.3 catalogue."
 
 seed_schema1 "$failed10" >/dev/null
 docker run --rm --user 10001:10001 \
@@ -420,20 +467,20 @@ stop_app
 prior_rows10="$(fixture "$failed10" fingerprint-schema-ten-rows)"
 restore_copy "$failed10" "$corrected10"
 start_app hasset-check "$corrected10"
-test "$(check_ingress 172.30.32.2 hasset-check allowed 11)" = "$marker10"
+test "$(check_ingress 172.30.32.2 hasset-check allowed 10)" = "$marker10"
 test "$(store_operation fingerprint-schema-ten-rows)" = "$prior_rows10"
 docker restart -t 45 "$container"
-test "$(check_ingress 172.30.32.2 hasset-check allowed 11)" = "$marker10"
+test "$(check_ingress 172.30.32.2 hasset-check allowed 10)" = "$marker10"
 test "$(store_operation fingerprint-schema-ten-rows)" = "$prior_rows10"
 stop_app
-echo "Schema 10 to 11 migration and restart preserved the failed beta.1 fixture exactly."
+echo "Compatible startup and restart preserved the failed beta.1 schema 10 fixture exactly."
 docker run --rm --user 10001:10001 \
     --mount "type=volume,source=$corrected10,target=/data" \
     --mount "type=bind,source=$checks,target=/checks,readonly" \
     -e PYTHONPATH=/opt/hasset --entrypoint python hasset-check \
     /checks/test_reported_groups.py refresh-corrected /data/hasset/hasset.sqlite3
 start_app hasset-check "$corrected10"
-test "$(check_ingress 172.30.32.2 hasset-check allowed 11)" = "$marker10"
+test "$(check_ingress 172.30.32.2 hasset-check allowed 10)" = "$marker10"
 stop_app
 
 

@@ -1,0 +1,55 @@
+{% extends "shell.html" %}
+{% from "intent_consequences.html" import consequences %}
+{% block document_policy %}
+<meta name="referrer" content="same-origin">
+  <link rel="stylesheet" href="{{ url_for('static', filename='staged.css') }}">
+{% endblock %}
+{% block content %}
+<p><a href="{{ url_for('catalogue_migration_intent') }}">Catalogue intent review</a></p>
+<p>Saved catalogue intent review {{ inventory.revision }}.</p>
+<dl class="record-fields">
+  <dt>Mapped</dt><dd>{{ inventory.counts.mapped }}</dd>
+  <dt>Previously retired</dt><dd>{{ inventory.counts.retired }}</dd>
+  <dt>Approved retirements</dt><dd>{{ inventory.counts.approved_retirement }}</dd>
+  <dt>Outstanding held expectations</dt><dd>{{ inventory.counts.held }}</dd>
+</dl>
+{{ consequences(inventory.consequences) }}
+{% if inventory.counts.held %}
+<p role="status">Resolve each held expectation before activation.</p>
+{% elif proof %}
+<form method="post" action="{{ url_for('catalogue_migration_activate') }}">
+  <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+  <input type="hidden" name="preview" value="{{ proof }}">
+  <label class="check"><input type="checkbox" name="confirm_activation" value="yes" required>
+    Activate the reviewed catalogue and switch normal Excel interchange to v2.</label>
+  <button class="primary">Confirm catalogue activation</button>
+</form>
+{% else %}
+<p><a href="{{ url_for('catalogue_migration_activation_inventory', confirm=1) }}">Review activation confirmation</a></p>
+{% endif %}
+<div class="table-wrap">
+  <table>
+    <thead><tr><th>Legacy Entity ID</th><th>Expected UUID</th><th>Disposition</th><th>Target Entity ID</th></tr></thead>
+    <tbody>
+      {% for row in rows %}
+      <tr>
+        <td data-label="Legacy Entity ID"><code>{{ row.identifier }}</code></td>
+        <td data-label="Expected UUID"><code>{{ row.id }}</code></td>
+        <td data-label="Disposition">
+          {% if row.retirement_reason %}Approved retirement · {{ row.retirement_reason }}
+          {% else %}{{ row.disposition|capitalize }}{% if row.reason %} · {{ row.reason }}{% endif %}{% endif %}
+        </td>
+        <td data-label="Target Entity ID">{{ row.target.identifier if row.target else '—' }}</td>
+      </tr>
+      {% else %}<tr><td colspan="4">No legacy expectations.</td></tr>{% endfor %}
+    </tbody>
+  </table>
+</div>
+{% if pages > 1 %}
+<nav aria-label="Activation inventory pages">
+  {% if page > 1 %}<a href="{{ url_for('catalogue_migration_activation_inventory', page=page-1, confirm=1 if proof else none) }}">Previous</a>{% endif %}
+  <span>Page {{ page }} of {{ pages }}</span>
+  {% if page < pages %}<a href="{{ url_for('catalogue_migration_activation_inventory', page=page+1, confirm=1 if proof else none) }}">Next</a>{% endif %}
+</nav>
+{% endif %}
+{% endblock %}

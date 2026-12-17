@@ -1,11 +1,12 @@
 
-"""Version 1 of the HAsset Catalogue workbook contract."""
+"""Versioned HAsset Catalogue workbook layouts and diagnostics."""
 
 from dataclasses import dataclass
 
 METADATA = "Workbook Information"
 DIAGNOSTICS = "Diagnostics"
 FORMAT_VERSION = "1"
+TARGET_FORMAT_VERSION = "2"
 
 _RECORD = ("Operation", "UUID", "Workbook Reference")
 _CHANGE = ("Operation",)
@@ -51,6 +52,28 @@ CATALOGUE_HEADERS = {
     "Group Memberships": (*_CHANGE, "UUID", "Group", "Member Type", "Member"),
 }
 
+GENERATED_EXPECTED_ENTITIES = "Generated Expected Entities"
+CATALOGUE_V2_HEADERS = {
+    **CATALOGUE_HEADERS,
+    "Models": (*CATALOGUE_HEADERS["Models"][:-1], "Concurrent Integrations", "Generated Identifier"),
+    "Physical Assets": (
+        *_RECORD, "Model", "Sequence", "Display Name", "Serial Number", "Notes",
+        "Generated Identifier", "Status", "Intent Status",
+    ),
+    "Intended Integrations": (*_RECORD, "Code", "Display Name", "HA Integration Domain", "Status"),
+    "Model Integrations": (*_CHANGE, "Model", "Intended Integration"),
+    "Definition Integrations": (*_CHANGE, "Definition", "Intended Integration"),
+    "Asset Integrations": (*_CHANGE, "Asset", "Intended Integration"),
+    "Identity Transitions": (
+        *_CHANGE, "Asset", "Definition", "Expected Entity UUID", "Target Integration", "Reason",
+    ),
+    GENERATED_EXPECTED_ENTITIES: (
+        "Owner Type", "Owner UUID", "Asset UUID", "Definition UUID", "Intended Integration UUID",
+        "Entity ID", "Status", "Hold Reason",
+    ),
+}
+CATALOGUE_LAYOUTS = {FORMAT_VERSION: CATALOGUE_HEADERS, TARGET_FORMAT_VERSION: CATALOGUE_V2_HEADERS}
+
 DIAGNOSTIC_HEADERS = ("Worksheet", "Row", "Field", "Severity", "Code", "Reason")
 
 
@@ -85,8 +108,8 @@ class WorkbookError(ValueError):
         super().__init__(reason)
 
 
-def metadata_rows(purpose):
-    return (("Format Version", FORMAT_VERSION), ("Purpose", purpose))
+def metadata_rows(purpose, version=FORMAT_VERSION):
+    return (("Format Version", version), ("Purpose", purpose))
 
 
 def encode_field(value):

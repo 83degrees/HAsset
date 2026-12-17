@@ -130,13 +130,19 @@
     {% endif %}
   {% endif %}
   {% endcall %}
-  {% if kind != 'integrations' and row.association_id %}
+  {% if catalogue_active and kind != 'integrations' %}
+    <p><a href="{{ url_for('staged_workspace', origin='integration', value=row.integration_key or '',
+      observed=('ha_device-' if kind == 'devices' else 'ha_entity-') ~ row.id) }}">Open association workspace</a></p>
+    {% if row.association_id %}
+    <p><a href="{{ url_for('active_remove_association', kind=kind, id=row.id) }}">Review disassociation</a></p>
+    {% endif %}
+  {% elif kind != 'integrations' and row.association_id %}
     <form method="post" action="{{ url_for('ha_association_preview',kind=kind,identifier=row.id) }}">
       <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
       <button type="submit" name="action" value="remove">Review disassociation</button>
     </form>
   {% endif %}
-  {% if kind != 'integrations' and row.scope_reason == 'In scope' %}
+  {% if not catalogue_active and kind != 'integrations' and row.scope_reason == 'In scope' %}
     <h3>Associate an expected record</h3>
     <form method="get" action="{{ url_for('ha_detail',kind=kind,identifier=row.id) }}">
       {% if return_context %}<input type="hidden" name="return_context" value="{{ return_context }}">{% endif %}

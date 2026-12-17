@@ -190,7 +190,11 @@ class AssetCatalogue:
             "model_id": model_id, "sequence": str(sequence),
         }
         if not row:
-            command.update({field: text(values.get(field), field, True) for field in DETAIL_FIELDS})
+            from .database import table_is_activated
+
+            command.update({field: text(values.get(field), field, True) for field in DETAIL_FIELDS
+                            if field != "location" or not table_is_activated(db)})
+            command.setdefault("location", None)
         proposed = {
             "id": asset_id or new_id, "model_id": model_id, "sequence": sequence,
             "device_class_id": model["device_class_id"], "model_revision": model["revision"],
@@ -302,7 +306,11 @@ class AssetCatalogue:
                 if action != "delete" and row["status"] != "active":
                     raise ValidationError("Retired assets are read-only until reactivated.")
                 if action == "edit":
-                    details = [text(values.get(field), field, True) for field in DETAIL_FIELDS]
+                    from .database import table_is_activated
+
+                    active_catalogue = table_is_activated(db)
+                    details = [row[field] if field == "location" and active_catalogue else
+                               text(values.get(field), field, True) for field in DETAIL_FIELDS]
                     db.execute(
                         """UPDATE physical_assets SET display_name=?, serial_number=?, location=?,
                            notes=?, revision=revision+1 WHERE id=?""", (*details, asset_id),

@@ -13,6 +13,10 @@ def registration_source(path, kind, identifier):
     if not identifier:
         return None
     with connect(path) as db:
+        from .database import table_is_activated
+
+        if table_is_activated(db):
+            return None
         row = observed(db, kind, identifier)
         return dict(row) if row else None
 
@@ -40,6 +44,11 @@ def _eligible(db, kind, identifier, expected):
 def pair_preview(path, preview, target_kind, identifier, *, asset_id=None):
     if not identifier:
         return preview
+    from .database import table_is_activated
+
+    with connect(path) as db:
+        if table_is_activated(db):
+            raise ValidationError("Review associations separately in the catalogue association workspace.")
     command = preview["command"]
     if target_kind == "asset" and command["event"] == "created":
         expected = preview["asset_changes"][0]["new"]
@@ -87,6 +96,10 @@ def commit_registration(path, preview, catalogue_commit):
     if (pair := preview.get("pair")) is None:
         return catalogue_commit(preview)
     with connect(path, write=True) as db:
+        from .database import table_is_activated
+
+        if table_is_activated(db):
+            raise AssociationPreviewChanged("Catalogue mode changed. Review associations in the catalogue workspace.")
         view = _eligible(db, pair["kind"], pair["observation_id"], pair["identifier"])
         command = {key: value for key, value in pair.items() if key not in ("digest", "freshness", "generation")}
         if snapshot_digest(command, view["observed"]) != pair["digest"]:

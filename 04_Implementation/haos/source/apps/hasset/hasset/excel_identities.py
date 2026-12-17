@@ -13,13 +13,14 @@ _KINDS = {
     "Model Attribute Choices": "choice", "Models": "model", "Domains": "domain",
     "Expected Entity Definitions": "definition", "Physical Assets": "asset",
     "Group Classes": "group_class", "Group Controllers": "controller", "Groups": "group",
-    "Group Memberships": "membership",
+    "Group Memberships": "membership", "Intended Integrations": "integration",
 }
 _TABLES = {
     "manufacturer": "manufacturers", "device_class": "device_classes", "attribute": "device_class_attribute_definitions",
     "choice": "device_class_attribute_choices", "model": "models", "domain": "domains",
     "definition": "expected_entity_definitions", "asset": "physical_assets", "group_class": "group_classes",
     "controller": "controllers", "group": "groups", "entity": "expected_entities", "membership": "group_memberships",
+    "integration": "staged_integrations",
 }
 _IDENTIFIERS = {
     "model": "generated_identifier", "asset": "generated_identifier", "group": "group_identifier",
@@ -35,13 +36,14 @@ _ID_FIELDS = {
     "Asset Sequence Formats": ("Device Class UUID", "Device Class", "device_class"),
     "Model Mask Components": ("Mask UUID", "Device Class", "device_class"),
 }
-_CODE_REGISTERS = {"manufacturer", "device_class", "domain", "group_class", "controller"}
+_CODE_REGISTERS = {"manufacturer", "device_class", "domain", "group_class", "controller", "integration"}
 
 
 @dataclass(frozen=True)
 class EntityTarget:
     asset_id: str
     definition_id: str
+    integration_id: str | None = None
 
 
 class UnresolvedReference(ValueError):
@@ -102,7 +104,9 @@ class IdentityResolver:
             if not existing_only and len(candidates) == 1:
                 return candidates[0][1]
             raise UnresolvedReference
-        if source == "id":
+        if source == "uuid":
+            row = self._lookup(kind, ("id",), (target,))
+        elif source == "id":
             row = self._lookup(kind, (_IDENTIFIERS[kind],), (target,))
         elif kind == "entity":
             return EntityTarget(*(self.resolve(item, existing_only=existing_only) for item in target))
