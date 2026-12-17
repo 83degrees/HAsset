@@ -108,8 +108,10 @@ def _expected_rows(db, comparison, sections):
                 "Legacy intent requires explicit review." if item.state == "held" else None,
             )
     sections["Expected Entities"] = list(entities.values())
+    retained = {asset for asset, _ in sections["Asset Integrations"]}
     sections["Expected Assets"] = [
-        (*row, "not_applicable" if row[-1] != "active" or row[0] in comparison.empty else
+        (*row, ("resolved" if row[0] in retained else "not_applicable") if row[-1] == "retired" else
+         "not_applicable" if row[0] in comparison.empty else
          "unresolved" if row[0] in comparison.unresolved or row[0] not in comparison.selections else "resolved")
         for row in db.execute("""SELECT id,model_id,sequence,generated_identifier,display_name,serial_number,notes,status
                                  FROM physical_assets""")
@@ -135,6 +137,29 @@ def _evidence_source(row, *, device):
     return "unavailable"
 
 
+def _observed_subentries(db, epoch, generation, entries, devices):
+    # The Device registry supplies references, not a complete subentry roster.
+    # A missing referring Device does not prove that its subentry disappeared.
+    by_entry = {key: (presence, scope) for _, _, key, _, _, presence, scope, _ in entries}
+    captured = dict(db.execute("SELECT id,capture_finished_at FROM ha_generations WHERE epoch=?", (epoch,)))
+    last_seen = {}
+    for device in devices:
+        entry, subentry = device["entry_key"], device["subentry_key"]
+        if entry is None or subentry is None:
+            continue
+        seen = device["last_generation_id"]
+        identity = (entry, subentry)
+        order = (seen == generation, captured[seen], seen)
+        if identity not in last_seen or order > last_seen[identity]:
+            last_seen[identity] = order
+    for (entry, subentry), (seen_now, _, seen) in last_seen.items():
+        parent_presence, scope = by_entry.get(entry, (None, "Unresolved parent entry"))
+        if parent_presence == "missing":
+            scope = "Parent entry absent from current capture"
+        yield (epoch, seen, entry, subentry, "present" if seen_now else None, scope,
+               "Device registry reference" if seen_now else "Last-seen Device registry reference")
+
+
 def _observed_rows(db, comparison, sections):
     epoch, generation = comparison.capture["epoch"], comparison.snapshot.generation_id
     integrations = {row["id"]: row for row in export_observations(db, "integrations")}
@@ -151,6 +176,9 @@ def _observed_rows(db, comparison, sections):
          integrations[row["integration_id"]]["scope_reason"], "Registry entry")
         for row in db.execute("SELECT * FROM ha_config_entries WHERE epoch=?", (epoch,))
     ]
+    sections["Observed Subentries"] = list(_observed_subentries(
+        db, epoch, generation, sections["Observed Entries"], devices.values(),
+    ))
     areas = {row["native_area_id"]: row for row in db.execute(
         "SELECT * FROM ha_areas WHERE generation_id=?", (generation,),
     )}
@@ -225,21 +253,21 @@ def _finding_operands(result):
     return []
 
 
-def _project_findings(db, projection, sections, observed):
+def _project_findings(db, projection, sections, observed, key_map, coverage):
     evidence = projection.evidence
     epoch = evidence.epoch
     freshness = "fresh" if evidence.freshness == "current" else evidence.freshness
-    rows = [result for result in projection.results if result.disposition != "coverage"]
-    key_map = {result.key: _finding_key(result.key) for result in rows}
     sections["Current Findings"] = []
     references = set()
     operands = []
-    for result in rows:
+    for result in projection.results:
+        if result.key not in key_map:
+            continue
         key = key_map[result.key]
         owner_type, owner = _typed(result.owner)
         sections["Current Findings"].append((
             key, result.key.kind, result.category, result.detail, result.classification, result.disposition.title(),
-            epoch, evidence.generation, result.key.scope, result.classification, freshness,
+            epoch, evidence.generation, result.key.scope, coverage.get(result.key, result.reason), freshness,
             _utc(evidence.captured_at), result.reason, owner_type, owner,
         ))
         for role, group in (("endpoint", result.key.endpoints), ("context", result.related)):
@@ -285,7 +313,6 @@ def _project_findings(db, projection, sections, observed):
     sections["Acceptance Dispositions"] = dispositions
     totals = Counter(row[4] for row in dispositions)
     sections["Acceptance Counts"] = [(name, totals[name]) for name in _DISPOSITIONS]
-    return key_map
 
 
 def _project_coverage(projection, sections, keys, observed):
@@ -293,6 +320,7 @@ def _project_coverage(projection, sections, keys, observed):
     epoch = evidence.epoch
     coverage = []
     references = set()
+    finding_states = defaultdict(set)
 
     def add(kind, identity, scope, state, *, asset=None, integration=None, actual=None,
             expected=None, observation=None, support=(), findings=(), reason=None):
@@ -307,6 +335,7 @@ def _project_coverage(projection, sections, keys, observed):
         for finding in findings:
             if finding in keys:
                 references.add((key, "finding", "Finding", keys[finding], epoch))
+                finding_states[finding].add(f"{kind}: {state}")
 
     for target in projection.expected:
         scope = "legacy reservation" if target.endpoint.kind == "legacy_expectation" else "catalogue"
@@ -341,6 +370,7 @@ def _project_coverage(projection, sections, keys, observed):
             findings=tuple(row.key for row in results), support=tuple(ref for row in results for ref in row.related))
     sections["Coverage"] = coverage
     sections["Coverage References"] = list(references)
+    return {key: " | ".join(sorted(states)) for key, states in finding_states.items()}
 
 
 def _snapshot(comparison, evidence, version, app_version, normalized_filter, mode):
@@ -531,8 +561,9 @@ def _export_target_analysis(path, app_version, filters, *, mode):
             sections["Asset Integrations"] = [tuple(row) for row in retained_selection_rows(db)]
             _expected_rows(db, model, sections)
             observed = _observed_rows(db, model, sections)
-            keys = _project_findings(db, projected, sections, observed)
-            _project_coverage(projected, sections, keys, observed)
+            keys = {row.key: _finding_key(row.key) for row in projected.results if row.disposition != "coverage"}
+            coverage = _project_coverage(projected, sections, keys, observed)
+            _project_findings(db, projected, sections, observed, keys, coverage)
             counts = projected.findings(**filters)
             sections["Finding Counts"] = [_count_row("Global", counts.global_counts)]
             if filters:

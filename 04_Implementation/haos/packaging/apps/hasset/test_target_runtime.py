@@ -16,10 +16,11 @@ from hasset.catalogue import ValidationError
 from hasset.database import connect, read_snapshot
 from hasset.excel_analysis_v2 import export_active_analysis
 from hasset.excel_catalogue_export import export_active_catalogue
+from hasset.excel_conversion import conversion_candidate, review_conversion
 from hasset.excel_format import CATALOGUE_V2_HEADERS, CatalogueRow
 from hasset.excel_import import ImportDiagnostics, commit_stage, preview_import
 from hasset.excel_transaction import ImportPreviewChanged
-from hasset.excel_workbooks import read_catalogue
+from hasset.excel_workbooks import read_catalogue, write_catalogue
 from hasset.groups import GroupCatalogue
 from hasset.migration_activation import activate_catalogue, preview_activation
 from hasset.migration_intent import preview_migration_intent, save_migration_intent
@@ -105,6 +106,54 @@ class TargetRuntimeTests(TestCase):
         with export_active_analysis(self.path, "synthetic") as stream, closing(load_workbook(stream, read_only=True)) as book:
             snapshot = dict(book["Snapshot"].iter_rows(min_row=2, max_col=2, values_only=True))
             self.assertEqual(snapshot["Catalogue Mode"], "activated")
+
+    def test_retired_asset_exports_its_retained_selection_and_resolved_intent(self):
+        self.activate()
+        assets = AssetCatalogue(self.path)
+        asset = self.expected["asset_id"]
+        preview = assets.preview({"event": "retired", "revision": assets.get(asset)["revision"]}, asset_id=asset)
+        assets.commit_preview(preview)
+        for export, sheet, selection in (
+            (export_active_catalogue(self.path), "Physical Assets", (None, f"uuid:{asset}", f"uuid:{self.integration}")),
+            (export_active_analysis(self.path, "synthetic"), "Expected Assets", (asset, self.integration)),
+        ):
+            with self.subTest(sheet=sheet), closing(export), closing(load_workbook(export, read_only=True)) as book:
+                headers, row = list(book[sheet].values)
+                fields = dict(zip(headers, row))
+                self.assertEqual((fields["Status"], fields["Intent Status"]), ("retired", "resolved"))
+                self.assertEqual(list(book["Asset Integrations"].values)[1:], [selection])
+
+    def test_activated_conversion_validates_entity_membership_before_candidate(self):
+        self.activate()
+        groups, group = self.fixture.create_reconciliation_group()
+        groups.commit(groups.preview(dict(kind="membership", group_id=group, revision=groups.get(group)["revision"],
+                                          members=[f"asset_entity:{self.legacy_id}"])))
+        with connect(self.path) as db:
+            edge = db.execute("SELECT id FROM group_memberships WHERE owner_group_id=?", (group,)).fetchone()[0]
+        owner = f"id:{groups.get(group)['group_identifier']}"
+        member = f"id:{self.expected['identifier']}"
+        for operation, identity in (("Add", None), ("Remove", edge)):
+            with self.subTest(operation=operation), write_catalogue(
+                {"Group Memberships": [(operation, identity, owner, "Entity", member)]}
+            ) as source:
+                before = self.path.read_bytes()
+                review = review_conversion(self.path, str(uuid4()), source)
+                self.assertEqual(self.path.read_bytes(), before)
+                if operation == "Add":
+                    self.assertIsNone(review["candidate"])
+                    finding, = review["diagnostics"]
+                    self.assertEqual((finding["code"], finding["worksheet"], finding["row"], finding["field"]),
+                                     ("command.value", "Group Memberships", 2, "Member"))
+                    self.assertEqual([entry[3] for entry in review["conversion"]], ["refused"])
+                else:
+                    self.assertEqual(review["diagnostics"], [])
+                    with conversion_candidate(review) as candidate:
+                        commands, findings = read_catalogue(candidate, version="2")
+                    self.assertEqual(findings, [])
+                    command, = commands
+                    self.assertEqual(command.values["Member"], f"uuid:{self.legacy_id}")
+                    fresh, _ = self.make_stage(commands)
+                    self.assertEqual(fresh["counts"]["removed"], 1)
 
     def test_asset_deletion_keeps_the_ledger_and_refuses_catalogue_dependencies(self):
         self.activate()

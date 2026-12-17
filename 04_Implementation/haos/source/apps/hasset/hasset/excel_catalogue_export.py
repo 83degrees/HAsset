@@ -134,7 +134,8 @@ def export_active_catalogue(database_path):
         if not table_is_activated(db):
             raise WorkbookError("catalogue.mode", "Catalogue v2 requires an activated catalogue.")
         concurrency = dict(db.execute("SELECT model_id,concurrent FROM staged_models"))
-        selections = {row[0] for row in db.execute("SELECT DISTINCT asset_id FROM staged_asset_selections")}
+        selection_rows = list(retained_selection_rows(db))
+        selections = {asset for asset, _ in selection_rows}
         asset_models = dict(db.execute("SELECT id,model_id FROM physical_assets"))
         eligible = {row[0] for row in db.execute("""SELECT DISTINCT i.model_id
             FROM staged_definition_integrations i JOIN expected_entity_definitions d ON d.id=i.definition_id
@@ -149,8 +150,11 @@ def export_active_catalogue(database_path):
                     row["Concurrent Integrations"] = "Yes" if flag == 1 else "No" if flag == 0 else None
                 if name == "Physical Assets":
                     model = asset_models[row["UUID"]]
-                    row["Intent Status"] = ("not_applicable" if row["Status"] != "active" or model not in eligible
-                                            else "resolved" if row["UUID"] in selections else "unresolved")
+                    if row["Status"] == "retired":
+                        row["Intent Status"] = "resolved" if row["UUID"] in selections else "not_applicable"
+                    else:
+                        row["Intent Status"] = ("not_applicable" if model not in eligible
+                                                else "resolved" if row["UUID"] in selections else "unresolved")
                 result[name].append(tuple(row.get(field) for field in CATALOGUE_V2_HEADERS[name]))
         result["Intended Integrations"] = [(None, *row) for row in db.execute("""
             SELECT id,NULL,code,name,domain,CASE active WHEN 1 THEN 'active' ELSE 'retired' END
@@ -160,7 +164,7 @@ def export_active_catalogue(database_path):
             "Definition Integrations": "SELECT definition_id,integration_id FROM staged_definition_integrations",
         }.items():
             result[name] = [(None, f"uuid:{owner}", f"uuid:{target}") for owner, target in db.execute(query + " ORDER BY 1,2")]
-        result["Asset Integrations"] = [(None, f"uuid:{owner}", f"uuid:{target}") for owner, target in retained_selection_rows(db)]
+        result["Asset Integrations"] = [(None, f"uuid:{owner}", f"uuid:{target}") for owner, target in selection_rows]
         result["Generated Expected Entities"] = [tuple(row) for row in db.execute("""
             SELECT 'Entity',e.id,e.asset_id,i.definition_id,s.integration_id,e.expected_entity_id,e.status,NULL
             FROM expected_entities e JOIN expected_entity_identities i ON i.id=e.id

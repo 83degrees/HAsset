@@ -86,6 +86,20 @@ def _entity_member(source, command):
     return (candidates[0] if len(candidates) == 1 else None), len(candidates) > 1
 
 
+def _validate_operations(copy, path, stage_id, rows, version, diagnostics, reports):
+    if diagnostics or not rows:
+        return
+    try:
+        _planner(copy, path, stage_id, rows, version=version)
+    except ImportDiagnostics as error:
+        diagnostics.extend(error.diagnostics)
+        reports.extend(
+            (item.worksheet, str(item.row) if item.row is not None else None, item.field or None,
+             "refused", None, None, item.reason)
+            for item in error.diagnostics
+        )
+
+
 def review_conversion(path, stage_id, stream):
     """Validate v1 against an isolated snapshot and produce a non-committable review."""
     result = {"kind": "conversion", "diagnostics": [], "conversion": [], "candidate": None, "acknowledge": False}
@@ -110,27 +124,11 @@ def review_conversion(path, stage_id, stream):
         diagnostics.extend(binding)
         bound = {(row.worksheet, row.row): row for row in bound}
         conflicts = _allocation_conflicts(rows, bound)
-        if version == TARGET_FORMAT_VERSION:
-            checks = []
-            for row in active:
-                if _needs_intent(row) or row.worksheet == "Group Memberships" and row.values.get("Member Type") == "Entity":
-                    continue
-                values = dict(zip(CATALOGUE_V2_HEADERS[row.worksheet], _candidate_values(row), strict=True))
-                if values["Operation"]:
-                    checks.append(CatalogueRow(row.worksheet, row.row, values))
-        else:
-            checks = active
-        try:
-            if not diagnostics:
-                _planner(copy, path, stage_id, checks, version=version)
-        except ImportDiagnostics as error:
-            diagnostics.extend(error.diagnostics)
-            reports.extend(
-                (item.worksheet, str(item.row) if item.row is not None else None, item.field or None,
-                 "refused", None, None, item.reason)
-                for item in error.diagnostics
-            )
+        if version == FORMAT_VERSION:
+            _validate_operations(copy, path, stage_id, active, version, diagnostics, reports)
         rejected = {(item.worksheet, item.row) for item in diagnostics}
+        proposed_commands = []
+        operation_reports = []
         for row in rows:
             diagnostic_count = len(diagnostics)
             member = None
@@ -169,10 +167,18 @@ def review_conversion(path, stage_id, stream):
             translated[row.worksheet].append(proposed)
             if (row.values["Operation"] is not None and len(diagnostics) == diagnostic_count
                     and (row.worksheet, row.row) not in rejected):
-                reports.append(_review_row(
+                if proposed[0] and version == TARGET_FORMAT_VERSION:
+                    values = dict(zip(CATALOGUE_V2_HEADERS[row.worksheet], proposed, strict=True))
+                    proposed_commands.append(CatalogueRow(row.worksheet, row.row, values))
+                operation_reports.append(_review_row(
                     row, "Operation", "translated" if proposed[0] else "unchanged",
                     "Retain the reviewed operation." if proposed[0] else "No writable edit remains.", identity,
                 ))
+        if version == TARGET_FORMAT_VERSION:
+            _validate_operations(copy, path, stage_id, proposed_commands, version, diagnostics, reports)
+        # A failed destination plan must never label its affected commands as reviewed.
+        refused = {(item.worksheet, str(item.row)) for item in diagnostics}
+        reports.extend(row for row in operation_reports if row[:2] not in refused)
     if not diagnostics:
         result["candidate"] = dict(translated)
     result["diagnostics"] = [asdict(item) for item in diagnostics]
