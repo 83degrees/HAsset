@@ -19,11 +19,12 @@ from openpyxl.worksheet.filters import AutoFilter
 from openpyxl.worksheet.table import Table, TableColumn, TableStyleInfo
 
 from .excel_format import (
-    CATALOGUE_HEADERS, DIAGNOSTIC_HEADERS, DIAGNOSTICS, FORMAT_VERSION, METADATA,
+    CATALOGUE_HEADERS, CATALOGUE_LAYOUTS, DIAGNOSTIC_HEADERS, DIAGNOSTICS, FORMAT_VERSION,
+    GENERATED_EXPECTED_ENTITIES, METADATA,
     CatalogueRow, Diagnostic, WorkbookError, metadata_rows,
 )
 from .excel_package import (
-    MAX_CELLS, MAX_COLUMNS, MAX_EXPANDED, MAX_PART, MAX_RATIO, MAX_ROWS, MAX_TEXT, MAX_UPLOAD,
+    MAX_CELLS, MAX_EXPANDED, MAX_PART, MAX_RATIO, MAX_ROWS, MAX_TEXT, MAX_UPLOAD,
     validate_package,
 )
 
@@ -72,7 +73,7 @@ def _defined_cells(name, rows, offsets, diagnostics):
         yield number, cells
 
 
-def _metadata(rows, offsets, diagnostics):
+def _metadata(rows, offsets, diagnostics, version):
     values = {}
     for row_number, cells in _defined_cells(METADATA, rows, offsets, diagnostics):
         if not any(map(_present, cells)):
@@ -89,9 +90,9 @@ def _metadata(rows, offsets, diagnostics):
             ))
             continue
         values[name] = value.value
-    if values.get("Format Version") != FORMAT_VERSION:
+    if values.get("Format Version") != version:
         diagnostics.append(Diagnostic(
-            "metadata.version", "Format Version must be the text value 1.", METADATA, field="Value",
+            "metadata.version", f"Format Version must be the text value {version}.", METADATA, field="Value",
         ))
     if values.get("Purpose") != "Catalogue":
         diagnostics.append(Diagnostic(
@@ -99,9 +100,13 @@ def _metadata(rows, offsets, diagnostics):
         ))
 
 
-def _catalogue_sheet(name, rows, offsets, diagnostics, commands):
+def _catalogue_sheet(name, rows, offsets, diagnostics, commands, *, include_context):
     for row_number, cells in _defined_cells(name, rows, offsets, diagnostics):
-        if not _present(cells[offsets["Operation"]]):
+        if name == GENERATED_EXPECTED_ENTITIES:
+            continue
+        if not _present(cells[offsets["Operation"]]) and (
+            not include_context or not any(_present(cells[offset]) for offset in offsets.values())
+        ):
             continue
         invalid = False
         for field, offset in offsets.items():
@@ -119,29 +124,39 @@ def _catalogue_sheet(name, rows, offsets, diagnostics, commands):
         commands.append(CatalogueRow(name, row_number, values))
 
 
-def read_catalogue(source):
+def read_catalogue(source, *, version=FORMAT_VERSION, include_context=False):
     """Return physical row locations, literal fields, and safe structural diagnostics."""
-    validate_package(source)
+    layout = CATALOGUE_LAYOUTS[version]
+    max_columns = max(map(len, layout.values()))
+    validate_package(source, max_sheets=len(layout), max_columns=max_columns)
     commands, diagnostics = [], []
     try:
         with closing(load_workbook(source, read_only=True, keep_links=False, data_only=False)) as workbook:
             if METADATA not in workbook.sheetnames:
                 diagnostics.append(Diagnostic("metadata.missing", "Workbook Information is required."))
+                return commands, diagnostics
+            metadata = workbook[METADATA]
+            metadata.reset_dimensions()
+            rows = metadata.iter_rows(max_col=max_columns)
+            offsets = _get_header(METADATA, rows, layout[METADATA], diagnostics)
+            if offsets is not None:
+                _metadata(rows, offsets, diagnostics, version)
+            if diagnostics:
+                return commands, diagnostics
             for sheet in workbook.worksheets:
                 name = sheet.title
-                if name not in CATALOGUE_HEADERS:
+                if name == METADATA:
+                    continue
+                if name not in layout:
                     diagnostics.append(Diagnostic("sheet.unknown", "The workbook contains an unsupported worksheet."))
                     continue
-                expected = CATALOGUE_HEADERS[name]
+                expected = layout[name]
                 sheet.reset_dimensions()
-                rows = sheet.iter_rows(max_col=MAX_COLUMNS)
+                rows = sheet.iter_rows(max_col=max_columns)
                 offsets = _get_header(name, rows, expected, diagnostics)
                 if offsets is None:
                     continue
-                if name == METADATA:
-                    _metadata(rows, offsets, diagnostics)
-                else:
-                    _catalogue_sheet(name, rows, offsets, diagnostics, commands)
+                _catalogue_sheet(name, rows, offsets, diagnostics, commands, include_context=include_context)
     except (
         AttributeError, BadZipFile, DefusedXmlException, IndexError, InvalidFileException, KeyError,
         OverflowError, ParseError, TypeError, ValueError,
@@ -235,15 +250,16 @@ def _write_package(workbook, stream):
                     checked.writestr(info.filename, original.read(info), compress_type=method)
 
 
-def write_workbook(purpose, sheets):
+def write_workbook(purpose, sheets, *, version=FORMAT_VERSION):
     """Return a seekable, validated workbook. The caller owns the stream."""
     workbook = Workbook(write_only=True)
     stream = SpooledTemporaryFile(max_size=1024**2)
-    max_sheets = len(CATALOGUE_HEADERS) if purpose == "Catalogue" else _MAX_ANALYSIS_SHEETS
-    max_columns = MAX_COLUMNS if purpose == "Catalogue" else _MAX_EXPORT_COLUMNS
+    catalogue = CATALOGUE_LAYOUTS[version] if purpose == "Catalogue" else None
+    max_sheets = len(catalogue) if catalogue else _MAX_ANALYSIS_SHEETS
+    max_columns = max(map(len, catalogue.values())) if catalogue else _MAX_EXPORT_COLUMNS
     rows_left, cells_left, bytes_left = MAX_ROWS, MAX_CELLS, MAX_EXPANDED
     try:
-        all_sheets = [(METADATA, CATALOGUE_HEADERS[METADATA], metadata_rows(purpose)), *sheets]
+        all_sheets = [(METADATA, CATALOGUE_HEADERS[METADATA], metadata_rows(purpose, version)), *sheets]
         if len(all_sheets) > max_sheets:
             raise WorkbookError("export.limit", "The complete report exceeds the worksheet limit.")
         for index, (name, headings, rows) in enumerate(all_sheets, 1):
@@ -260,7 +276,7 @@ def write_workbook(purpose, sheets):
             raise WorkbookError("export.limit", "The complete report exceeds the workbook size limit.")
         validate_package(stream, max_sheets=max_sheets, max_columns=max_columns)
         if purpose == "Catalogue":
-            _, problems = read_catalogue(stream)
+            _, problems = read_catalogue(stream, version=version)
             if problems:
                 raise WorkbookError("export.format", "The generated Catalogue did not pass format verification.")
         stream.seek(0)
@@ -277,17 +293,18 @@ def write_workbook(purpose, sheets):
                     writer.cleanup()
 
 
-def write_catalogue(rows_by_sheet=None):
+def write_catalogue(rows_by_sheet=None, *, version=FORMAT_VERSION):
     rows_by_sheet = rows_by_sheet or {}
     sheets = [
         (name, headings, rows_by_sheet.get(name, ()))
-        for name, headings in CATALOGUE_HEADERS.items() if name != METADATA
+        for name, headings in CATALOGUE_LAYOUTS[version].items() if name != METADATA
     ]
-    return write_workbook("Catalogue", sheets)
+    return write_workbook("Catalogue", sheets, version=version)
 
 
-def write_diagnostics(diagnostics):
+def write_diagnostics(diagnostics, *, version=FORMAT_VERSION):
     return write_workbook(
         "Validation Report",
         [(DIAGNOSTICS, DIAGNOSTIC_HEADERS, (entry.cells() for entry in diagnostics))],
+        version=version,
     )

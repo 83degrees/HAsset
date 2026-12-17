@@ -10,6 +10,7 @@ import re
 import secrets
 import sqlite3
 from urllib.parse import urlsplit
+from uuid import uuid4
 from flask import Flask, abort, redirect, render_template, request, session, url_for
 from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 from werkzeug.wrappers import Response
@@ -18,11 +19,13 @@ from .entity_routes import register_entity_routes
 from .excel_routes import register_excel_routes
 from .group_routes import register_group_routes
 from .catalogue import Catalogue, REGISTER_LABELS, ValidationError
-from .database import DATABASE_PATH, SCHEMA_VERSION, DatabaseError, connect, read_initialized_at, read_snapshot
+from .database import DATABASE_PATH, DatabaseError, _read_marker, connect, read_snapshot
 from .ha_catalogue_impact import CatalogueResult, catalogue_result
 from .ha_refresh import capture_status, recover_on_startup, start_manual_refresh
 from .ha_routes import register_ha_routes
 from .ha_bulk_routes import register_bulk_routes
+from .migration_intent import activation_inventory, latest_migration_intent, preview_migration_intent, save_migration_intent
+from .migration_review import prepare_migration, review_migration
 from .models import ModelCatalogue, PAGE_SIZE
 from .observation_continuity import ContinuityImpact, ContinuityPreviewChanged, declare_break, preview_break
 from .overview import overview
@@ -85,6 +88,8 @@ def create_app(build=None, *, database_path: Path = DATABASE_PATH, staged_fixtur
 
     continuity_signer = URLSafeTimedSerializer(app.secret_key, salt="hasset-continuity-v1")
     reconciliation_signer = URLSafeTimedSerializer(app.secret_key, salt="hasset-reconciliation-v1")
+    migration_signer = URLSafeTimedSerializer(app.secret_key, salt="hasset-migration-preparation-v1")
+    intent_signer = URLSafeTimedSerializer(app.secret_key, salt="hasset-migration-intent-v1")
 
     def csrf_token():
         token = session.get("_csrf")
@@ -144,7 +149,7 @@ def create_app(build=None, *, database_path: Path = DATABASE_PATH, staged_fixtur
         check_origin()
         # Upload takes a parser reservation and sets its request-specific size
         # limit before Flask reads its multipart CSRF field.
-        if request.endpoint != "excel_upload":
+        if request.endpoint not in {"excel_upload", "excel_convert"}:
             check_csrf()
 
     @app.errorhandler(DatabaseError)
@@ -225,6 +230,103 @@ def create_app(build=None, *, database_path: Path = DATABASE_PATH, staged_fixtur
         Path(gettempdir()) / "hasset-excel-staging" if build is None else database_path.parent / "excel-stages"
     )
     register_excel_routes(app, database_path, page_context, identity.get("version"), stage_path, check_csrf, check_origin)
+
+    def show_migration_review(error=None):
+        review = review_migration(database_path)
+        page_size = 50
+        total = len(review["expectations"])
+        last_page = max(1, (total + page_size - 1) // page_size)
+        page_number = min(last_page, max(1, request.args.get("page", 1, type=int)))
+        offset = (page_number - 1) * page_size
+        proof = None
+        if request.args.get("prepare") == "1" and review["preparation"] is None:
+            csrf_token()
+            proof = migration_signer.dumps(sign_context({"command": str(uuid4()), "digest": review["digest"]}))
+        return render_template(
+            "catalogue_migration.html",
+            **page_context("Catalogue migration preflight", review=review, total=total, page=page_number,
+                           pages=last_page, rows=review["expectations"][offset:offset + page_size],
+                           proof=proof, error=error),
+        ), 409 if error else 200
+
+    @app.get("/settings/catalogue-migration")
+    def catalogue_migration_review():
+        return show_migration_review()
+
+    @app.post("/settings/catalogue-migration/prepare")
+    def catalogue_migration_prepare():
+        try:
+            proof, expired = load_confirmation(migration_signer)
+        except BadSignature:
+            abort(400, description="Open a new migration preflight before confirming.")
+        if expired or request.form.get("backup_verified") != "yes":
+            return show_migration_review("Review the current inventory and confirm the matching cold backup.")
+        try:
+            prepare_migration(database_path, command=proof["command"], source_digest=proof["digest"],
+                              prepared_by=request.headers["X-Remote-User-ID"])
+        except ValidationError as error:
+            return show_migration_review(str(error))
+        return completed("catalogue_migration_review", "Migration preparation saved. Catalogue mode is staged.")
+
+    def show_migration_intent(*, document=None, reason="", review=None, proof=None, error=None):
+        if document is None:
+            document = json.dumps(latest_migration_intent(database_path), indent=2, sort_keys=True)
+        return render_template(
+            "catalogue_migration_intent.html",
+            **page_context("Review catalogue intent", document=document, reason=reason, review=review,
+                           proof=proof, error=error),
+        ), 422 if error else 200
+
+    @app.route("/settings/catalogue-migration/intent", methods=["GET", "POST"])
+    def catalogue_migration_intent():
+        if request.method == "GET":
+            if not review_migration(database_path)["preparation"]:
+                return redirect(url_for("catalogue_migration_review"), code=303)
+            return show_migration_intent()
+        document, reason = request.form.get("intent", ""), request.form.get("reason", "").strip()
+        try:
+            intent = json.loads(document)
+            command = str(uuid4())
+            review, digest = preview_migration_intent(database_path, command=command, reason=reason, intent=intent)
+        except (ValidationError, ValueError, RecursionError) as error:
+            problem = str(error) if isinstance(error, ValidationError) else "Check the structure of the intent document."
+            return show_migration_intent(document=document, reason=reason, error=problem)
+        proof = intent_signer.dumps(sign_context({"command": command, "digest": digest}))
+        return show_migration_intent(document=document, reason=reason, review=review, proof=proof)
+
+    @app.post("/settings/catalogue-migration/intent/confirm")
+    def catalogue_migration_intent_confirm():
+        document, reason = request.form.get("intent", ""), request.form.get("reason", "").strip()
+        try:
+            proof, expired = load_confirmation(intent_signer)
+        except BadSignature:
+            abort(400, description="Open a new intent preview before confirming.")
+        if expired:
+            return show_migration_intent(document=document, reason=reason, error="The review expired. Preview it again.")
+        try:
+            revision = save_migration_intent(database_path, **proof, reason=reason, intent=json.loads(document),
+                                             reviewed_by=request.headers["X-Remote-User-ID"])
+        except (ValidationError, ValueError, RecursionError) as error:
+            problem = str(error) if isinstance(error, ValidationError) else "Check the structure of the intent document."
+            return show_migration_intent(document=document, reason=reason, error=problem)
+        return completed("catalogue_migration_intent", f"Catalogue intent review {revision} saved.")
+
+    @app.get("/settings/catalogue-migration/activation-inventory")
+    def catalogue_migration_activation_inventory():
+        try:
+            inventory = activation_inventory(database_path)
+        except ValidationError as error:
+            return show_migration_intent(error=str(error))
+        per_page = 50
+        total = len(inventory["inventory"])
+        pages = max(1, (total + per_page - 1) // per_page)
+        page_number = min(pages, max(1, request.args.get("page", 1, type=int)))
+        start = (page_number - 1) * per_page
+        return render_template(
+            "catalogue_activation_inventory.html",
+            **page_context("Activation inventory", inventory=inventory, page=page_number, pages=pages,
+                           rows=inventory["inventory"][start:start + per_page]),
+        )
 
     def confirmation(label, back, *, error=None):
         return render_template(
@@ -969,9 +1071,11 @@ def create_app(build=None, *, database_path: Path = DATABASE_PATH, staged_fixtur
     @app.get("/diagnostics")
     def diagnostics():
         try:
-            marker = read_initialized_at(database_path)
-        except DatabaseError:
+            with read_snapshot(database_path) as db:
+                schema = db.execute("PRAGMA user_version").fetchone()[0]
+                marker = _read_marker(db)
+        except (DatabaseError, sqlite3.Error):
             abort(503, description="Database diagnostics are unavailable.")
-        return {**identity, "schema_version": SCHEMA_VERSION, "initialized_at": marker}
+        return {**identity, "schema_version": schema, "initialized_at": marker}
 
     return app

@@ -212,7 +212,7 @@ def _observations(db):
     return linked, comparable
 
 
-def _choose_group(pair, requested, rows, source, approval, comparable, integrations, command):
+def _choose_group(pair, requested, rows, source, approval, comparable, integrations, command, *, explicit):
     """Preserve existing anchors and return target rows plus a split suggestion, if supported."""
     pair_anchor = next((row for row in rows if not row.concurrent), None)
     concurrent_anchors = {row.integration: row for row in rows if row.concurrent}
@@ -228,7 +228,7 @@ def _choose_group(pair, requested, rows, source, approval, comparable, integrati
         ]
         if len(evidenced) == 1:
             suggestion = Survivor(*pair, original, evidenced[0])
-        decision = approval or suggestion
+        decision = approval if explicit else approval or suggestion
         if decision is None or decision.entity != original or decision.integration not in candidates:
             raise ValidationError(f"Select a valid representation for retained identity {original}.")
         chosen[decision.integration] = original
@@ -293,7 +293,7 @@ def _review_legacy_expectations(legacy, final, models, selections):
     return tuple(review)
 
 
-def _project(db, command, targets, current, integrations, survivors, models, selections):
+def _project(db, command, targets, current, integrations, survivors, models, selections, *, explicit):
     legacy = {
         (row["asset_id"], row["definition_id"]): row for row in db.execute(
             """SELECT l.id,i.asset_id,i.definition_id,l.expected_entity_id,l.status,a.model_id
@@ -320,7 +320,7 @@ def _project(db, command, targets, current, integrations, survivors, models, sel
         source = legacy.get(pair)
         rows, suggestion = _choose_group(
             pair, target, groups[pair], source if source and source["status"] == "active" else None,
-            survivors.pop(pair, None), comparable, integrations, command,
+            survivors.pop(pair, None), comparable, integrations, command, explicit=explicit,
         )
         if suggestion is not None:
             suggestions.append(suggestion)
@@ -372,8 +372,8 @@ def _project(db, command, targets, current, integrations, survivors, models, sel
     return tuple(impacts), tuple(suggestions), legacy_review
 
 
-def _plan(db, command, reason, integrations, models, selections, survivors):
-    if not db.execute("SELECT 1 FROM staged_preview_copy").fetchone():
+def _plan(db, command, reason, integrations, models, selections, survivors, *, migration_source=None):
+    if migration_source is None and not db.execute("SELECT 1 FROM staged_preview_copy").fetchone():
         raise ValidationError("Create an isolated database copy for staged catalogue preview.")
     _uuid(command)
     if not isinstance(reason, str) or not reason.strip():
@@ -403,10 +403,11 @@ def _plan(db, command, reason, integrations, models, selections, survivors):
     impacts, suggestions, legacy_review = _project(
         db, command, targets, current, registry,
         _unique_map(survivors, lambda item: (item.asset, item.definition), "survivor decision"),
-        model_intent, asset_selections,
+        model_intent, asset_selections, explicit=migration_source is not None,
     )
     unresolved_assets = set(unresolved) | {row.asset for row in legacy_review if row.disposition == "held"}
-    return Plan(command, reason, _source(db), integrations, models, selections, survivors,
+    source = _source(db) if migration_source is None else migration_source
+    return Plan(command, reason, source, integrations, models, selections, survivors,
                 suggestions, tuple(sorted(unresolved_assets)), legacy_review, impacts)
 
 
@@ -489,6 +490,23 @@ def _save_entities(db, plan):
         ))
 
 
+def materialize_target(db, plan):
+    db.execute(
+        """INSERT INTO staged_commands
+            SELECT ?,coalesce(max(revision),0)+1,?,?,? FROM staged_commands""",
+        (plan.command, plan.reason, json.dumps({
+            "integrations": [asdict(item) for item in plan.integrations],
+            "models": [asdict(item) for item in plan.models],
+            "selections": [asdict(item) for item in plan.selections],
+            "survivors": [asdict(item) for item in plan.survivors],
+            "unresolved_assets": plan.unresolved_assets,
+            "legacy_expectations": [asdict(item) for item in plan.legacy_expectations],
+        }), datetime.now(UTC).isoformat()),
+    )
+    _save_intent(db, plan)
+    _save_entities(db, plan)
+
+
 def confirm(path, plan):
     """Recompute under the writer lock and atomically apply an exact preview."""
     try:
@@ -499,19 +517,6 @@ def confirm(path, plan):
                           plan.selections, plan.survivors)
             if fresh != plan:
                 raise ValidationError("Staged impact has changed. Review a fresh preview.")
-            db.execute(
-                """INSERT INTO staged_commands
-                    SELECT ?,coalesce(max(revision),0)+1,?,?,? FROM staged_commands""",
-                (plan.command, plan.reason, json.dumps({
-                    "integrations": [asdict(item) for item in plan.integrations],
-                    "models": [asdict(item) for item in plan.models],
-                    "selections": [asdict(item) for item in plan.selections],
-                    "survivors": [asdict(item) for item in plan.survivors],
-                    "unresolved_assets": plan.unresolved_assets,
-                    "legacy_expectations": [asdict(item) for item in plan.legacy_expectations],
-                }), datetime.now(UTC).isoformat()),
-            )
-            _save_intent(db, plan)
-            _save_entities(db, plan)
+            materialize_target(db, plan)
     except sqlite3.IntegrityError as error:
         raise ValidationError("Staged command violates catalogue integrity.") from error

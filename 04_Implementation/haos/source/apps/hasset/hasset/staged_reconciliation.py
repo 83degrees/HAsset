@@ -34,7 +34,7 @@ def _entity_target(record):
     return None
 
 
-def _status(row, capture, *, device=False):
+def observation_status(row, capture, *, device=False):
     if row["epoch"] != capture["epoch"]:
         return "historical", "Previous identity epoch. Reassociation required."
     if capture["generation"] is None:
@@ -149,8 +149,8 @@ class _Comparison:
         self.devices = {row["id"]: row for row in reconciliation_observations(db, "devices")}
         self.entities = self.snapshot.observed
         apply_staged_links(db, self.snapshot, self.devices, self.entities, proposed_links)
-        self.device_status = {key: _status(row, self.capture, device=True) for key, row in self.devices.items()}
-        self.entity_status = {key: _status(row, self.capture) for key, row in self.entities.items()}
+        self.device_status = {key: observation_status(row, self.capture, device=True) for key, row in self.devices.items()}
+        self.entity_status = {key: observation_status(row, self.capture) for key, row in self.entities.items()}
         self.links = {key: _entity_target(row) for key, row in self.entities.items()}
         self.results = {}
         self.result_refs = defaultdict(set)

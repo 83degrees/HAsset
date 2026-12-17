@@ -1,0 +1,39 @@
+{% extends "shell.html" %}
+{% block content %}
+<p><a href="{{ url_for('catalogue_migration_intent') }}">Catalogue intent review</a></p>
+<p>Saved catalogue intent review {{ inventory.revision }}.</p>
+<dl class="record-fields">
+  <dt>Mapped</dt><dd>{{ inventory.counts.mapped }}</dd>
+  <dt>Previously retired</dt><dd>{{ inventory.counts.retired }}</dd>
+  <dt>Approved retirements</dt><dd>{{ inventory.counts.approved_retirement }}</dd>
+  <dt>Outstanding held expectations</dt><dd>{{ inventory.counts.held }}</dd>
+</dl>
+{% if inventory.counts.held %}
+<p role="status">Resolve each held expectation before activation.</p>
+{% endif %}
+<div class="table-wrap">
+  <table>
+    <thead><tr><th>Legacy Entity ID</th><th>Expected UUID</th><th>Disposition</th><th>Target Entity ID</th></tr></thead>
+    <tbody>
+      {% for row in rows %}
+      <tr>
+        <td data-label="Legacy Entity ID"><code>{{ row.identifier }}</code></td>
+        <td data-label="Expected UUID"><code>{{ row.id }}</code></td>
+        <td data-label="Disposition">
+          {% if row.retirement_reason %}Approved retirement · {{ row.retirement_reason }}
+          {% else %}{{ row.disposition|capitalize }}{% if row.reason %} · {{ row.reason }}{% endif %}{% endif %}
+        </td>
+        <td data-label="Target Entity ID">{{ row.target.identifier if row.target else '—' }}</td>
+      </tr>
+      {% else %}<tr><td colspan="4">No legacy expectations.</td></tr>{% endfor %}
+    </tbody>
+  </table>
+</div>
+{% if pages > 1 %}
+<nav aria-label="Activation inventory pages">
+  {% if page > 1 %}<a href="{{ url_for('catalogue_migration_activation_inventory', page=page-1) }}">Previous</a>{% endif %}
+  <span>Page {{ page }} of {{ pages }}</span>
+  {% if page < pages %}<a href="{{ url_for('catalogue_migration_activation_inventory', page=page+1) }}">Next</a>{% endif %}
+</nav>
+{% endif %}
+{% endblock %}

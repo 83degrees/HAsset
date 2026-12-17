@@ -51,7 +51,10 @@
 </section>
 <section class="settings-section" aria-labelledby="data-management">
   <h2 id="data-management">Data Management</h2>
-  <ul class="cards"><li><a href="{{ url_for('excel_interchange') }}">Excel interchange</a></li></ul>
+  <ul class="cards">
+    <li><a href="{{ url_for('excel_interchange') }}">Excel interchange</a></li>
+    <li><a href="{{ url_for('catalogue_migration_review') }}">Catalogue migration preflight</a></li>
+  </ul>
 </section>
 <section class="settings-section" aria-labelledby="application">
   <h2 id="application">Application</h2>

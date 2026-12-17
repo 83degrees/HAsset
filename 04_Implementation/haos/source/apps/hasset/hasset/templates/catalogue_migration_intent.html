@@ -1,0 +1,74 @@
+{% extends "shell.html" %}
+{% block content %}
+<p><a href="{{ url_for('catalogue_migration_review') }}">Migration preflight</a></p>
+<p><a href="{{ url_for('catalogue_migration_activation_inventory') }}">Check the saved activation inventory</a></p>
+{% if notice %}<p role="status" data-command-notice>{{ notice }}</p>{% endif %}
+{% if error %}<p role="alert" class="errors">{{ error }}</p>{% endif %}
+{% if review %}
+  <h2>Impact preview</h2>
+  <dl class="record-fields">
+    <dt>Legacy expectations reviewed</dt><dd>{{ review.effects.inventory|length }}</dd>
+    <dt>Held expectations still needing a decision</dt><dd>{{ review.effects.outstanding|length }}</dd>
+    <dt>Generated identity changes</dt><dd>{{ review.effects.impacts|length }}</dd>
+    <dt>Intended Integration rows</dt><dd>{{ review.effects.workbook.intended_integrations }}</dd>
+    <dt>Model applicability rows</dt><dd>{{ review.effects.workbook.model_integrations }}</dd>
+    <dt>Definition applicability rows</dt><dd>{{ review.effects.workbook.definition_integrations }}</dd>
+    <dt>Asset selection rows</dt><dd>{{ review.effects.workbook.asset_integrations }}</dd>
+  </dl>
+  <details>
+    <summary>Legacy expectation dispositions</summary>
+    <ul>
+      {% for item in review.effects.inventory %}
+      <li><code>{{ item.identifier }}</code> ·
+        {% if item.retirement_reason %}Retirement approved for review · {{ item.retirement_reason }}
+        {% else %}{{ item.disposition|capitalize }}{% if item.reason %} · {{ item.reason }}{% endif %}{% endif %}
+      </li>
+      {% else %}<li>No legacy expectations.</li>{% endfor %}
+    </ul>
+  </details>
+  <details>
+    <summary>Generated identifiers and dependencies</summary>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Expected UUID</th><th>Current</th><th>Proposed</th><th>Dependencies</th></tr></thead>
+        <tbody>
+          {% for impact in review.effects.impacts %}
+          <tr>
+            <td data-label="Expected UUID"><code>{{ impact.after.id }}</code></td>
+            <td data-label="Current">{{ impact.before.identifier if impact.before else 'New identity' }}</td>
+            <td data-label="Proposed">{{ impact.after.identifier }} · {{ 'Active' if impact.after.active else 'Retired' }}</td>
+            <td data-label="Dependencies">{{ 1 if impact.association else 0 }} linked ·
+                {{ impact.memberships|length }} Group memberships · {{ impact.acceptances|length }} acceptances</td>
+          </tr>
+          {% else %}<tr><td colspan="4">No generated identity changes.</td></tr>{% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </details>
+  <form method="post" action="{{ url_for('catalogue_migration_intent_confirm') }}">
+    <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+    <input type="hidden" name="preview" value="{{ proof }}">
+    <input type="hidden" name="reason" value="{{ reason }}">
+    <input type="hidden" name="intent" value="{{ document }}">
+    <button class="primary">Save reviewed intent</button>
+  </form>
+{% endif %}
+<form class="editor" method="post" action="{{ url_for('catalogue_migration_intent') }}">
+  <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+  <label>Reason <input name="reason" value="{{ reason }}" required></label>
+  <label>Integration and catalogue decisions
+    <textarea name="intent" rows="14" required>{{ document }}</textarea>
+  </label>
+  <details>
+    <summary>Decision fields</summary>
+    <ul>
+      <li><code>integrations</code> takes <code>id, code, name, domain, active</code>.</li>
+      <li><code>models</code> takes <code>id, concurrent, integrations, cells</code>. Each cell is a Definition UUID and Integration UUID.</li>
+      <li><code>selections</code> takes <code>asset, integrations</code>.</li>
+      <li><code>survivors</code> takes <code>asset, definition, entity, integration</code>.</li>
+      <li><code>retirements</code> maps each approved held Expectation UUID to its reason.</li>
+    </ul>
+  </details>
+  <button class="primary">Preview migration impact</button>
+</form>
+{% endblock %}

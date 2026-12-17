@@ -16,6 +16,7 @@ from hasset.staged_catalogue import (
 )
 from legacy_fixture import drop_empty_staging_tables
 from hasset.groups import GroupCatalogue
+from hasset.migration_review import prepare_migration, review_migration
 from hasset.reconciliation_acceptances import action_preview, commit_action
 import test_entities
 import test_ha_discovery
@@ -367,6 +368,9 @@ class StagedCatalogueTests(unittest.TestCase):
         backup = original.with_name("schema10-backup.sqlite3")
         copyfile(original, backup)
         before = backup.read_bytes()
+        self.assertEqual(initialize(original), 10)
+        reviewed = dict(command=str(uuid4()), source_digest=review_migration(original)["digest"],
+                        prepared_by="synthetic")
 
         real_connect = sqlite3.connect
 
@@ -380,17 +384,18 @@ class StagedCatalogueTests(unittest.TestCase):
 
         with patch("hasset.database.sqlite3.connect", side_effect=fail_version_write):
             with self.assertRaisesRegex(DatabaseError, "schema 11 verification"):
-                initialize(original)
+                prepare_migration(original, **reviewed)
         self.assertEqual(original.read_bytes(), before)
-        self.assertEqual(initialize(original), 11)
-        self.assertEqual(initialize(original), 11)
+        prepare_migration(original, **reviewed)
+        self.assertEqual(initialize(original), 12)
+        self.assertEqual(initialize(original), 12)
         with connect(original) as newer, connect(backup) as previous:
             old = [row[0] for row in previous.execute(
                 "SELECT name FROM sqlite_schema WHERE type='table' AND name NOT GLOB 'sqlite_*' ORDER BY name"
             )]
             self.assertEqual(_catalogue_digest(newer, old), _catalogue_digest(previous, old))
             self.assertEqual(newer.execute("SELECT count(*) FROM staged_expected_entities").fetchone()[0], 0)
-        with patch("hasset.database.SCHEMA_VERSION", 10):
+        with patch("hasset.database.SCHEMA_VERSION", 10), patch("hasset.database.PREPARED_SCHEMA_VERSION", 99):
             with self.assertRaisesRegex(DatabaseError, "Unsupported database schema"):
                 initialize(original)
         with connect(backup) as restored:
