@@ -62,17 +62,19 @@
 {% block page_heading %}<div class="page-heading"><h1{% if view == 'review' %} tabindex="-1" data-focus-on-load{% endif %}>{{ title }}</h1></div>{% endblock %}
 {% block content %}
 <div class="staged-content">
-  <nav class="staged-actions" aria-label="Staged catalogue views">
+  <nav class="staged-actions" aria-label="Catalogue views">
     <a href="{{ url_for('staged_assets') }}">Assets</a>
     <a href="{{ url_for('staged_integration') }}">Integrations</a>
     <a href="{{ url_for('staged_findings') }}">Reconciliation</a>
     <a href="{{ url_for('staged_bulk') }}">Bulk</a>
+    {% if not staged_fixture %}<a href="{{ url_for('catalogue_active_intent') }}">Integration intent</a>{% endif %}
   </nav>
-  <p>Isolated fixture · Observation {{ evidence.freshness }}{% if evidence.captured_at %} · {{ evidence.captured_at|display_time }}{% endif %}{% if evidence.reason %} · {{ evidence.reason }}{% endif %}</p>
+  <p>{% if staged_fixture %}Isolated fixture · {% endif %}Observation {{ evidence.freshness }}{% if evidence.captured_at %} · {{ evidence.captured_at|display_time }}{% endif %}{% if evidence.reason %} · {{ evidence.reason }}{% endif %}</p>
   {% if notice %}<p role="status" class="notice" tabindex="-1" autofocus>{{ notice }}</p>{% endif %}
   {% if error %}<p role="alert" class="error" tabindex="-1" autofocus>{{ error }}</p>{% endif %}
 
-  {% if view == 'assets' %}
+{% if view == 'assets' %}
+  {% if not staged_fixture %}<p><a href="{{ url_for('asset_new') }}">Add Asset</a></p>{% endif %}
   <details{% if search %} open{% endif %}><summary>Filters</summary><form>
     <label>Search Asset ID <input type="search" name="search" value="{{ search }}"></label><button>Apply filters</button>
   </form></details>
@@ -83,8 +85,9 @@
   {% elif view in ('asset', 'integration') %}
   <div class="staged-actions">
     {% if view == 'asset' %}<a href="{{ url_for('staged_workspace', origin='asset', value=asset) }}">Review associations for this Asset</a>
+    {% if not staged_fixture %}<a href="{{ url_for('asset_detail',asset_id=asset) }}">Asset record</a>{% endif %}
     {% else %}<a href="{{ url_for('staged_workspace', origin='integration', value=domain) }}">Select an Asset or review associations</a>
-    <a href="{{ url_for('staged_create_asset', domain=domain) }}">Create Asset</a>{% endif %}
+    {% if staged_fixture %}<a href="{{ url_for('staged_create_asset', domain=domain) }}">Create Asset</a>{% endif %}{% endif %}
   </div>
   <h2>{{ 'Observed representations' if view == 'asset' else 'Observed Devices and Entities' }}</h2>
   {% for integration in tree %}
@@ -202,7 +205,7 @@
   </form>
 
   {% elif view == 'review' %}
-  <p>{{ state.pairs|length }} new links. The selected slots are currently free. Confirming records these exact pairs and immediately recalculates staged reconciliation.</p>
+  <p>{{ state.pairs|length }} new links. The selected slots are currently free. Confirming records these exact pairs and immediately recalculates {% if staged_fixture %}staged {% endif %}reconciliation.</p>
   <section aria-label="Projected reconciliation">
     <h2>Projected reconciliation</h2>
     {% if effects.findings %}<details open><summary>Finding changes ({{ effects.findings|length }})</summary><ul class="staged-list">

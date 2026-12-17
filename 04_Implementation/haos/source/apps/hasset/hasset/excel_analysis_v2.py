@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 import json
 
 from .catalogue import ValidationError
+from .database import read_snapshot, table_is_activated
 from .excel_analysis import _observed_members, _text_rows, _utc, _yes_no
 from .excel_analysis_v2_layout import HEADERS
 from .excel_format import TARGET_FORMAT_VERSION, WorkbookError
@@ -336,12 +337,12 @@ def _project_coverage(projection, sections, keys, observed):
     sections["Coverage References"] = list(references)
 
 
-def _snapshot(comparison, evidence, version, app_version, normalized_filter):
+def _snapshot(comparison, evidence, version, app_version, normalized_filter, mode):
     capture = comparison.capture
     generation, terminal = capture["generation"], capture["terminal"]
     return (
         ("Exported At", _utc(datetime.now(UTC).isoformat())), ("App Version", app_version),
-        ("Schema Version", version), ("Catalogue Mode", "staged"),
+        ("Schema Version", version), ("Catalogue Mode", mode),
         ("Scope", "Authenticated HAsset instance and configured observation boundary"),
         ("Registry Epoch", capture["epoch"]), ("Observation Generation", comparison.snapshot.generation_id),
         ("Observation Captured At", _utc(generation["capture_finished_at"]) if generation else None),
@@ -350,7 +351,8 @@ def _snapshot(comparison, evidence, version, app_version, normalized_filter):
         ("Last Refresh At", _utc(terminal["finished_at"]) if terminal else None),
         ("Freshness", "fresh" if evidence.freshness == "current" else evidence.freshness),
         ("Freshness Reason", evidence.reason or ("No successful capture." if not generation else None)),
-        ("Coverage", capture["coverage"]), ("Coverage Reason", "Provisional target review with held intent."),
+        ("Coverage", capture["coverage"]), ("Coverage Reason",
+          "Provisional target review with held intent." if mode == "staged" else None),
         ("Finding Filter", normalized_filter),
     )
 
@@ -499,11 +501,22 @@ def _count_row(name, counts):
 
 
 def export_staging_analysis(path, app_version, filters=None):
+    return _export_target_analysis(path, app_version, filters, mode="staged")
+
+
+def export_active_analysis(path, app_version, filters=None):
+    return _export_target_analysis(path, app_version, filters, mode="activated")
+
+
+def _export_target_analysis(path, app_version, filters, *, mode):
     filters = {key: tuple(sorted(set(values))) for key, values in (filters or {}).items() if values}
     if filters.keys() - {"kinds", "categories", "dispositions"}:
         raise WorkbookError("analysis.filter", "Unknown finding filter.")
     try:
-        with target_review_snapshot(path) as db:
+        snapshot = read_snapshot if mode == "activated" else target_review_snapshot
+        with snapshot(path) as db:
+            if table_is_activated(db) != (mode == "activated"):
+                raise WorkbookError("catalogue.mode", "Catalogue mode changed. Open the current Analysis profile.")
             model = _Comparison(db)
             projected = model.project(db)
             sections = {name: [] for name in HEADERS}
@@ -517,7 +530,7 @@ def export_staging_analysis(path, app_version, filters=None):
             if filters:
                 sections["Finding Counts"].append(_count_row("Filtered", counts.filtered_counts))
             sections["Snapshot"] = _snapshot(model, projected.evidence, db.execute("PRAGMA user_version").fetchone()[0], app_version,
-                                             _canonical(dict(sorted(filters.items()))) if filters else None)
+                                             _canonical(dict(sorted(filters.items()))) if filters else None, mode)
             _validate_joins(sections)
             return write_workbook("Analysis", _worksheets(sections), version=TARGET_FORMAT_VERSION)
     except ValidationError as error:

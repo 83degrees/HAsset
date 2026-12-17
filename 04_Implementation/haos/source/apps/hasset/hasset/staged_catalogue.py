@@ -13,7 +13,7 @@ import sqlite3
 from uuid import UUID, uuid4, uuid5
 
 from .catalogue import DOMAIN_CODE, ValidationError
-from .database import _catalogue_digest, connect, read_snapshot
+from .database import _catalogue_digest, connect, read_snapshot, table_is_activated
 from .entity_impact import render_entity_id
 from .ha_refresh import capture_status
 from .ha_registers import reconciliation_observations
@@ -48,6 +48,7 @@ class Survivor:
     definition: str
     entity: str
     integration: str
+    reason: str | None = None
 
 
 @dataclass(frozen=True)
@@ -294,6 +295,7 @@ def _review_legacy_expectations(legacy, final, models, selections):
 
 
 def _project(db, command, targets, current, integrations, survivors, models, selections, *, explicit):
+    activated = table_is_activated(db)
     legacy = {
         (row["asset_id"], row["definition_id"]): row for row in db.execute(
             """SELECT l.id,i.asset_id,i.definition_id,l.expected_entity_id,l.status,a.model_id
@@ -301,7 +303,7 @@ def _project(db, command, targets, current, integrations, survivors, models, sel
                 JOIN physical_assets a ON a.id=i.asset_id
                 ORDER BY i.asset_id,i.definition_id"""
         )
-    }
+    } if not activated else {}
     groups = defaultdict(list)
     for row in current.values():
         groups[(row.asset, row.definition)].append(row)
@@ -335,7 +337,7 @@ def _project(db, command, targets, current, integrations, survivors, models, sel
     for row in db.execute("SELECT * FROM expected_entity_identifiers"):
         if row["group_id"] is not None:
             claims[row["expected_entity_id"]] = ("group", row["group_id"])
-        elif row["asset_entity_id"] not in mapped:
+        elif row["asset_entity_id"] not in mapped and (not activated or row["asset_entity_id"] not in current):
             claims[row["expected_entity_id"]] = ("entity", row["asset_entity_id"])
     anchors = set()
     for row in sorted(final.values(), key=lambda item: item.id):

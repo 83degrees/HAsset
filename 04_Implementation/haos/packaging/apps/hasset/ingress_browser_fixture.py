@@ -72,6 +72,7 @@ def main(mode, scheme, cert, key, browser_host="127.0.0.1"):
         db = Path(directory) / "synthetic.sqlite3"
         initialize(db)
         staged = os.environ.get("ASTV_STAGED_CASE") == "1"
+        migration = os.environ.get("ASTV_MIGRATION_CASE") == "1"
         if staged or os.environ.get("ASTV_BULK_PAGE_CASE") == "1":
             from bulk_page_fixture import seed_bulk_page_fixture
 
@@ -118,7 +119,8 @@ def main(mode, scheme, cert, key, browser_host="127.0.0.1"):
                                 models=(ModelIntent(model, False, (lights.id,), ((definition, lights.id),)),),
                                 selections=tuple(Selection(asset, (lights.id,)) for asset in assets)))
         app = create_app({}, database_path=db, staged_fixture=staged)
-        first_page = "/staged/assets" if staged else f"/settings/controllers{initial_editor}"
+        first_page = ("/staged/assets" if staged else "/settings/catalogue-migration" if migration
+                      else f"/settings/controllers{initial_editor}")
 
         def backend(environ, start):
             # Model a connection from Supervisor; the fixture never sends HA requests.

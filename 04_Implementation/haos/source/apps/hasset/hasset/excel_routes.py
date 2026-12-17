@@ -10,11 +10,11 @@ from itsdangerous import BadSignature
 
 from .database import connect
 from .excel_analysis import export_analysis
-from .excel_analysis_v2 import export_staging_analysis
-from .excel_catalogue_export import export_catalogue
+from .excel_analysis_v2 import export_active_analysis, export_staging_analysis
+from .excel_catalogue_export import export_active_catalogue, export_catalogue
 from .excel_conversion import conversion_candidate, conversion_report, review_conversion
-from .excel_format import Diagnostic, WorkbookError
-from .excel_import import ImportDiagnostics, commit_stage, preview_import
+from .excel_format import FORMAT_VERSION, TARGET_FORMAT_VERSION, Diagnostic, WorkbookError
+from .excel_import import ImportDiagnostics, commit_stage, preview_import, workbook_version
 from .excel_package import MAX_REQUEST
 from .excel_staging import ExcelStageStore, StageCapacity, StageUnavailable, session_binding
 from .excel_transaction import ImportPreviewChanged, receipt_filename
@@ -49,6 +49,10 @@ def register_excel_routes(app, database_path, page_context, app_version, stage_p
         with connect(database_path) as db:
             return db.execute("SELECT * FROM excel_imports WHERE id=?", (identity,)).fetchone()
 
+    def version():
+        with connect(database_path) as db:
+            return workbook_version(db)
+
     def show_stage(stage):
         if stage.receipt_id:
             return show(stage=stage.identity, receipt=receipt(stage.receipt_id))
@@ -69,15 +73,17 @@ def register_excel_routes(app, database_path, page_context, app_version, stage_p
 
     @app.post("/settings/excel/template")
     def excel_template():
-        return download(write_catalogue, "HAsset Catalogue Template.xlsx")
+        return download(lambda: write_catalogue(version=version()), "HAsset Catalogue Template.xlsx")
 
     @app.post("/settings/excel/catalogue")
     def excel_catalogue():
-        return download(lambda: export_catalogue(database_path), "HAsset Catalogue.xlsx")
+        exporter = export_active_catalogue if version() == TARGET_FORMAT_VERSION else export_catalogue
+        return download(lambda: exporter(database_path), "HAsset Catalogue.xlsx")
 
     @app.post("/settings/excel/analysis")
     def excel_analysis():
-        return download(lambda: export_analysis(database_path, app_version), "HAsset Analysis.xlsx")
+        exporter = export_active_analysis if version() == TARGET_FORMAT_VERSION else export_analysis
+        return download(lambda: exporter(database_path, app_version), "HAsset Analysis.xlsx")
 
     @app.post("/settings/excel/staging-analysis")
     def excel_staging_analysis():
@@ -119,7 +125,8 @@ def register_excel_routes(app, database_path, page_context, app_version, stage_p
                 diagnostics = [Diagnostic(**row) for row in stage.data.get("diagnostics", ())]
                 if not diagnostics:
                     return show("This stage has no validation report.", 409)
-                return download(lambda: write_diagnostics(diagnostics), "HAsset Validation Report.xlsx")
+                return download(lambda: write_diagnostics(diagnostics, version=stage.data.get("version", FORMAT_VERSION)),
+                                "HAsset Validation Report.xlsx")
         except StageUnavailable as error:
             return show(str(error), 409)
 
@@ -176,16 +183,18 @@ def register_excel_routes(app, database_path, page_context, app_version, stage_p
 
 
 def prepare_upload(database_path, stage_id, upload):
+    with connect(database_path) as db:
+        version = workbook_version(db)
     try:
-        rows, diagnostics = read_catalogue(upload.stream)
+        rows, diagnostics = read_catalogue(upload.stream, version=version)
         if diagnostics:
-            return {"diagnostics": [asdict(item) for item in diagnostics]}
-        review, digest = preview_import(database_path, stage_id, rows)
+            return {"version": version, "diagnostics": [asdict(item) for item in diagnostics]}
+        review, digest = preview_import(database_path, stage_id, rows, version=version)
     except WorkbookError as error:
-        return {"diagnostics": [asdict(error.diagnostic)]}
+        return {"version": version, "diagnostics": [asdict(error.diagnostic)]}
     except ImportDiagnostics as error:
-        return {"diagnostics": [asdict(item) for item in error.diagnostics]}
+        return {"version": version, "diagnostics": [asdict(item) for item in error.diagnostics]}
     return {
-        "rows": [asdict(row) for row in rows], "filename": receipt_filename(upload.filename),
+        "version": version, "rows": [asdict(row) for row in rows], "filename": receipt_filename(upload.filename),
         "review": review, "fingerprint": digest, "diagnostics": review["warnings"],
     }

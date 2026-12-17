@@ -1,4 +1,4 @@
-"""Authenticated review surfaces mounted only by the isolated fixture app."""
+"""Authenticated inspection and joint association routes for the target catalogue."""
 
 from dataclasses import asdict
 
@@ -112,7 +112,8 @@ class Context:
         return self.actual(item["actual"]) or self.expected(reference)
 
 
-def register_staged_routes(app, path, page_context, completed, load_confirmation, sign_context):
+def register_staged_routes(app, path, page_context, completed, load_confirmation, sign_context, *, fixture=True):
+    prefix = "/staged" if fixture else "/catalogue"
     signer = URLSafeTimedSerializer(app.secret_key, salt="hasset-staged-workspace-v1")
     review_signer = URLSafeTimedSerializer(app.secret_key, salt="hasset-staged-review-v1")
     catalogue = AssetCatalogue(path)
@@ -153,23 +154,28 @@ def register_staged_routes(app, path, page_context, completed, load_confirmation
             return [asset["label"], asset["model"]] if asset else []
 
         return render_template("staged_inspection.html", **page_context(
-            title, active="ha-staged", view=view, evidence=workspace.projection.evidence,
+            title if fixture else title.removeprefix("Staged ").replace(" staged ", " "),
+            active="ha-staged" if fixture else "reconciliation" if view == "findings" else "assets",
+            view=view, evidence=workspace.projection.evidence, staged_fixture=fixture,
             label=label, entry_names=entry_names, device_domains=device_domains, finding_labels=FINDING_LABELS,
             finding_key=_finding_key, observed_evidence=observed_evidence, expected_evidence=expected_evidence,
             **context,
         ))
 
-    @app.get("/staged/assets")
+    @app.get(prefix + "/assets")
     def staged_assets():
         with read_snapshot(path) as db:
             workspace = Workspace(db)
-            search = _text(request.args, "search")
+            search = _text(request.args, "search") or _text(request.args, "q")
+            model_id = _text(request.args, "model_id")
             number = _number(request.args, "page")
             rows = sorted(workspace.assets.values(), key=lambda row: row["generated_identifier"])
-            rows, more = _page([row for row in rows if search.casefold() in row["generated_identifier"].casefold()], number)
-            return page("Staged Assets", "assets", workspace, rows=rows, search=search, number=number, more=more)
+            rows, more = _page([row for row in rows if (not model_id or model_id == row["model_id"])
+                                and search.casefold() in row["generated_identifier"].casefold()], number)
+            return page("Staged Assets", "assets", workspace, rows=rows, search=search, number=number,
+                        more=more, model_id=model_id)
 
-    @app.get("/staged/assets/<uuid:asset>")
+    @app.get(prefix + "/assets/<uuid:asset>")
     def staged_asset(asset):
         with read_snapshot(path) as db:
             workspace = Workspace(db)
@@ -185,8 +191,8 @@ def register_staged_routes(app, path, page_context, completed, load_confirmation
                         tree=inspection.for_asset(reference), expected=inspection.expected_only(reference),
                         coverage=coverage, contexts=contexts, actual=())
 
-    @app.get("/staged/integrations")
-    @app.get("/staged/integrations/<domain>")
+    @app.get(prefix + "/integrations")
+    @app.get(prefix + "/integrations/<domain>")
     def staged_integration(domain=None):
         with read_snapshot(path) as db:
             workspace = Workspace(db)
@@ -204,7 +210,7 @@ def register_staged_routes(app, path, page_context, completed, load_confirmation
             return page(domain or "Unresolved integration", "integration", workspace, domain=domain,
                         tree=inspection.for_integration(domain or None), coverage=coverage, actual=actual)
 
-    @app.get("/staged/reconciliation")
+    @app.get(prefix + "/reconciliation")
     def staged_findings():
         with read_snapshot(path) as db:
             workspace = Workspace(db)
@@ -221,7 +227,7 @@ def register_staged_routes(app, path, page_context, completed, load_confirmation
                                                                             if row.disposition != "coverage"}),
                         more=findings.filtered_counts.total > number * PAGE_SIZE)
 
-    @app.get("/staged/bulk")
+    @app.get(prefix + "/bulk")
     def staged_bulk():
         with read_snapshot(path) as db:
             return page("Staged Bulk Association", "bulk", Workspace(db))
@@ -272,7 +278,7 @@ def register_staged_routes(app, path, page_context, completed, load_confirmation
                     selected_items={item["pair"]: item for item in result["items"]},
                     draft=bound(signer, state), can_widen=state["origin"]["name"] != "bulk")
 
-    @app.route("/staged/associations", methods=("GET", "POST"))
+    @app.route(prefix + "/associations", methods=("GET", "POST"))
     def staged_workspace():
         with read_snapshot(path) as db:
             workspace = Workspace(db)
@@ -311,7 +317,7 @@ def register_staged_routes(app, path, page_context, completed, load_confirmation
                             proof=bound(review_signer, dict(operation="confirm-links", command=proof, state=state)))
             return render_workspace(workspace, state, result, error)
 
-    @app.post("/staged/associations/confirm")
+    @app.post(prefix + "/associations/confirm")
     def staged_confirm():
         reviewed, expired = load(review_signer)
         if reviewed.get("operation") != "confirm-links":
@@ -323,7 +329,8 @@ def register_staged_routes(app, path, page_context, completed, load_confirmation
             except ValidationError as error:
                 problem = str(error)
             else:
-                session["_status"] = f"Confirmed {len(links)} staged association{'s' if len(links) != 1 else ''}."
+                summary = "staged association" if fixture else "association"
+                session["_status"] = f"Confirmed {len(links)} {summary}{'s' if len(links) != 1 else ''}."
                 return redirect(_return_to(state["origin"]), code=303)
         else:
             problem = "The review expired. Review the current links before confirming."
@@ -333,7 +340,6 @@ def register_staged_routes(app, path, page_context, completed, load_confirmation
             state["pairs"] = [pair for pair in state["pairs"] if tuple(pair) not in result["removed"]]
             return render_workspace(workspace, state, result, problem), 409
 
-    @app.route("/staged/assets/create", methods=("GET", "POST"))
     def staged_create_asset():
         domain = _text(request.args, "domain")
         with read_snapshot(path) as db:
@@ -352,7 +358,6 @@ def register_staged_routes(app, path, page_context, completed, load_confirmation
             return page("Create staged Asset", "create_asset", workspace, models=catalogue.options()["models"],
                         domain=domain, error=error, asset=None)
 
-    @app.post("/staged/assets/create/confirm")
     def staged_confirm_asset():
         reviewed, expired = load(review_signer)
         if expired or reviewed.get("operation") != "create-fixture-asset":
@@ -364,6 +369,10 @@ def register_staged_routes(app, path, page_context, completed, load_confirmation
         except ValidationError as error:
             abort(409, description=str(error))
         return completed("staged_asset", "Staged Asset created. Associations require separate review.", asset=asset)
+
+    if fixture:
+        app.add_url_rule(prefix + "/assets/create", view_func=staged_create_asset, methods=("GET", "POST"))
+        app.add_url_rule(prefix + "/assets/create/confirm", view_func=staged_confirm_asset, methods=("POST",))
 
 
 def _check_manual(workspace, state, pair):

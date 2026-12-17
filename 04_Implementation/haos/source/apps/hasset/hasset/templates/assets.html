@@ -22,12 +22,13 @@
 {% call record_header('Physical Asset', asset.generated_identifier, asset.display_name, asset.status|capitalize, url_for('asset_index'), 'Physical Assets', asset.retired_at) %}
 
   {% if asset.status == 'active' %}<a class="title-action" href="{{ url_for('asset_action',asset_id=asset.id,action='edit') }}">{{ actions.edit }}</a>{% endif %}
+  {% if catalogue_active and asset.status == 'active' %}<a class="title-action" href="{{ url_for('catalogue_active_intent',asset=asset.id) }}">Edit Integration selections</a>{% endif %}
   {{ actions_open("Asset actions") }}
 <ul>
   {% for key in (['model_reassigned','sequence_amended','retire'] if asset.status == 'active' else ['reactivated']) %}
   <li><a href="{{ url_for('asset_action', asset_id=asset.id, action=key) }}">{{ actions[key] }}</a></li>
   {% endfor %}
-  {% if not asset.history %}<li><a href="{{ url_for('asset_action', asset_id=asset.id, action='delete') }}">Delete asset</a></li>{% endif %}
+  {% if not asset.history and not catalogue_active %}<li><a href="{{ url_for('asset_action', asset_id=asset.id, action='delete') }}">Delete asset</a></li>{% endif %}
 </ul>
 {{ actions_close() }}
 {% endcall %}
@@ -96,7 +97,7 @@
   <dt>Device class</dt><dd>{{ asset.device_class }}</dd>
   <dt>Sequence</dt><dd>{{ asset.sequence }}</dd>
   <dt>Serial number</dt><dd>{{ asset.serial_number or '—' }}</dd>
-  <dt>Location</dt><dd>{{ asset.location or '—' }}</dd>
+  {% if not catalogue_active %}<dt>Location</dt><dd>{{ asset.location or '—' }}</dd>{% endif %}
   <dt>Notes</dt><dd>{{ asset.notes or '—' }}</dd>
 </dl>
 {% endcall %}
@@ -167,7 +168,7 @@
   {% endif %}
   {% if action in ['created','edit'] %}
     <fieldset><legend>Descriptive details</legend><div class="editor-fields">
-    {% for field in fields %}
+    {% for field in fields if field != 'location' or not catalogue_active %}
     <label for="{{ field }}">{{ field|replace('_', ' ')|capitalize }}
       {% if field == 'notes' %}<textarea id="{{ field }}" name="{{ field }}">{{ values.get(field) or '' }}</textarea>
       {% else %}<input id="{{ field }}" name="{{ field }}" value="{{ values.get(field) or '' }}">{% endif %}

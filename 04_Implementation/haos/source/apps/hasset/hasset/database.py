@@ -14,7 +14,7 @@ from .asset_schema import SCHEMA_4
 from .entity_schema import SCHEMA_5
 from .excel_receipts import create_receipt_schema
 from .group_schema import rebuild_group_schema, verify_group_state
-from .migration_schema import PREPARED_SCHEMA_VERSION, create_migration_schema
+from .migration_schema import PREPARED_SCHEMA_VERSION, create_migration_schema, use_v2_expected_anchors
 
 from .observation_schema import create_observation_schema, extend_group_observation_schema
 from .reconciliation_schema import create_reconciliation_schema, extend_reconciliation_schema, verify_acceptance_roles
@@ -179,6 +179,8 @@ def _check_model_schema(db, version):
             create_staged_catalogue_schema(reference)
         if version >= PREPARED_SCHEMA_VERSION:
             create_migration_schema(reference)
+            if table_is_activated(db):
+                use_v2_expected_anchors(reference)
         expected = [row[0] for row in reference.execute(query)]
     if [row[0] for row in db.execute(query)] != expected:
         raise DatabaseError(f"Unexpected schema {version} database layout")
@@ -535,6 +537,12 @@ def verify_migration_preparation(db):
     if record is None or record["initialized_at"] != _read_marker(db):
         raise DatabaseError("Migration preparation evidence does not match this database")
     return record
+
+
+def table_is_activated(db):
+    return bool(db.execute(
+        "SELECT name FROM sqlite_schema WHERE type='table' AND name='catalogue_activation'"
+    ).fetchone() and db.execute("SELECT 1 FROM catalogue_activation WHERE id=1").fetchone())
 
 
 @contextmanager

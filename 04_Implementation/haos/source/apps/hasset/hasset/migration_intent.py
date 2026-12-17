@@ -43,7 +43,8 @@ def _parse_intent(intent):
             raise ValueError
         if any(not isinstance(value, str) for row in selections for value in (row.asset, *row.integrations)):
             raise ValueError
-        if any(not isinstance(value, str) for row in survivors for value in asdict(row).values()):
+        if any(not isinstance(value, str) for row in survivors for value in (row.asset, row.definition, row.entity, row.integration)
+               or row.reason is not None and (not isinstance(row.reason, str) or not row.reason.strip())):
             raise ValueError
     except (KeyError, AttributeError, TypeError, ValueError):
         raise ValidationError("Review the typed Integration, Model, Asset and survivor fields.") from None

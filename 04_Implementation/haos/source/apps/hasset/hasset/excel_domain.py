@@ -419,10 +419,20 @@ class WorkbookDomain:
             result = proposed.setdefault(owner, {"group": dict(group), "added": [], "removed": []})
             value = item.fields["Member"]
             if isinstance(value, EntityTarget):
-                entity = self.db.execute(
-                    "SELECT id FROM expected_entity_identities WHERE asset_id=? AND definition_id=?",
-                    (value.asset_id, value.definition_id),
-                ).fetchone()
+                from .database import table_is_activated
+
+                if table_is_activated(self.db):
+                    entity = self.db.execute("""SELECT id FROM staged_expected_entities
+                        WHERE asset_id=? AND definition_id=? AND concurrent=?
+                          AND (? IS NULL OR integration_id=?)""", (
+                        value.asset_id, value.definition_id, int(value.integration_id is not None),
+                        value.integration_id, value.integration_id,
+                    )).fetchone()
+                else:
+                    entity = self.db.execute(
+                        "SELECT id FROM expected_entity_identities WHERE asset_id=? AND definition_id=?",
+                        (value.asset_id, value.definition_id),
+                    ).fetchone()
                 value = entity["id"] if entity is not None else None
             kind = "group" if item.fields["Member Type"] == "Group" else "asset_entity"
             key = f"{kind}:{value}"

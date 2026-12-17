@@ -1,10 +1,12 @@
 """Migration decisions remain staged and use stable source and review identities."""
 
 from unittest import TestCase
+from unittest.mock import patch
 from uuid import uuid4
 
 from hasset.catalogue import ValidationError
-from hasset.database import connect
+from hasset.database import DatabaseError, connect, initialize, table_is_activated
+from hasset.migration_activation import activate_catalogue, preview_activation
 from hasset.migration_intent import latest_migration_intent, preview_migration_intent, save_migration_intent
 from hasset.migration_review import prepare_migration, review_migration
 import test_ha_discovery
@@ -78,3 +80,49 @@ class MigrationIntentTests(TestCase):
         self.assertEqual(review["effects"]["impacts"][0]["after"]["id"], self.expectation)
         self.assertTrue(review["effects"]["impacts"][0]["after"]["concurrent"])
         self.assertEqual(save_migration_intent(self.path, **proof), 2)
+
+    def test_concurrent_activation_failure_retry_and_relationship_continuity(self):
+        secondary = str(uuid4())
+        self.decision["integrations"].append({
+            "id": secondary, "code": "beta", "name": "Beta", "domain": "bridge",
+        })
+        model = self.decision["models"][0]
+        model["concurrent"] = True
+        model["integrations"].append(secondary)
+        model["cells"].append([self.row["definition_id"], secondary])
+        self.decision["selections"][0]["integrations"].append(secondary)
+        self.decision["survivors"] = [{
+            "asset": self.row["asset_id"], "definition": self.row["definition_id"],
+            "entity": self.expectation, "integration": self.integration,
+        }]
+        _, proof = self.preview(self.decision)
+        save_migration_intent(self.path, **proof)
+        reviewed = preview_activation(self.path)
+        command = dict(command=reviewed["command"], digest=reviewed["digest"], actor="synthetic")
+        before_bytes = self.path.read_bytes()
+        with patch("hasset.migration_activation._verify_target", side_effect=DatabaseError("failed after namespace writes")):
+            with self.assertRaisesRegex(DatabaseError, "failed after namespace writes"):
+                activate_catalogue(self.path, **command)
+        self.assertEqual(self.path.read_bytes(), before_bytes)
+        with connect(self.path) as db:
+            self.assertFalse(table_is_activated(db))
+        receipt = activate_catalogue(self.path, **command)
+        self.assertEqual(receipt, activate_catalogue(self.path, **command))
+        self.assertEqual(initialize(self.path), 12)
+        with connect(self.path) as db:
+            self.assertTrue(table_is_activated(db))
+            rows = db.execute("SELECT id,expected_entity_id FROM expected_entities ORDER BY expected_entity_id").fetchall()
+            self.assertEqual(len(rows), 2)
+            self.assertEqual(rows[0][0], self.expectation)
+            self.assertIn("_alpha", rows[0][1])
+            self.assertIn("_beta", rows[1][1])
+            self.assertEqual(db.execute("SELECT expected_entity_id FROM ha_entity_associations").fetchone()[0],
+                             self.expectation)
+
+    def test_activation_refuses_unresolved_inventory(self):
+        _, proof = self.preview({})
+        save_migration_intent(self.path, **proof)
+        before = self.path.read_bytes()
+        with self.assertRaisesRegex(ValidationError, "Every held legacy"):
+            preview_activation(self.path)
+        self.assertEqual(self.path.read_bytes(), before)

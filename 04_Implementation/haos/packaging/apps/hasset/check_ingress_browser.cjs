@@ -256,13 +256,15 @@ async function exerciseStaged(page, frame, post) {
 async function exercise(browser, mode, scheme, host, scenario = "legacy") {
   const bulkPages = scenario === "bulk";
   const staged = scenario === "staged";
+  const migration = scenario === "migration";
   const fixture = spawn(process.env.ASTV_PY, [
     "-B", "-u", path.join(__dirname, "ingress_browser_fixture.py"),
     mode, scheme, process.env.ASTV_CERT, process.env.ASTV_KEY, host,
   ], {
     stdio: ["ignore", "pipe", "inherit"],
     env: bulkPages ? {...process.env, ASTV_BULK_PAGE_CASE: "1"}
-      : staged ? {...process.env, ASTV_STAGED_CASE: "1"} : process.env,
+      : staged ? {...process.env, ASTV_STAGED_CASE: "1"}
+      : migration ? {...process.env, ASTV_MIGRATION_CASE: "1"} : process.env,
   });
   let context;
   const lines = readline.createInterface({ input: fixture.stdout });
@@ -338,6 +340,41 @@ async function exercise(browser, mode, scheme, host, scenario = "legacy") {
     };
     if (bulkPages) return await exerciseBulkPages(frame, openSection, post);
     if (staged) return await exerciseStaged(page, frame, post);
+    if (migration) {
+      const engine = browser.browserType().name();
+      const evidenceDir = process.env.ASTV_STAGED_EVIDENCE;
+      await frame.getByRole("heading", {name: "Catalogue migration preflight"}).waitFor();
+      await frame.getByText("Database integrity", {exact: true}).waitFor();
+      if (evidenceDir) {
+        await mkdir(evidenceDir, {recursive: true});
+        await page.locator('iframe[title="HAsset"]').screenshot({
+          path: path.join(evidenceDir, `${engine}-migration-desktop.png`),
+        });
+      }
+      await frame.getByRole("link", {name: "Review migration preparation"}).click();
+      await frame.getByRole("checkbox", {name: /verified the matching/}).check();
+      assert.equal((await post("/catalogue-migration/prepare",
+        () => frame.getByRole("button", {name: "Confirm preparation"}).press("Enter"))).status(), 303);
+      await frame.getByRole("link", {name: "Review catalogue intent", exact: true}).click();
+      await frame.getByRole("textbox", {name: "Reason", exact: true}).fill("Synthetic activation");
+      assert.equal((await post("/catalogue-migration/intent",
+        () => frame.getByRole("button", {name: "Preview migration impact"}).press("Enter"))).status(), 200);
+      assert.equal((await post("/catalogue-migration/intent/confirm",
+        () => frame.getByRole("button", {name: "Save reviewed intent"}).press("Enter"))).status(), 303);
+      await frame.getByRole("link", {name: /Check the saved activation inventory/}).click();
+      await page.setViewportSize({width: 390, height: 850});
+      await fitFixtureFrame();
+      await frame.getByRole("link", {name: "Review activation confirmation"}).click();
+      await frame.getByRole("checkbox", {name: /Activate the reviewed catalogue/}).check();
+      if (evidenceDir) await page.locator('iframe[title="HAsset"]').screenshot({
+        path: path.join(evidenceDir, `${engine}-activation-narrow.png`),
+      });
+      assert.equal((await post("/catalogue-migration/activate",
+        () => frame.getByRole("button", {name: "Confirm catalogue activation"}).press("Enter"))).status(), 303);
+      await frame.getByText("Catalogue v2 is active.", {exact: true}).waitFor();
+      assert.equal(await frame.getByText("Isolated fixture", {exact: false}).count(), 0);
+      return "authenticated preflight, preparation, intent review and narrow activation";
+    }
     if (scheme === "https" && mode === "core-policy" && process.env.ASTV_BASELINE !== "1") {
       const catalogue = nav.locator("summary").filter({ hasText: "Catalogue" });
       const main = frame.getByRole("main");
@@ -1007,6 +1044,7 @@ async function exercise(browser, mode, scheme, host, scenario = "legacy") {
       if (process.env.ASTV_BASELINE !== "1") {
         console.log(`${name} HTTPS bulk pages: ${await exercise(browser, "core-policy", "https", lanHost || "127.0.0.1", "bulk")}`);
         console.log(`${name} HTTPS staged inspection: ${await exercise(browser, "core-policy", "https", lanHost || "127.0.0.1", "staged")}`);
+        console.log(`${name} HTTPS migration: ${await exercise(browser, "core-policy", "https", lanHost || "127.0.0.1", "migration")}`);
       }
     } finally {
       await browser.close();
