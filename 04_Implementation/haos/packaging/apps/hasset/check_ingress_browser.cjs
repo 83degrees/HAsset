@@ -472,19 +472,42 @@ async function exercise(browser, mode, scheme, host, scenario = "legacy") {
       await capture("intent-identities-desktop", section(/^sensormaker1_001 ·/));
       await capture("intent-links-desktop", section("Confirmed Device and Entity links"));
       await capture("intent-acceptance-desktop", section("Acceptance dispositions"));
+      await context.addCookies([{
+        name: "hasset_settings", value: "synthetic-legacy-cookie", domain: host, path: "/",
+        secure: true, httpOnly: true, sameSite: "Strict",
+      }]);
       const otherPage = await context.newPage();
+      otherPage.setDefaultTimeout(8000);
       await otherPage.goto(`${origin}/second`);
       const other = otherPage.frameLocator('iframe[title="HAsset"]');
-      await other.getByLabel("Code", {exact: true}).fill("other");
+      await other.locator('input[name="code"]').fill("other");
       await other.getByLabel("Display name", {exact: true}).fill("Other App Controller");
+      const otherForm = other.locator("form#form");
+      const foreignForm = frame.locator('form[action$="/intent/confirm"]');
+      const proof = await foreignForm.evaluate(form => Object.fromEntries(new FormData(form)));
+      const [rejected, status] = await Promise.all([
+        nextLine().then(JSON.parse),
+        otherForm.evaluate(async (form, proof) => {
+          const prefix = location.pathname.split("/settings/")[0];
+          const fields = new URLSearchParams({...proof, _csrf: new FormData(form).get("_csrf")});
+          const response = await fetch(`${prefix}/settings/catalogue-migration/intent/confirm`, {
+            method: "POST", body: fields, redirect: "error",
+          });
+          return response.status;
+        }, proof),
+      ]);
+      assert.equal(status, 409);
+      assert.equal(rejected.status, 409);
       const [otherWrite] = await Promise.all([
         nextLine().then(JSON.parse),
         other.getByRole("button", {name: "Save", exact: true}).click(),
       ]);
       assert.equal(otherWrite.status, 303);
       assert.equal(otherWrite.session_cookie, true);
-      await other.getByText("Other App Controller", {exact: true}).waitFor();
-      const scoped = (await context.cookies()).filter(cookie => cookie.name === "hasset_ingress");
+      await other.getByRole("row").filter({hasText: "Other App Controller"}).waitFor();
+      const cookies = await context.cookies();
+      assert(cookies.some(cookie => cookie.name === "hasset_settings" && cookie.path === "/"));
+      const scoped = cookies.filter(cookie => cookie.name === "hasset_ingress");
       assert.deepEqual(scoped.map(cookie => cookie.path).sort(),
         ["/api/hassio_ingress/fixture", "/api/hassio_ingress/fixture-second"]);
       assert(scoped.every(cookie => cookie.secure && cookie.httpOnly && cookie.sameSite === "Strict"));
@@ -527,7 +550,7 @@ async function exercise(browser, mode, scheme, host, scenario = "legacy") {
       await check("Concurrent entity — Synthetic bridge").waitFor();
       assert(await check("Concurrent entity — Synthetic bridge").isChecked());
       await capture("active-matrix-narrow", frame.getByRole("region", {name: "Scrollable Definition applicability matrix"}));
-      return "aged guided save, isolated same-origin App writes, keyboard matrices, exclusive and concurrent selection, survivor, retirement, saved revision and atomic activation";
+      return "aged guided save, isolated same-origin App writes and cross-App proof rejection, keyboard matrices, exclusive and concurrent selection, survivor, retirement, saved revision and atomic activation";
     }
     if (scheme === "https" && mode === "core-policy" && process.env.ASTV_BASELINE !== "1") {
       const catalogue = nav.locator("summary").filter({ hasText: "Catalogue" });

@@ -461,7 +461,7 @@ class EntityTests(unittest.TestCase):
         confirm = dict(_csrf=csrf, preview=token)
         confirm_route = "/entity-impact/confirm"
         self.assertEqual(post(confirm_route, dict(confirm, preview=token + "a")).status_code, 409)
-        self.assertEqual(post(confirm_route, confirm, identity="other").status_code, 409)
+        self.assertEqual(post(confirm_route, confirm, identity="other").status_code, 403)
         self.assertEqual(post(confirm_route, confirm, session=app.test_client()).status_code, 403)
         restarted = create_app({}, database_path=self.path).test_client()
         self.assertEqual(post(confirm_route, confirm, session=restarted).status_code, 403)

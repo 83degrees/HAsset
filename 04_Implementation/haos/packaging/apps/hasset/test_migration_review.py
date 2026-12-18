@@ -157,7 +157,7 @@ class MigrationReviewTests(TestCase):
         action = url + "/prepare"
         other = dict(user, **{"X-Remote-User-ID": "different-user"})
         self.assertEqual(client.post(action, data=dict(fields, backup_verified="yes"),
-                                     headers=other, environ_overrides=peer).status_code, 400)
+                                     headers=other, environ_overrides=peer).status_code, 403)
         self.assertEqual(client.post(action, data=fields, headers=user, environ_overrides=peer).status_code, 409)
         self.assertEqual(initialize(self.path), 11)
         fields["backup_verified"] = "yes"
