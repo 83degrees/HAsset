@@ -27,7 +27,7 @@ from hasset.migration_intent import preview_migration_intent, save_migration_int
 from hasset.migration_review import prepare_migration, review_migration
 from hasset.staged_association import Workspace, confirm
 from hasset.staged_reconciliation import _Comparison
-from hasset.web import create_app
+from ingress_test_client import create_app
 import test_ha_discovery
 
 

@@ -7,7 +7,7 @@ from hasset.ha_client import CaptureError, CoreReads, GroupEvidence, _group_meta
 from hasset.ha_projection import collect_consistent
 from hasset.reconciliation import findings_view, group_name
 from hasset.reconciliation_acceptances import action_preview, commit_action
-from hasset.web import create_app
+from ingress_test_client import create_app
 
 from ha_registry_fixture import TaggedRegistry
 import test_reported_groups

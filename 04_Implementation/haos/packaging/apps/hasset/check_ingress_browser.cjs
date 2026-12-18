@@ -404,6 +404,9 @@ async function exercise(browser, mode, scheme, host, scenario = "legacy") {
       const preparation = await post("/catalogue-migration/prepare",
         () => frame.getByRole("button", {name: "Confirm preparation"}).press("Enter"));
       assert.equal(preparation.status(), 303, await preparation.text());
+      const advance = async seconds => assert.equal((await context.request.get(
+        `${origin}/fixture-clock/${seconds}`)).status(), 204);
+      await advance(241);
       await frame.getByRole("link", {name: "Review catalogue intent", exact: true}).click();
       await integration("Synthetic lights", "lights", "lights");
       await integration("Synthetic bridge", "bridge", "bridge");
@@ -463,12 +466,54 @@ async function exercise(browser, mode, scheme, host, scenario = "legacy") {
         await submit(button("Preview migration impact"));
       }
       const save = () => submit(button("Save reviewed intent"), `${endpoint}/confirm`, 303);
+      await advance(692);
       await preview("Synthetic activation");
       await showConsequences();
       await capture("intent-identities-desktop", section(/^sensormaker1_001 ·/));
       await capture("intent-links-desktop", section("Confirmed Device and Entity links"));
       await capture("intent-acceptance-desktop", section("Acceptance dispositions"));
+      await context.addCookies([{
+        name: "hasset_settings", value: "synthetic-legacy-cookie", domain: host, path: "/",
+        secure: true, httpOnly: true, sameSite: "Strict",
+      }]);
+      const otherPage = await context.newPage();
+      otherPage.setDefaultTimeout(8000);
+      await otherPage.goto(`${origin}/second`);
+      const other = otherPage.frameLocator('iframe[title="HAsset"]');
+      await other.locator('input[name="code"]').fill("other");
+      await other.getByLabel("Display name", {exact: true}).fill("Other App Controller");
+      const otherForm = other.locator("form#form");
+      const foreignForm = frame.locator('form[action$="/intent/confirm"]');
+      const proof = await foreignForm.evaluate(form => Object.fromEntries(new FormData(form)));
+      const [rejected, status] = await Promise.all([
+        nextLine().then(JSON.parse),
+        otherForm.evaluate(async (form, proof) => {
+          const prefix = location.pathname.split("/settings/")[0];
+          const fields = new URLSearchParams({...proof, _csrf: new FormData(form).get("_csrf")});
+          const response = await fetch(`${prefix}/settings/catalogue-migration/intent/confirm`, {
+            method: "POST", body: fields, redirect: "error",
+          });
+          return response.status;
+        }, proof),
+      ]);
+      assert.equal(status, 409);
+      assert.equal(rejected.status, 409);
+      const [otherWrite] = await Promise.all([
+        nextLine().then(JSON.parse),
+        other.getByRole("button", {name: "Save", exact: true}).click(),
+      ]);
+      assert.equal(otherWrite.status, 303);
+      assert.equal(otherWrite.session_cookie, true);
+      await other.getByRole("row").filter({hasText: "Other App Controller"}).waitFor();
+      const cookies = await context.cookies();
+      assert(cookies.some(cookie => cookie.name === "hasset_settings" && cookie.path === "/"));
+      const scoped = cookies.filter(cookie => cookie.name === "hasset_ingress");
+      assert.deepEqual(scoped.map(cookie => cookie.path).sort(),
+        ["/api/hassio_ingress/fixture", "/api/hassio_ingress/fixture-second"]);
+      assert(scoped.every(cookie => cookie.secure && cookie.httpOnly && cookie.sameSite === "Strict"));
+      await advance(909);
       await save();
+      await otherPage.close();
       await reloadFixtureFrame();
       await frame.getByRole("link", {name: "Review catalogue intent", exact: true}).click();
       await step("Identity survivors");
@@ -505,7 +550,7 @@ async function exercise(browser, mode, scheme, host, scenario = "legacy") {
       await check("Concurrent entity — Synthetic bridge").waitFor();
       assert(await check("Concurrent entity — Synthetic bridge").isChecked());
       await capture("active-matrix-narrow", frame.getByRole("region", {name: "Scrollable Definition applicability matrix"}));
-      return "guided preparation, keyboard matrices, exclusive and concurrent selection, ambiguous evidence, survivor, retirement, named consequences, saved revision and atomic activation";
+      return "aged guided save, isolated same-origin App writes and cross-App proof rejection, keyboard matrices, exclusive and concurrent selection, survivor, retirement, saved revision and atomic activation";
     }
     if (scheme === "https" && mode === "core-policy" && process.env.ASTV_BASELINE !== "1") {
       const catalogue = nav.locator("summary").filter({ hasText: "Catalogue" });
@@ -553,7 +598,7 @@ async function exercise(browser, mode, scheme, host, scenario = "legacy") {
     await form.getByRole("textbox", { name: "Display name" }).fill("Original fixture");
     const settingsUrl = new URL("/api/hassio_ingress/fixture/settings/controllers", origin).href;
     const hasStoredSessionCookie = (await context.cookies(settingsUrl))
-      .some(cookie => cookie.name === "hasset_settings" && cookie.secure);
+      .some(cookie => ["hasset_ingress", "hasset_settings"].includes(cookie.name) && cookie.secure);
     const save = () => form.getByRole("button", { name: "Save", exact: true }).click();
     const response = await post("/controllers/save", save);
     const hasSessionCookie = response.evidence.session_cookie;

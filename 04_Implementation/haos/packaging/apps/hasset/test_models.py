@@ -12,7 +12,7 @@ from hasset.assets import AssetCatalogue
 from hasset.catalogue import Catalogue, ValidationError
 from hasset.database import SCHEMA_VERSION, DatabaseError, METADATA_SCHEMA, SCHEMA_2, connect, initialize
 from hasset.models import ModelCatalogue, canonical_decimal, render_number
-from hasset.web import create_app
+from ingress_test_client import create_app
 from hasset.entities import EntityCatalogue
 
 
@@ -635,7 +635,7 @@ class ModelWebTests(unittest.TestCase):
         self.assertEqual(preview.status_code, 200)
         protected(preview)
         artifact = {"_csrf": csrf, "preview": hidden(preview, "preview")}
-        self.assertEqual(request("POST", "/models/confirm", artifact, "other-user").status_code, 409)
+        self.assertEqual(request("POST", "/models/confirm", artifact, "other-user").status_code, 403)
         signed_data, signature = artifact["preview"].rsplit(".", 1)
         changed_signature = ("B" if signature[0] == "A" else "A") + signature[1:]
         self.assertEqual(request("POST", "/models/confirm", {

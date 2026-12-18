@@ -454,6 +454,43 @@ test "$(store_operation fingerprint-schema-ten-rows)" = "$accepted_rows10"
 stop_app
 echo "Explicit preparation and paired recovery retained the populated beta.3 catalogue."
 
+staged_fingerprint() {
+    docker exec "$container" python -c '
+from hashlib import sha256
+from hasset.database import DATABASE_PATH, read_snapshot
+with read_snapshot(DATABASE_PATH) as db:
+    assert db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+    assert db.execute("PRAGMA foreign_key_check").fetchone() is None
+    assert db.execute("PRAGMA user_version").fetchone()[0] == 12
+    assert db.execute("SELECT count(*) FROM catalogue_migration_reviews").fetchone()[0] == 1
+    assert not db.execute("SELECT 1 FROM catalogue_activation").fetchone()
+    print(sha256("\n".join(db.iterdump()).encode()).hexdigest())
+'
+}
+
+start_app hasset-schema12-staged-check "$staged_prepared"
+test "$(check_ingress 172.30.32.2 hasset-schema12-staged-check allowed 12)" = "$accepted_marker10"
+docker exec "$container" python -c '
+from uuid import uuid4
+from hasset.database import DATABASE_PATH
+from hasset.migration_intent import latest_migration_intent, preview_migration_intent, save_migration_intent
+intent = latest_migration_intent(DATABASE_PATH)
+command, reason = str(uuid4()), "Synthetic staged review before candidate update"
+_, digest = preview_migration_intent(DATABASE_PATH, command=command, reason=reason, intent=intent)
+save_migration_intent(DATABASE_PATH, command=command, reason=reason, intent=intent, digest=digest,
+                      reviewed_by="synthetic")
+'
+staged_review="$(staged_fingerprint)"
+stop_app
+start_app hasset-check "$staged_prepared"
+test "$(check_ingress 172.30.32.2 hasset-check allowed 12)" = "$accepted_marker10"
+test "$(staged_fingerprint)" = "$staged_review"
+docker restart -t 45 "$container"
+test "$(check_ingress 172.30.32.2 hasset-check allowed 12)" = "$accepted_marker10"
+test "$(staged_fingerprint)" = "$staged_review"
+stop_app
+echo "Updating and restarting the corrected candidate preserved the staged beta.4 review and catalogue."
+
 seed_schema1 "$failed10" >/dev/null
 docker run --rm --user 10001:10001 \
     --mount "type=volume,source=$failed10,target=/data" \

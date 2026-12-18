@@ -14,7 +14,7 @@ from hasset.database import (
     initialize,
     prepare_database_file,
 )
-from hasset.web import create_app
+from ingress_test_client import create_app
 
 
 class DatabaseTests(unittest.TestCase):

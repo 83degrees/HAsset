@@ -13,7 +13,7 @@ from hasset.ha_refresh import begin_refresh, fail_refresh
 from hasset.ha_registers import edit_scope
 from hasset.migration_review import prepare_migration, review_migration
 from hasset.observation_continuity import declare_break, preview_break
-from hasset.web import create_app
+from ingress_test_client import create_app
 from legacy_fixture import drop_empty_staging_tables
 import test_ha_discovery
 
@@ -157,7 +157,7 @@ class MigrationReviewTests(TestCase):
         action = url + "/prepare"
         other = dict(user, **{"X-Remote-User-ID": "different-user"})
         self.assertEqual(client.post(action, data=dict(fields, backup_verified="yes"),
-                                     headers=other, environ_overrides=peer).status_code, 400)
+                                     headers=other, environ_overrides=peer).status_code, 403)
         self.assertEqual(client.post(action, data=fields, headers=user, environ_overrides=peer).status_code, 409)
         self.assertEqual(initialize(self.path), 11)
         fields["backup_verified"] = "yes"

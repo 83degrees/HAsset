@@ -27,7 +27,7 @@ from hasset.observation_continuity import ContinuityPreviewChanged, declare_brea
 from hasset.overview import overview
 from hasset.reconciliation import findings_view
 from hasset.reconciliation_acceptances import FindingChanged, action_preview, commit_action
-from hasset.web import create_app
+from ingress_test_client import create_app
 import test_entities
 
 
