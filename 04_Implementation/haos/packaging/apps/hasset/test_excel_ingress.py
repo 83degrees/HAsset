@@ -8,7 +8,7 @@ import unittest
 from hasset.database import connect, initialize
 from hasset.excel_format import CATALOGUE_HEADERS
 from hasset.excel_workbooks import read_catalogue, write_catalogue
-from hasset.web import create_app
+from ingress_test_client import create_app
 
 from test_excel_import import batch
 

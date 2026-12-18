@@ -3,6 +3,7 @@
 from collections.abc import Callable
 from dataclasses import asdict
 from datetime import UTC, datetime
+from hashlib import sha256
 import json
 from pathlib import Path
 from tempfile import gettempdir
@@ -12,6 +13,7 @@ import sqlite3
 from urllib.parse import urlsplit
 from uuid import uuid4
 from flask import Flask, abort, g, redirect, render_template, request, session, url_for
+from flask.sessions import SecureCookieSessionInterface
 from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 from werkzeug.wrappers import Response
 from .asset_routes import register_asset_routes
@@ -65,17 +67,35 @@ class Ingress:
         return self.application(environ, start_response)
 
 
+class IngressSessions(SecureCookieSessionInterface):
+    def get_cookie_path(self, app):
+        # Ingress has already validated and installed the trusted script root.
+        return request.script_root
+
+    def open_session(self, app, request):
+        current = super().open_session(app, request)
+        if current and current.get("_context") != session_context(request):
+            return self.session_class()
+        return current
+
+
+def session_context(request):
+    key = f"{request.script_root}\0{request.headers['X-Remote-User-ID']}"
+    return sha256(key.encode()).hexdigest()
+
+
 def create_app(build=None, *, database_path: Path = DATABASE_PATH, staged_fixture=False):
     if staged_fixture and build is None:
         raise ValueError("Staged views require an explicit fixture build.")
     app = Flask(__name__)
     app.wsgi_app = Ingress(app.wsgi_app)
+    app.session_interface = IngressSessions()
     app.secret_key = secrets.token_bytes(32)
     app.config.update(
         SESSION_COOKIE_SECURE=True,
         SESSION_COOKIE_HTTPONLY=True,
         SESSION_COOKIE_SAMESITE="Strict",
-        SESSION_COOKIE_NAME="hasset_settings",
+        SESSION_COOKIE_NAME="hasset_ingress",
         MAX_CONTENT_LENGTH=128 * 1024,
         PERMANENT_SESSION_LIFETIME=900,
     )
@@ -98,6 +118,7 @@ def create_app(build=None, *, database_path: Path = DATABASE_PATH, staged_fixtur
         if not token:
             token = secrets.token_urlsafe(32)
             session["_csrf"] = token
+            session["_context"] = session_context(request)
         return token
 
     def load_confirmation(signer):
@@ -121,6 +142,9 @@ def create_app(build=None, *, database_path: Path = DATABASE_PATH, staged_fixtur
             or not supplied.isascii()
             or not secrets.compare_digest(supplied, session.get("_csrf", ""))
         ):
+            if request.endpoint in {"catalogue_migration_intent", "catalogue_migration_intent_confirm"}:
+                abort(403, description="The form expired. Reopen the migration editor from Settings and review again. "
+                      "No pending decisions were saved by this request.")
             abort(403, description="The form expired. Reload the page and try again.")
     def check_origin():
         for header in ("Origin", "Referer"):

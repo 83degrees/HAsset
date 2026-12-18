@@ -16,6 +16,7 @@ from hasset.database import initialize
 from hasset.web import create_app
 
 PREFIX = "/api/hassio_ingress/fixture"
+SECOND_PREFIX = "/api/hassio_ingress/fixture-second"
 initial_editor = "" if os.environ.get("ASTV_BASELINE") == "1" else "/new"
 PRIVATE_NETWORKS = tuple(
     map(IPv4Network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
@@ -170,6 +171,18 @@ def main(mode, scheme, cert, key, browser_host="127.0.0.1"):
                                 selections=tuple(Selection(asset, (lights.id,)) for asset in assets)))
         if migration:
             seed_migration_decisions(db)
+            from itsdangerous import TimestampSigner
+            from hasset import intent_routes
+
+            # Advance only synthetic application time, never the browser's
+            # cookie handling or the authentication/confirmation code.
+            elapsed = 0
+            fixture_time = 1_800_000_000
+            TimestampSigner.get_timestamp = lambda _: fixture_time + elapsed
+            intent_routes.time = lambda: fixture_time + elapsed
+            other_db = db.with_name("second.sqlite3")
+            initialize(other_db)
+            second_app = create_app({}, database_path=other_db)
         app = create_app({}, database_path=db, staged_fixture=staged)
         first_page = ("/staged/assets" if staged else "/settings/catalogue-migration" if migration
                       else f"/settings/controllers{initial_editor}")
@@ -177,6 +190,8 @@ def main(mode, scheme, cert, key, browser_host="127.0.0.1"):
         def backend(environ, start):
             # Model a connection from Supervisor; the fixture never sends HA requests.
             environ["REMOTE_ADDR"] = "172.30.32.2"
+            if migration and environ["HTTP_X_INGRESS_PATH"] == SECOND_PREFIX:
+                return second_app(environ, start)
             return app(environ, start)
 
         with start_background(backend) as app_server:
@@ -194,6 +209,7 @@ def main(mode, scheme, cert, key, browser_host="127.0.0.1"):
             with start_background(supervisor) as supervisor_server:
 
                 def core(environ, start):
+                    nonlocal elapsed
                     if environ["REMOTE_ADDR"] != browser_host:
                         start("403 Forbidden", [])
                         return [b""]
@@ -203,12 +219,20 @@ def main(mode, scheme, cert, key, browser_host="127.0.0.1"):
                         return [
                             f'<iframe title="HAsset" src="{PREFIX}{first_page}"></iframe>'.encode()
                         ]
-                    if not path.startswith(PREFIX + "/"):
+                    if migration and path == "/second":
+                        start("200 OK", [("Content-Type", "text/html")])
+                        return [f'<iframe title="HAsset" src="{SECOND_PREFIX}/settings/controllers/new"></iframe>'.encode()]
+                    if migration and path.startswith("/fixture-clock/"):
+                        elapsed = int(path.rsplit("/", 1)[-1])
+                        start("204 No Content", [])
+                        return [b""]
+                    prefix = SECOND_PREFIX if migration and path.startswith(SECOND_PREFIX + "/") else PREFIX
+                    if not path.startswith(prefix + "/"):
                         start("404 Not Found", [])
                         return [b""]
                     host = environ["HTTP_HOST"]
                     headers = {
-                        "x-ingress-path": PREFIX,
+                        "x-ingress-path": prefix,
                         "x-forwarded-host": environ.get("HTTP_X_FORWARDED_HOST")
                         or host,
                         "x-forwarded-proto": environ.get("HTTP_X_FORWARDED_PROTO")
@@ -222,14 +246,14 @@ def main(mode, scheme, cert, key, browser_host="127.0.0.1"):
                     supplied_origin = environ.get("HTTP_ORIGIN")
                     supplied_referrer = environ.get("HTTP_REFERER")
                     cookie_sent = any(
-                        entry.strip().startswith("hasset_settings=")
+                        entry.strip().startswith(("hasset_ingress=", "hasset_settings="))
                         for entry in environ.get("HTTP_COOKIE", "").split(";")
                     )
                     origin_class = ("same-origin" if supplied_origin == origin else
                                     "null" if supplied_origin == "null" else "unexpected")
                     referrer_class = ("none" if not supplied_referrer else
                                       "origin" if supplied_referrer == origin + "/" else
-                                      "ingress" if supplied_referrer.startswith(origin + PREFIX + "/") else "other")
+                                      "ingress" if supplied_referrer.startswith(origin + prefix + "/") else "other")
 
                     def fixture_evidence(status, response_headers):
                         # Record the actual outer hop without trusting browser
@@ -237,7 +261,7 @@ def main(mode, scheme, cert, key, browser_host="127.0.0.1"):
                         if (environ["REQUEST_METHOD"] == "POST"
                                 and not path.endswith("/editor-identifier")):
                             print(json.dumps({
-                                "path": path[len(PREFIX):],
+                                "path": path[len(prefix):],
                                 "status": int(status.partition(" ")[0]),
                                 "session_cookie": cookie_sent,
                                 "origin": origin_class,
@@ -249,7 +273,7 @@ def main(mode, scheme, cert, key, browser_host="127.0.0.1"):
                         supervisor_server.server_port,
                         environ,
                         fixture_evidence,
-                        path=path[len(PREFIX) :],
+                        path=path[len(prefix) :],
                         add=headers,
                         referrer_policy={
                             "origin-only": "origin",

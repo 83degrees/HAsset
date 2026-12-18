@@ -1,8 +1,9 @@
 """Authenticated guided intent routes shared by migration and operational editing."""
 
+from time import time
 from uuid import uuid4
 
-from flask import abort, redirect, render_template, request, url_for
+from flask import abort, redirect, render_template, request, session, url_for
 from itsdangerous import BadSignature, URLSafeTimedSerializer
 
 from .active_catalogue_intent import confirm_active_intent, preview_active_intent, read_intent
@@ -11,6 +12,8 @@ from .database import PREPARED_SCHEMA_VERSION, read_snapshot, table_is_activated
 from .intent_editor import STEPS, edit_intent, editor_view
 from .migration_intent import latest_migration_intent, preview_migration_intent, save_migration_intent
 from .migration_review import _source_digest
+
+DRAFT_LIFETIME = 1800
 
 
 def register_intent_routes(app, path, page_context, completed, load_confirmation, sign_context):
@@ -27,10 +30,18 @@ def register_intent_routes(app, path, page_context, completed, load_confirmation
             if expired:
                 raise BadSignature("expired review")
             return payload
-        bound = signer.loads(request.form.get(field, ""), max_age=1800)
+        bound = signer.loads(request.form.get(field, ""), max_age=DRAFT_LIFETIME)
         if sign_context(bound["preview"]) != bound:
             raise BadSignature("binding mismatch")
         return bound["preview"]
+
+    def read_draft(migration):
+        draft = read(draft_signer, "draft")
+        if draft["mode"] != migration:
+            raise BadSignature("draft mode mismatch")
+        if migration and not 0 <= time() - draft["opened_at"] <= DRAFT_LIFETIME:
+            raise BadSignature("guided draft expired")
+        return draft
 
     def browse(migration, *, error=None, code=200):
         endpoint = "catalogue_migration_intent" if migration else "catalogue_active_intent"
@@ -43,6 +54,8 @@ def register_intent_routes(app, path, page_context, completed, load_confirmation
         saved = latest_migration_intent(path) if migration else read_intent(path)
         baseline = _source_digest(saved)
         draft = {"mode": migration, "baseline": baseline, "intent": saved, "reason": ""}
+        if migration:
+            draft["opened_at"] = time()
         step, focus = "integrations", ""
         for name, section in (("asset", "assets"), ("model", "models"), ("integration", "integrations")):
             if request.args.get(name):
@@ -51,10 +64,10 @@ def register_intent_routes(app, path, page_context, completed, load_confirmation
         review, proof = None, None
         if request.method == "POST":
             try:
-                draft = read(draft_signer, "draft")
+                draft = read_draft(migration)
             except BadSignature:
                 abort(409, description="The draft expired. Reopen the editor to resume saved decisions.")
-            if draft["mode"] != migration or draft["baseline"] != baseline:
+            if draft["baseline"] != baseline:
                 abort(409, description="The saved decisions changed. Reopen the editor and review the latest intent.")
             step = request.form.get("step", "")
             focus = request.form.get("focus", "")[:100]
@@ -80,6 +93,10 @@ def register_intent_routes(app, path, page_context, completed, load_confirmation
                                                   "draft": _source_digest(draft)})
             except ValidationError as exc:
                 error, code = str(exc), 422
+            if migration and error is None and (action in {"open", "edit", "preview"} or action.startswith("step:")):
+                # Renew the unchanged CSRF session only after the write guard and
+                # this bounded, session-bound migration draft have both passed.
+                session.modified = True
         view = editor_view(path, draft["intent"], migration=migration, step=step, focus=focus)
         return render_template("guided_catalogue_intent.html", **page_context(
             "Review catalogue intent" if migration else "Catalogue Integration intent",
@@ -90,8 +107,8 @@ def register_intent_routes(app, path, page_context, completed, load_confirmation
 
     def confirm(migration):
         try:
-            proof, draft = read(review_signer), read(draft_signer, "draft")
-            if proof["mode"] != migration or draft["mode"] != migration or proof["draft"] != _source_digest(draft):
+            proof, draft = read(review_signer), read_draft(migration)
+            if proof["mode"] != migration or proof["draft"] != _source_digest(draft):
                 raise BadSignature("draft mismatch")
         except BadSignature:
             abort(409, description="This intent review expired or changed. Open a new preview.")

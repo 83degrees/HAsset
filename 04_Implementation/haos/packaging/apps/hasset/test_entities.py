@@ -16,7 +16,7 @@ from hasset.database import SCHEMA_VERSION, DatabaseError, connect, initialize
 from hasset.entities import EntityCatalogue
 from hasset.entity_impact import finish_entities, stage_entities
 from hasset.entity_schema import SCHEMA_5
-from hasset.web import create_app
+from ingress_test_client import create_app
 from legacy_fixture import drop_empty_observation_tables
 import test_assets
 

@@ -12,7 +12,7 @@ from hasset.assets import AssetCatalogue
 from hasset.catalogue import Catalogue, ValidationError
 from hasset.database import SCHEMA_VERSION, DatabaseError, METADATA_SCHEMA, SCHEMA_2, connect, initialize
 from hasset.models import ModelCatalogue, canonical_decimal, render_number
-from hasset.web import create_app
+from ingress_test_client import create_app
 from hasset.entities import EntityCatalogue
 
 

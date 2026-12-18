@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 
 from hasset.database import SCHEMA_VERSION, DatabaseError, initialize
-from hasset.web import create_app
+from ingress_test_client import create_app
 
 
 class TestDatabase(unittest.TestCase):
@@ -150,7 +150,7 @@ class TestIngress(unittest.TestCase):
         wrong_user = self.client.post(
             path, data=proof, headers=other, environ_overrides=peer
         )
-        self.assertEqual(wrong_user.status_code, 400)
+        self.assertEqual(wrong_user.status_code, 403)
         wrong_origin = self.client.post(
             path, data=proof, headers={**self.headers, "Origin": "https://other.example"},
             environ_overrides=peer,

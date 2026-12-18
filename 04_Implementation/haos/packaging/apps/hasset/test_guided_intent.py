@@ -4,16 +4,99 @@ import re
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
+from unittest.mock import patch
 from uuid import uuid4
 
+from itsdangerous import TimestampSigner
 from bulk_page_fixture import seed_bulk_page_fixture
 from ingress_browser_fixture import seed_migration_decisions
+from hasset.catalogue import Catalogue
 from hasset.database import connect, initialize
 from hasset.migration_review import prepare_migration, review_migration
-from hasset.web import create_app
+from ingress_test_client import create_app
 
 
 class GuidedIntentTests(TestCase):
+    def test_guided_confirmation_fails_closed_and_restarts_on_a_fresh_review(self):
+        with TemporaryDirectory() as temp:
+            path = Path(temp) / "synthetic.sqlite"
+            initialize(path)
+            prepare_migration(path, command=str(uuid4()), source_digest=review_migration(path)["digest"],
+                              prepared_by="synthetic")
+            self.now = 1_800_000_000
+            with (patch.object(TimestampSigner, "get_timestamp", lambda _: self.now),
+                  patch("hasset.intent_routes.time", lambda: self.now)):
+                self.exercise_invalid_confirmations(path)
+
+    def exercise_invalid_confirmations(self, path):
+        base = "/settings/catalogue-migration"
+        intent = base + "/intent"
+        confirm = intent + "/confirm"
+        prefix = "/api/hassio_ingress/synthetic"
+        headers = {"X-Ingress-Path": prefix, "X-Remote-User-ID": "synthetic"}
+        ingress = dict(headers=headers, base_url="https://fixture.invalid",
+                       environ_overrides={"REMOTE_ADDR": "172.30.32.2"})
+        app = create_app({}, database_path=path)
+        client = app.test_client()
+
+        def fields(response, *names):
+            self.assertEqual(response.status_code, 200)
+            return {name: re.search(fr'name="{name}" value="([^"]+)"', response.text)[1] for name in names}
+
+        def open_review():
+            editor = client.get(intent, **ingress)
+            return fields(editor, "_csrf", "draft")
+
+        def preview(draft):
+            response = client.post(intent, data=dict(draft, step="review", action="preview",
+                                                     reason="Synthetic guard checks"), **ingress)
+            return fields(response, "_csrf", "draft", "preview")
+
+        def status(form, expected, **options):
+            response = client.post(confirm, data=form, **(ingress | options))
+            self.assertEqual(response.status_code, expected)
+            with connect(path) as db:
+                self.assertEqual(db.execute("SELECT count(*) FROM catalogue_migration_reviews").fetchone()[0], 0)
+                self.assertEqual(db.execute("SELECT count(*) FROM catalogue_activation").fetchone()[0], 0)
+            return response
+
+        proof = preview(open_review())
+        status({key: proof[key] for key in ("draft", "preview")}, 403)
+        status(dict(proof, _csrf="invalid"), 403)
+        status(dict(proof, preview=proof["preview"] + "!"), 409)
+        status(proof, 403, headers=headers | {"Origin": "https://other.invalid"})
+        status(proof, 403, headers=headers | {"X-Remote-User-ID": "someone-else"})
+        other = ingress | {"headers": headers | {"X-Ingress-Path": prefix + "-other"}}
+        other_form = fields(client.get(intent, **other), "_csrf")
+        status(proof | other_form, 409, **other)
+        self.now += 601
+        status(proof, 409)
+        self.now += 300
+        self.assertIn("Reopen the migration editor", status(proof, 403).text)
+        status(proof | fields(client.get(intent, **ingress), "_csrf"), 409)
+
+        draft = open_review()
+        for increment in (600, 600, 599):
+            self.now += increment
+            draft = preview(draft)
+        self.now += 2
+        status(draft, 409)
+
+        proof = preview(open_review())
+        Catalogue(path).save_register("domains", {"code": "auditfixture", "display_name": "Synthetic change"})
+        status(proof, 409)
+        proof = preview(open_review())
+        # A new App instance changing the in-memory signing key rejects the
+        # old browser form while leaving the schema and saved state alone.
+        app.wsgi_app = create_app({}, database_path=path).wsgi_app
+        status(proof, 403)
+        fresh = preview(open_review())
+        self.assertEqual(client.post(confirm, data=fresh, **ingress).status_code, 303)
+        with connect(path) as db:
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 12)
+            self.assertEqual(db.execute("SELECT count(*) FROM catalogue_migration_reviews").fetchone()[0], 1)
+            self.assertEqual(db.execute("SELECT count(*) FROM catalogue_activation").fetchone()[0], 0)
+
     def test_migration_forms_bind_named_consequences_and_preserve_legacy_until_activation(self):
         with TemporaryDirectory() as temp:
             path = Path(temp) / "synthetic.sqlite"
@@ -22,7 +105,10 @@ class GuidedIntentTests(TestCase):
             seed_migration_decisions(path)
             prepare_migration(path, command=str(uuid4()), source_digest=review_migration(path)["digest"],
                               prepared_by="synthetic")
-            self.exercise_guide(path)
+            self.now = 1_800_000_000
+            with (patch.object(TimestampSigner, "get_timestamp", lambda _: self.now),
+                  patch("hasset.intent_routes.time", lambda: self.now)):
+                self.exercise_guide(path)
 
     def exercise_guide(self, path):
         base = "/settings/catalogue-migration"
@@ -30,6 +116,8 @@ class GuidedIntentTests(TestCase):
         ingress = dict(headers={"X-Ingress-Path": "/api/hassio_ingress/synthetic", "X-Remote-User-ID": "synthetic"},
                        environ_overrides={"REMOTE_ADDR": "172.30.32.2"})
         client = create_app({}, database_path=path).test_client()
+        self.assertEqual(client.get(base, **ingress).status_code, 200)
+        self.now += 241
         response = client.get(intent, **ingress)
         self.assertEqual(response.status_code, 200)
 
@@ -92,11 +180,13 @@ class GuidedIntentTests(TestCase):
         post("open", record=held)
         post("edit", focus=held, approve="yes", retirement_reason="Synthetic review")
         post("step:review")
+        self.now += 451
         post("preview", reason="Synthetic guided migration")
         for expected in ("Retired, ID reserved", "Synthetic migration Group", "Obsolete", "Recorded operands",
                          "Link retained on the same identity."):
             self.assertIn(expected, response.text)
         proof = token("preview")
+        self.now += 217
         draft = post("confirm", endpoint=intent + "/confirm", status=303, preview=proof)
         response = client.get(intent, **ingress)
         post("step:retirements")
@@ -108,3 +198,7 @@ class GuidedIntentTests(TestCase):
         self.assertEqual(activation.status_code, 200)
         self.assertIn("Confirm catalogue activation", activation.text)
         self.assertIn("Synthetic migration Group", activation.text)
+        restarted = create_app({}, database_path=path).test_client()
+        after = restarted.get(base + "/activation-inventory", **ingress)
+        self.assertEqual(after.status_code, 200)
+        self.assertIn("Saved catalogue intent review 1", after.text)

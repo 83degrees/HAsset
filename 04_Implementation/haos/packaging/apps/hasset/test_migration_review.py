@@ -13,7 +13,7 @@ from hasset.ha_refresh import begin_refresh, fail_refresh
 from hasset.ha_registers import edit_scope
 from hasset.migration_review import prepare_migration, review_migration
 from hasset.observation_continuity import declare_break, preview_break
-from hasset.web import create_app
+from ingress_test_client import create_app
 from legacy_fixture import drop_empty_staging_tables
 import test_ha_discovery
 

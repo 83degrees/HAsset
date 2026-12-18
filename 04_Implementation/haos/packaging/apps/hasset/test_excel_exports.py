@@ -16,7 +16,7 @@ from hasset.excel_catalogue_export import export_catalogue
 from hasset.excel_workbooks import read_catalogue
 from hasset.ha_projection import collect_consistent
 from hasset.ha_refresh import begin_refresh, publish_refresh
-from hasset.web import create_app
+from ingress_test_client import create_app
 
 
 def named_rows(workbook, sheet):

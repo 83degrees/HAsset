@@ -13,7 +13,7 @@ from hasset.database import connect
 from hasset.entity_impact import finish_entities, plan_entities, stage_entities, verify_entities
 from hasset.group_impact import GROUP_ROWS, render_group, stage_groups
 from hasset.groups import GroupCatalogue
-from hasset.web import create_app
+from ingress_test_client import create_app
 import test_entities
 
 
