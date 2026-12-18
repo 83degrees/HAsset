@@ -33,13 +33,12 @@ def seed(path):
             "kind": "membership", "group_id": group, "revision": groups.get(group)["revision"],
             "members": [f"asset_entity:{entity}"],
         }))
-        asset = fixture.fixture.rows()[0]["asset_id"]
+        expected = review_migration(fixture.path)["expectations"][0]
         commit_association(preview_association({
             "kind": "devices", "action": "create", "observation_id": fixture.row("devices", "child")["id"],
-            "target_kind": "asset", "target_id": asset,
+            "target_kind": "asset", "target_id": expected["asset_id"],
         }, fixture.path), fixture.path)
         source = review_migration(fixture.path)
-        expected = source["expectations"][0]
         prepare_migration(fixture.path, command=str(uuid4()), source_digest=source["digest"],
                           prepared_by="synthetic")
         integration = str(uuid4())
