@@ -492,7 +492,9 @@ test "$(staged_fingerprint)" = "$staged_review"
 stop_app
 echo "Updating and restarting the corrected candidate preserved the staged beta.4 review and catalogue."
 
-restore_copy "$staged_prepared" "$active_compat"
+start_app hasset-schema12-active-check "$active_compat"
+test -n "$(check_ingress 172.30.32.2 hasset-schema12-active-check allowed 11)"
+stop_app
 docker run --rm --user 10001:10001 \
     --mount "type=volume,source=$active_compat,target=/data" \
     --mount "type=bind,source=$checks,target=/checks,readonly" \

@@ -398,8 +398,9 @@ async function exercise(browser, mode, scheme, host, scenario = "legacy") {
       }
       await frame.getByRole("heading", {name: "Catalogue migration preflight"}).waitFor();
       await frame.getByText("Database integrity", {exact: true}).waitFor();
-      const migrationStatus = mode => frame.getByText(`Catalogue mode is ${mode}`);
-      await migrationStatus("legacy").waitFor();
+      const migrationStatus = mode => frame.getByText(`Catalogue mode is ${mode}.`, {exact: true});
+      await frame.getByText("Catalogue mode is legacy. Migration preparation has not been confirmed.",
+        {exact: true}).waitFor();
       await frame.getByRole("heading", {name: "Legacy expectations"}).waitFor();
       assert.equal(await frame.getByRole("link", {name: "Review catalogue intent", exact: true}).count(), 0);
       await capture("migration-preflight-legacy");
@@ -552,7 +553,7 @@ async function exercise(browser, mode, scheme, host, scenario = "legacy") {
       await frame.getByText("Catalogue v2 is active.", {exact: true}).waitFor();
       assert.equal(await frame.getByText("Isolated fixture", {exact: false}).count(), 0);
       await reloadFixtureFrame();
-      await migrationStatus("active.").waitFor();
+      await migrationStatus("active").waitFor();
       await frame.getByText(/Prepared from schema/).waitFor();
       await frame.getByText("Source inventory", {exact: true}).waitFor();
       await frame.getByRole("link", {name: "Excel interchange and active Analysis v2"}).waitFor();
