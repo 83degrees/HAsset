@@ -49,6 +49,8 @@ def main() -> None:
                 assert b"Catalogue mode is staged" in body and b"Download staging Analysis v2" in body
             else:
                 assert b"Catalogue mode is active." in body and b"View active catalogue Assets" in body
+                assert b"Historical migration preparation." in body and b"Current database schema" in body
+                assert b"Current database table inventory" in body and b"Current Expected Entity records" in body
                 assert b"Download staging Analysis v2" not in body and b"Review catalogue intent" not in body
         status, body = request("/catalogue/reconciliation" if mode else "/reconciliation", HEADERS)
         assert status == 200 and b"<h1>Reconciliation</h1>" in body

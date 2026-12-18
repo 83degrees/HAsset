@@ -105,10 +105,14 @@ class TargetRuntimeTests(TestCase):
         client = create_app({"version": "synthetic"}, database_path=self.path).test_client()
         page = client.get(base + "?prepare=1", **ingress)
         self.assertEqual(page.status_code, 200)
-        for label in ("Catalogue mode is active.", "Prepared from schema", "Source inventory",
-                      "Legacy expectations", "View active catalogue Assets", "Excel interchange and active Analysis v2"):
+        for label in ("Catalogue mode is active.", "<dt>Current database schema</dt><dd>12</dd>",
+                      "Historical migration preparation.", "Current database table inventory",
+                      "Current Expected Entity records", "Evidence comes from currently retained Home Assistant observations.",
+                      "View active catalogue Assets", "Excel interchange and active Analysis v2"):
             self.assertIn(label, page.text)
-        for label in ("Catalogue mode is staged", "Download staging Analysis v2", "Review catalogue intent",
+        self.assertRegex(page.text, r"Historical migration preparation\. Prepared from schema\s+11 at .+\.")
+        for label in ("<dt>Source schema</dt>", "Source inventory", "Legacy expectations",
+                      "Catalogue mode is staged", "Download staging Analysis v2", "Review catalogue intent",
                       "Review migration preparation", "Confirm migration preparation", "Confirm catalogue activation"):
             self.assertNotIn(label, page.text)
         for route, target in (("/intent", "/catalogue/intent"), ("/activation-inventory?confirm=1", "/catalogue/assets")):

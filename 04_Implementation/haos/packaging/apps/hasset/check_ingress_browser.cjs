@@ -401,7 +401,12 @@ async function exercise(browser, mode, scheme, host, scenario = "legacy") {
       const migrationStatus = mode => frame.getByText(`Catalogue mode is ${mode}.`, {exact: true});
       await frame.getByText("Catalogue mode is legacy. Migration preparation has not been confirmed.",
         {exact: true}).waitFor();
-      await frame.getByRole("heading", {name: "Legacy expectations"}).waitFor();
+      const legacyPreflightLabels = async () => {
+        await frame.getByText("Source schema", {exact: true}).waitFor();
+        await frame.getByText("Source inventory", {exact: true}).waitFor();
+        await frame.getByRole("heading", {name: "Legacy expectations"}).waitFor();
+      };
+      await legacyPreflightLabels();
       assert.equal(await frame.getByRole("link", {name: "Review catalogue intent", exact: true}).count(), 0);
       await capture("migration-preflight-legacy");
       await frame.getByRole("link", {name: "Review migration preparation"}).click();
@@ -412,7 +417,9 @@ async function exercise(browser, mode, scheme, host, scenario = "legacy") {
       await migrationStatus("staged").waitFor();
       await button("Download staging Analysis v2").waitFor();
       assert.equal(await frame.getByRole("link", {name: "View active catalogue Assets"}).count(), 0);
-      await capture("migration-preflight-staged-narrow");
+      await legacyPreflightLabels();
+      await frame.getByText(/^Prepared from schema \d+ at /).waitFor();
+      await capture("migration-preflight-staged-desktop");
       const advance = async seconds => assert.equal((await context.request.get(
         `${origin}/fixture-clock/${seconds}`)).status(), 204);
       await advance(241);
@@ -554,8 +561,14 @@ async function exercise(browser, mode, scheme, host, scenario = "legacy") {
       assert.equal(await frame.getByText("Isolated fixture", {exact: false}).count(), 0);
       await reloadFixtureFrame();
       await migrationStatus("active").waitFor();
-      await frame.getByText(/Prepared from schema/).waitFor();
-      await frame.getByText("Source inventory", {exact: true}).waitFor();
+      await frame.getByText("Current database schema", {exact: true}).waitFor();
+      await frame.getByText(/^Historical migration preparation\. Prepared from schema \d+ at /).waitFor();
+      await frame.getByText("Current database table inventory", {exact: true}).waitFor();
+      await frame.getByRole("heading", {name: "Current Expected Entity records", exact: true}).waitFor();
+      await frame.getByText("Evidence comes from currently retained Home Assistant observations.", {exact: false}).waitFor();
+      assert.equal(await frame.getByText("Source schema", {exact: true}).count(), 0);
+      assert.equal(await frame.getByText("Source inventory", {exact: true}).count(), 0);
+      assert.equal(await frame.getByRole("heading", {name: "Legacy expectations", exact: true}).count(), 0);
       await frame.getByRole("link", {name: "Excel interchange and active Analysis v2"}).waitFor();
       assert.equal(await button("Download staging Analysis v2").count(), 0);
       assert.equal(await frame.getByRole("link", {name: "Review catalogue intent", exact: true}).count(), 0);
