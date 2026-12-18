@@ -67,6 +67,7 @@ jobs:
           FAILED_SCHEMA_TEN: 5b6c3a94de4a4961ac871e8f8da1109a08c780c6
           ACCEPTED_SCHEMA_ELEVEN: 2620c53c4dabaf6b61a2ebc452fb70f8200aa179
           STAGED_SCHEMA_TWELVE: 887c458f33bad9b56b08db45b57ec3f5bcc630fb
+          ACTIVE_SCHEMA_TWELVE: 3fe02db33a35c384b99f1deb296386ff4a07838b
         run: |
           set -euo pipefail
           git fetch --no-tags --depth=1 origin "$FOUNDATION" "$FAILED_BETA" "$SCHEMA_TWO" "$SCHEMA_THREE" "$SCHEMA_FOUR" "$SCHEMA_FIVE" "$SCHEMA_SIX" "$SCHEMA_SEVEN" "$BETA_TWO" "$ACCEPTED_SCHEMA_SEVEN" "$ACCEPTED_SCHEMA_EIGHT" "$ACCEPTED_SCHEMA_NINE" "$ACCEPTED_SCHEMA_TEN" "$FAILED_SCHEMA_TEN" "$ACCEPTED_SCHEMA_ELEVEN" "$STAGED_SCHEMA_TWELVE"
@@ -92,6 +93,8 @@ jobs:
           build_fixture "$FAILED_SCHEMA_TEN" hasset-schema10-failed-check
           build_fixture "$ACCEPTED_SCHEMA_ELEVEN" hasset-schema11-accepted-check
           build_fixture "$STAGED_SCHEMA_TWELVE" hasset-schema12-staged-check
+          git fetch --no-tags --depth=1 origin "$ACTIVE_SCHEMA_TWELVE"
+          build_fixture "$ACTIVE_SCHEMA_TWELVE" hasset-schema12-active-check
           docker run --rm --entrypoint python hasset-schema10-failed-check -c '
           import json
           with open("/opt/hasset/build.json") as source:

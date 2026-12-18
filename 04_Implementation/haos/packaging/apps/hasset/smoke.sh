@@ -43,7 +43,8 @@ fresh=hasset-first-install
 staged_backup=hasset-schema11-backup
 staged_prepared=hasset-schema11-prepared
 staged_recovered=hasset-schema11-recovered
-staged_volumes=("$staged_backup" "$staged_prepared" "$staged_recovered")
+active_compat=hasset-schema12-activated
+staged_volumes=("$staged_backup" "$staged_prepared" "$staged_recovered" "$active_compat")
 
 cleanup() {
     docker logs "$container" || true
@@ -490,6 +491,31 @@ test "$(check_ingress 172.30.32.2 hasset-check allowed 12)" = "$accepted_marker1
 test "$(staged_fingerprint)" = "$staged_review"
 stop_app
 echo "Updating and restarting the corrected candidate preserved the staged beta.4 review and catalogue."
+
+restore_copy "$staged_prepared" "$active_compat"
+docker run --rm --user 10001:10001 \
+    --mount "type=volume,source=$active_compat,target=/data" \
+    --mount "type=bind,source=$checks,target=/checks,readonly" \
+    -e PYTHONPATH=/opt/hasset --entrypoint python hasset-schema12-active-check \
+    /checks/activated_mode_fixture.py seed /data/hasset/hasset.sqlite3
+
+activated_fingerprint() {
+    docker exec -i "$container" python - fingerprint /data/hasset/hasset.sqlite3 < "$checks/activated_mode_fixture.py"
+}
+
+start_app hasset-schema12-active-check "$active_compat"
+active_marker="$(check_ingress 172.30.32.2 hasset-schema12-active-check allowed 12 active-before)"
+test -n "$active_marker"
+active_fingerprint="$(activated_fingerprint)"
+stop_app
+start_app hasset-check "$active_compat"
+test "$(check_ingress 172.30.32.2 hasset-check allowed 12 active-after)" = "$active_marker"
+test "$(activated_fingerprint)" = "$active_fingerprint"
+docker restart -t 45 "$container"
+test "$(check_ingress 172.30.32.2 hasset-check allowed 12 active-after)" = "$active_marker"
+test "$(activated_fingerprint)" = "$active_fingerprint"
+stop_app
+echo "Reproduced the staged label on activated beta.5; corrected update and restart preserved the receipt, database and typed Analysis continuity."
 
 seed_schema1 "$failed10" >/dev/null
 docker run --rm --user 10001:10001 \

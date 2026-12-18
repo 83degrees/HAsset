@@ -166,6 +166,9 @@ class MigrationReviewTests(TestCase):
         self.assertEqual(initialize(self.path), 12)
         verify = client.get(url, headers=user, environ_overrides=peer)
         self.assertIn("Catalogue mode is staged", verify.text)
+        self.assertIn("Download staging Analysis v2", verify.text)
+        self.assertIn("Review catalogue intent", verify.text)
+        self.assertNotIn("View active catalogue Assets", verify.text)
         diagnostics = client.get("/diagnostics", headers=user, environ_overrides=peer)
         self.assertEqual(diagnostics.json["schema_version"], 12)
 

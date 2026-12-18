@@ -37,7 +37,20 @@ def main() -> None:
             assert datetime.fromisoformat(initialized_at).utcoffset() == timedelta(0)
             assert diagnostics == {**json.load(identity), "schema_version": schema_version}
         assert request("/diagnostics", {"X-Ingress-Path": PREFIX})[0] == 403
-        status, body = request("/reconciliation", HEADERS)
+        mode = sys.argv[3] if len(sys.argv) > 3 else None
+        if mode:
+            base = "/settings/catalogue-migration"
+            status, body = request(base, HEADERS)
+            assert status == 200 and b"Prepared from schema" in body and b"Verified" in body
+            assert request(base + "/intent", HEADERS)[0] == 303
+            assert request(base + "/activation-inventory", HEADERS)[0] == 303
+            assert request("/catalogue/assets", HEADERS)[0] == 200
+            if mode == "active-before":
+                assert b"Catalogue mode is staged" in body and b"Download staging Analysis v2" in body
+            else:
+                assert b"Catalogue mode is active." in body and b"View active catalogue Assets" in body
+                assert b"Download staging Analysis v2" not in body and b"Review catalogue intent" not in body
+        status, body = request("/catalogue/reconciliation" if mode else "/reconciliation", HEADERS)
         assert status == 200 and b"<h1>Reconciliation</h1>" in body
         assert f'{PREFIX}/static/shell.css'.encode() in body
         assert request("/static/shell.css", HEADERS)[0] == 200
