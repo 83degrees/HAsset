@@ -93,10 +93,16 @@ def register_intent_routes(app, path, page_context, completed, load_confirmation
                                                   "draft": _source_digest(draft)})
             except ValidationError as exc:
                 error, code = str(exc), 422
-            if migration and error is None and (action in {"open", "edit", "preview"} or action.startswith("step:")):
+            if migration and error is None and (
+                action in {"open", "edit"} or action.startswith("step:") or proof is not None
+            ):
                 # Renew the unchanged CSRF session only after the write guard and
                 # this bounded, session-bound migration draft have both passed.
                 session.modified = True
+        elif migration and request.method == "GET":
+            # Opening the staged editor starts the draft with a full inactivity
+            # window, even if the authenticated browser arrived with an old cookie.
+            session.modified = True
         view = editor_view(path, draft["intent"], migration=migration, step=step, focus=focus)
         return render_template("guided_catalogue_intent.html", **page_context(
             "Review catalogue intent" if migration else "Catalogue Integration intent",

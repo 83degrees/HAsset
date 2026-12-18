@@ -60,7 +60,12 @@ class GuidedIntentTests(TestCase):
                 self.assertEqual(db.execute("SELECT count(*) FROM catalogue_activation").fetchone()[0], 0)
             return response
 
-        proof = preview(open_review())
+        old_session = fields(client.get("/settings/controllers/new", **ingress), "_csrf")
+        self.now += 899
+        opened = open_review()
+        self.assertEqual(opened["_csrf"], old_session["_csrf"])
+        self.now += 2
+        proof = preview(opened)
         status({key: proof[key] for key in ("draft", "preview")}, 403)
         status(dict(proof, _csrf="invalid"), 403)
         status(dict(proof, preview=proof["preview"] + "!"), 409)
