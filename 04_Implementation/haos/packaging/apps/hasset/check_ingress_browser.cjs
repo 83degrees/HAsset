@@ -398,12 +398,28 @@ async function exercise(browser, mode, scheme, host, scenario = "legacy") {
       }
       await frame.getByRole("heading", {name: "Catalogue migration preflight"}).waitFor();
       await frame.getByText("Database integrity", {exact: true}).waitFor();
-      await capture("migration-preflight");
+      const migrationStatus = mode => frame.getByText(`Catalogue mode is ${mode}.`, {exact: true});
+      await frame.getByText("Catalogue mode is legacy. Migration preparation has not been confirmed.",
+        {exact: true}).waitFor();
+      const legacyPreflightLabels = async () => {
+        await frame.getByText("Source schema", {exact: true}).waitFor();
+        await frame.getByText("Source inventory", {exact: true}).waitFor();
+        await frame.getByRole("heading", {name: "Legacy expectations"}).waitFor();
+      };
+      await legacyPreflightLabels();
+      assert.equal(await frame.getByRole("link", {name: "Review catalogue intent", exact: true}).count(), 0);
+      await capture("migration-preflight-legacy");
       await frame.getByRole("link", {name: "Review migration preparation"}).click();
       await frame.getByRole("checkbox", {name: /verified the matching/}).check();
       const preparation = await post("/catalogue-migration/prepare",
         () => frame.getByRole("button", {name: "Confirm preparation"}).press("Enter"));
       assert.equal(preparation.status(), 303, await preparation.text());
+      await migrationStatus("staged").waitFor();
+      await button("Download staging Analysis v2").waitFor();
+      assert.equal(await frame.getByRole("link", {name: "View active catalogue Assets"}).count(), 0);
+      await legacyPreflightLabels();
+      await frame.getByText(/^Prepared from schema\s+\d+ at\b/).waitFor();
+      await capture("migration-preflight-staged-desktop");
       const advance = async seconds => assert.equal((await context.request.get(
         `${origin}/fixture-clock/${seconds}`)).status(), 204);
       await advance(241);
@@ -543,6 +559,30 @@ async function exercise(browser, mode, scheme, host, scenario = "legacy") {
         () => frame.getByRole("button", {name: "Confirm catalogue activation"}).press("Enter"))).status(), 303);
       await frame.getByText("Catalogue v2 is active.", {exact: true}).waitFor();
       assert.equal(await frame.getByText("Isolated fixture", {exact: false}).count(), 0);
+      await reloadFixtureFrame();
+      await migrationStatus("active").waitFor();
+      await frame.getByText("Current database schema", {exact: true}).waitFor();
+      await frame.getByText(/^Historical migration preparation\. Prepared from schema\s+\d+ at\b/).waitFor();
+      await frame.getByText("Current database table inventory", {exact: true}).waitFor();
+      await frame.getByRole("heading", {name: "Current Expected Entity records", exact: true}).waitFor();
+      await frame.getByText("Evidence comes from currently retained Home Assistant observations.", {exact: false}).waitFor();
+      assert.equal(await frame.getByText("Source schema", {exact: true}).count(), 0);
+      assert.equal(await frame.getByText("Source inventory", {exact: true}).count(), 0);
+      assert.equal(await frame.getByRole("heading", {name: "Legacy expectations", exact: true}).count(), 0);
+      await frame.getByRole("link", {name: "Excel interchange and active Analysis v2"}).waitFor();
+      assert.equal(await button("Download staging Analysis v2").count(), 0);
+      assert.equal(await frame.getByRole("link", {name: "Review catalogue intent", exact: true}).count(), 0);
+      assert.equal(await button("Confirm catalogue activation").count(), 0);
+      await capture("migration-preflight-active-narrow");
+      await page.setViewportSize({width: 1280, height: 900});
+      await fitFixtureFrame();
+      await capture("migration-preflight-active-desktop");
+      await frame.getByRole("link", {name: "View active catalogue Assets"}).click();
+      await frame.getByRole("heading", {name: "Assets", exact: true}).waitFor();
+      await openSection("Reconciliation");
+      await frame.getByRole("heading", {name: "Reconciliation", exact: true}).waitFor();
+      await page.setViewportSize({width: 390, height: 850});
+      await fitFixtureFrame();
       await openSection("Models", "Catalogue");
       await frame.getByRole("link", {name: "sensormaker2", exact: true}).click();
       await frame.getByRole("link", {name: "Edit Integration applicability"}).click();
@@ -550,7 +590,7 @@ async function exercise(browser, mode, scheme, host, scenario = "legacy") {
       await check("Concurrent entity — Synthetic bridge").waitFor();
       assert(await check("Concurrent entity — Synthetic bridge").isChecked());
       await capture("active-matrix-narrow", frame.getByRole("region", {name: "Scrollable Definition applicability matrix"}));
-      return "aged guided save, isolated same-origin App writes and cross-App proof rejection, keyboard matrices, exclusive and concurrent selection, survivor, retirement, saved revision and atomic activation";
+      return "legacy, staged and active preflight, aged guided save, isolated same-origin App writes and cross-App proof rejection, keyboard matrices, survivor, retirement, saved revision and atomic activation";
     }
     if (scheme === "https" && mode === "core-policy" && process.env.ASTV_BASELINE !== "1") {
       const catalogue = nav.locator("summary").filter({ hasText: "Catalogue" });

@@ -34,18 +34,26 @@
 {% if notice %}<p role="status" data-command-notice>{{ notice }}</p>{% endif %}
 {% if error %}<p role="alert" class="errors">{{ error }}</p>{% endif %}
 <dl class="record-fields">
-  <dt>Source schema</dt><dd>{{ review.schema }}</dd>
+  <dt>{{ 'Current database schema' if catalogue_active else 'Source schema' }}</dt><dd>{{ review.schema }}</dd>
   <dt>Database integrity</dt><dd>Verified</dd>
   <dt>HA identity epoch</dt><dd>{{ review.epoch }}</dd>
   <dt>Last successful capture</dt><dd>{{ review.freshness|capitalize if review.freshness else 'Unavailable' }}</dd>
 </dl>
+{% if review.preparation %}
+  <p>{% if catalogue_active %}Historical migration preparation. {% endif %}Prepared from schema
+    {{ review.preparation.schema_version }} at {{ review.preparation.prepared_at|display_time }}.</p>
+{% endif %}
+{% if catalogue_active %}
+  <p>Catalogue mode is active.</p>
+  <p><a href="{{ url_for('staged_assets') }}">View active catalogue Assets</a> ·
+    <a href="{{ url_for('excel_interchange') }}">Excel interchange and active Analysis v2</a></p>
+{% else %}
+<p>Catalogue mode is {{ 'staged' if review.preparation else 'legacy. Migration preparation has not been confirmed' }}.</p>
 <form method="post" action="{{ url_for('excel_staging_analysis') }}">
   <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
   <button>Download staging Analysis v2</button>
 </form>
 {% if review.preparation %}
-  <p>Prepared from schema {{ review.preparation.schema_version }} at
-    {{ review.preparation.prepared_at|display_time }}. Catalogue mode is staged.</p>
   <p><a href="{{ url_for('catalogue_migration_intent') }}">Review catalogue intent</a></p>
 {% elif proof %}
   <h2>Confirm migration preparation</h2>
@@ -63,8 +71,9 @@
 {% else %}
   <p><a href="{{ url_for('catalogue_migration_review',prepare=1) }}">Review migration preparation</a></p>
 {% endif %}
+{% endif %}
 <details>
-  <summary>Source inventory</summary>
+  <summary>{{ 'Current database table inventory' if catalogue_active else 'Source inventory' }}</summary>
   <div class="table-wrap">
     <table>
       <thead><tr><th>Table</th><th>Records</th></tr></thead>
@@ -74,8 +83,9 @@
     </table>
   </div>
 </details>
-<h2>Legacy expectations</h2>
-<p>{{ total }} records. Review the evidence before choosing intended Integrations or changing an identifier.</p>
+<h2>{{ 'Current Expected Entity records' if catalogue_active else 'Legacy expectations' }}</h2>
+<p>{{ total }} records. {% if catalogue_active %}Evidence comes from currently retained Home Assistant observations.
+  {% else %}Review the evidence before choosing intended Integrations or changing an identifier.{% endif %}</p>
 <div class="table-wrap">
   <table>
     <thead><tr><th>Asset</th><th>Expected Entity</th><th>Definition evidence</th><th>Asset evidence</th></tr></thead>
@@ -103,11 +113,11 @@
           {{ provenance(asset.evidence) }}
         </td>
       </tr>
-    {% else %}<tr><td colspan="4">No legacy expectations.</td></tr>{% endfor %}</tbody>
+    {% else %}<tr><td colspan="4">{{ 'No current Expected Entity records.' if catalogue_active else 'No legacy expectations.' }}</td></tr>{% endfor %}</tbody>
   </table>
 </div>
 {% if pages > 1 %}
-<nav aria-label="Legacy expectation pages">
+<nav aria-label="{{ 'Current Expected Entity pages' if catalogue_active else 'Legacy expectation pages' }}">
   {% if page > 1 %}<a href="{{ url_for('catalogue_migration_review',page=page-1) }}">Previous</a>{% endif %}
   <span>Page {{ page }} of {{ pages }}</span>
   {% if page < pages %}<a href="{{ url_for('catalogue_migration_review',page=page+1) }}">Next</a>{% endif %}

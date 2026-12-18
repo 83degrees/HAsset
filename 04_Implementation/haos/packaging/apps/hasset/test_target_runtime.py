@@ -2,6 +2,7 @@
 
 from contextlib import closing
 from dataclasses import asdict, replace
+from io import BytesIO
 import re
 from types import SimpleNamespace
 from unittest import TestCase
@@ -91,6 +92,44 @@ class TargetRuntimeTests(TestCase):
         self.assertEqual(client.get("/reconciliation", **ingress).status_code, 303)
         with self.assertRaises(ImportPreviewChanged):
             commit_stage(self.path, legacy, lambda: None)
+
+    def test_active_preflight_preserves_history_and_uses_only_current_routes(self):
+        self.activate()
+        prefix = "/api/hassio_ingress/synthetic"
+        ingress = dict(headers={"X-Ingress-Path": prefix, "X-Remote-User-ID": "synthetic"},
+                       environ_overrides={"REMOTE_ADDR": "172.30.32.2"})
+        base = "/settings/catalogue-migration"
+        with read_snapshot(self.path) as db:
+            before = tuple(db.iterdump())
+            self.assertEqual(db.execute("SELECT id, review_revision FROM catalogue_activation").fetchall()[0][:], (1, 1))
+        client = create_app({"version": "synthetic"}, database_path=self.path).test_client()
+        page = client.get(base + "?prepare=1", **ingress)
+        self.assertEqual(page.status_code, 200)
+        for label in ("Catalogue mode is active.", "<dt>Current database schema</dt><dd>12</dd>",
+                      "Historical migration preparation.", "Current database table inventory",
+                      "Current Expected Entity records", "Evidence comes from currently retained Home Assistant observations.",
+                      "View active catalogue Assets", "Excel interchange and active Analysis v2"):
+            self.assertIn(label, page.text)
+        self.assertRegex(page.text, r"Historical migration preparation\. Prepared from schema\s+11 at .+\.")
+        for label in ("<dt>Source schema</dt>", "Source inventory", "Legacy expectations",
+                      "Catalogue mode is staged", "Download staging Analysis v2", "Review catalogue intent",
+                      "Review migration preparation", "Confirm migration preparation", "Confirm catalogue activation"):
+            self.assertNotIn(label, page.text)
+        for route, target in (("/intent", "/catalogue/intent"), ("/activation-inventory?confirm=1", "/catalogue/assets")):
+            reply = client.get(base + route, **ingress)
+            self.assertEqual(reply.status_code, 303)
+            self.assertEqual(reply.location, prefix + target)
+        excel = client.get("/settings/excel", **ingress)
+        csrf = re.search(r'name="_csrf" value="([^"]+)"', excel.text)[1]
+        self.assertEqual(client.post("/settings/excel/staging-analysis", data={"_csrf": csrf}, **ingress).status_code, 422)
+        self.assertEqual(client.post(base + "/activate", data={"_csrf": csrf}, **ingress).status_code, 400)
+        download = client.post("/settings/excel/analysis", data={"_csrf": csrf}, **ingress)
+        self.assertEqual(download.status_code, 200)
+        with closing(load_workbook(BytesIO(download.data), read_only=True)) as book:
+            snapshot = dict(book["Snapshot"].iter_rows(max_col=2, values_only=True))
+            self.assertEqual(snapshot["Catalogue Mode"], "activated")
+        with read_snapshot(self.path) as db:
+            self.assertEqual(tuple(db.iterdump()), before)
 
     def test_activated_workbook_roundtrip_and_mode(self):
         self.activate()

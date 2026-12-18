@@ -129,7 +129,9 @@ class MigrationReviewTests(TestCase):
         response = client.get(url, **ingress)
         self.assertEqual(response.status_code, 200)
         self.assertIn(b"Catalogue migration preflight", response.data)
-        self.assertIn(b"Source inventory", response.data)
+        for label in ("Source schema", "Source inventory", "Legacy expectations"):
+            self.assertIn(label, response.text)
+        self.assertNotIn("Historical migration preparation.", response.text)
         self.assertIn(b"lights", response.data)
         self.assertEqual(client.post(url, **ingress).status_code, 403)
         self.assertEqual(self.path.read_bytes(), before)
@@ -166,6 +168,13 @@ class MigrationReviewTests(TestCase):
         self.assertEqual(initialize(self.path), 12)
         verify = client.get(url, headers=user, environ_overrides=peer)
         self.assertIn("Catalogue mode is staged", verify.text)
+        for label in ("Source schema", "Source inventory", "Legacy expectations"):
+            self.assertIn(label, verify.text)
+        self.assertRegex(verify.text, r"Prepared from schema\s+11 at .+\.")
+        self.assertNotIn("Historical migration preparation.", verify.text)
+        self.assertIn("Download staging Analysis v2", verify.text)
+        self.assertIn("Review catalogue intent", verify.text)
+        self.assertNotIn("View active catalogue Assets", verify.text)
         diagnostics = client.get("/diagnostics", headers=user, environ_overrides=peer)
         self.assertEqual(diagnostics.json["schema_version"], 12)
 
