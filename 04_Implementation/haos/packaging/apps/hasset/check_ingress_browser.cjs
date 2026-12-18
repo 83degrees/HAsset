@@ -418,7 +418,7 @@ async function exercise(browser, mode, scheme, host, scenario = "legacy") {
       await button("Download staging Analysis v2").waitFor();
       assert.equal(await frame.getByRole("link", {name: "View active catalogue Assets"}).count(), 0);
       await legacyPreflightLabels();
-      await frame.getByText(/^Prepared from schema \d+ at /).waitFor();
+      await frame.getByText(/^Prepared from schema\s+\d+ at\b/).waitFor();
       await capture("migration-preflight-staged-desktop");
       const advance = async seconds => assert.equal((await context.request.get(
         `${origin}/fixture-clock/${seconds}`)).status(), 204);
@@ -562,7 +562,7 @@ async function exercise(browser, mode, scheme, host, scenario = "legacy") {
       await reloadFixtureFrame();
       await migrationStatus("active").waitFor();
       await frame.getByText("Current database schema", {exact: true}).waitFor();
-      await frame.getByText(/^Historical migration preparation\. Prepared from schema \d+ at /).waitFor();
+      await frame.getByText(/^Historical migration preparation\. Prepared from schema\s+\d+ at\b/).waitFor();
       await frame.getByText("Current database table inventory", {exact: true}).waitFor();
       await frame.getByRole("heading", {name: "Current Expected Entity records", exact: true}).waitFor();
       await frame.getByText("Evidence comes from currently retained Home Assistant observations.", {exact: false}).waitFor();
