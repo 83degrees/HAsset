@@ -1,0 +1,126 @@
+{% extends "shell.html" %}
+{% block document_policy %}
+<meta name="referrer" content="same-origin">
+{% endblock %}
+{% macro suggestion(summary, empty_message) %}
+  {% if summary.domain %}{{ summary.domain }} · Suggested
+  {% elif summary.status == 'ambiguous' %}Multiple domains · Review required
+  {% else %}{{ empty_message }}
+  {% endif %}
+{% endmacro %}
+{% macro provenance(evidence) %}
+  {% if evidence %}
+  <details>
+    <summary>Association evidence ({{ evidence|length }})</summary>
+    <ul>
+      {% for item in evidence %}
+      <li>
+        {{ item.domain or 'Domain unavailable' }}
+        {% if item.entry %} · {{ item.entry_title or item.entry }}{% endif %}
+        {% if item.attached_domain and item.attached_domain != item.domain %}
+        · Attached Device domain {{ item.attached_domain }}
+        {% endif %}
+        · Epoch {{ item.epoch }} · {{ item.status|capitalize }}
+        {% if item.reason %}<br>{{ item.reason }}{% endif %}
+        <br>Association <code>{{ item.association }}</code>
+      </li>
+      {% endfor %}
+    </ul>
+  </details>
+  {% endif %}
+{% endmacro %}
+{% block content %}
+<p><a href="{{ url_for('page', section='settings') }}">Settings</a></p>
+{% if notice %}<p role="status" data-command-notice>{{ notice }}</p>{% endif %}
+{% if error %}<p role="alert" class="errors">{{ error }}</p>{% endif %}
+<dl class="record-fields">
+  <dt>{{ 'Current database schema' if catalogue_active else 'Source schema' }}</dt><dd>{{ review.schema }}</dd>
+  <dt>Database integrity</dt><dd>Verified</dd>
+  <dt>HA identity epoch</dt><dd>{{ review.epoch }}</dd>
+  <dt>Last successful capture</dt><dd>{{ review.freshness|capitalize if review.freshness else 'Unavailable' }}</dd>
+</dl>
+{% if review.preparation %}
+  <p>{% if catalogue_active %}Historical migration preparation. {% endif %}Prepared from schema
+    {{ review.preparation.schema_version }} at {{ review.preparation.prepared_at|display_time }}.</p>
+{% endif %}
+{% if catalogue_active %}
+  <p>Catalogue mode is active.</p>
+  <p><a href="{{ url_for('staged_assets') }}">View active catalogue Assets</a> ·
+    <a href="{{ url_for('excel_interchange') }}">Excel interchange and active Analysis v2</a></p>
+{% else %}
+<p>Catalogue mode is {{ 'staged' if review.preparation else 'legacy. Migration preparation has not been confirmed' }}.</p>
+<form method="post" action="{{ url_for('excel_staging_analysis') }}">
+  <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+  <button>Download staging Analysis v2</button>
+</form>
+{% if review.preparation %}
+  <p><a href="{{ url_for('catalogue_migration_intent') }}">Review catalogue intent</a></p>
+{% elif proof %}
+  <h2>Confirm migration preparation</h2>
+  <p>Preparation adds migration review storage. Activation requires a separate review and confirmation.
+    To resume with the prior App after preparation, restore its matching HAsset-only cold backup.</p>
+  <form method="post" action="{{ url_for('catalogue_migration_prepare') }}">
+    <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+    <input type="hidden" name="preview" value="{{ proof }}">
+    <label class="check">
+      <input type="checkbox" name="backup_verified" value="yes" required>
+      I verified the matching HAsset-only cold backup and prior App candidate.
+    </label>
+    <button class="primary">Confirm preparation</button>
+  </form>
+{% else %}
+  <p><a href="{{ url_for('catalogue_migration_review',prepare=1) }}">Review migration preparation</a></p>
+{% endif %}
+{% endif %}
+<details>
+  <summary>{{ 'Current database table inventory' if catalogue_active else 'Source inventory' }}</summary>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Table</th><th>Records</th></tr></thead>
+      <tbody>{% for table, source in review.tables.items() %}
+        <tr><td data-label="Table">{{ table }}</td><td data-label="Records">{{ source.count }}</td></tr>
+      {% endfor %}</tbody>
+    </table>
+  </div>
+</details>
+<h2>{{ 'Current Expected Entity records' if catalogue_active else 'Legacy expectations' }}</h2>
+<p>{{ total }} records. {% if catalogue_active %}Evidence comes from currently retained Home Assistant observations.
+  {% else %}Review the evidence before choosing intended Integrations or changing an identifier.{% endif %}</p>
+<div class="table-wrap">
+  <table>
+    <thead><tr><th>Asset</th><th>Expected Entity</th><th>Definition evidence</th><th>Asset evidence</th></tr></thead>
+    <tbody>{% for row in rows %}
+      {% set definition = review.definitions[row.definition_id] %}
+      {% set asset = review.assets[row.asset_id] %}
+      <tr>
+        <td data-label="Asset">{{ row.asset_identifier }}</td>
+        <td data-label="Expected Entity">{{ row.identifier }} · {{ row.status|capitalize }}
+          <details>
+            <summary>Catalogue identities</summary>
+            <dl>
+              <dt>Model</dt><dd><code>{{ row.model_id }}</code></dd>
+              <dt>Asset</dt><dd><code>{{ row.asset_id }}</code></dd>
+              <dt>Definition</dt><dd><code>{{ row.definition_id }}</code></dd>
+              <dt>Expectation</dt><dd><code>{{ row.id }}</code></dd>
+            </dl>
+          </details>
+          {{ provenance(row.suggestion.evidence) }}
+        </td>
+        <td data-label="Definition evidence">{{ suggestion(definition, 'No comparable Entity link') }}
+          {{ provenance(definition.evidence) }}
+        </td>
+        <td data-label="Asset evidence">{{ suggestion(asset, 'No comparable Device or Entity link') }}
+          {{ provenance(asset.evidence) }}
+        </td>
+      </tr>
+    {% else %}<tr><td colspan="4">{{ 'No current Expected Entity records.' if catalogue_active else 'No legacy expectations.' }}</td></tr>{% endfor %}</tbody>
+  </table>
+</div>
+{% if pages > 1 %}
+<nav aria-label="{{ 'Current Expected Entity pages' if catalogue_active else 'Legacy expectation pages' }}">
+  {% if page > 1 %}<a href="{{ url_for('catalogue_migration_review',page=page-1) }}">Previous</a>{% endif %}
+  <span>Page {{ page }} of {{ pages }}</span>
+  {% if page < pages %}<a href="{{ url_for('catalogue_migration_review',page=page+1) }}">Next</a>{% endif %}
+</nav>
+{% endif %}
+{% endblock %}

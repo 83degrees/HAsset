@@ -24,3 +24,42 @@
   .staged-content label { display: flex; }
   .staged-list, .staged-tree { padding-inline-start: 1.2rem; }
 }
+.intent-matrix {
+  max-width: 100%;
+  overflow-x: auto;
+  margin-block: 1rem;
+}
+
+.intent-matrix table {
+  min-width: max-content;
+}
+
+.intent-matrix caption {
+  text-align: left;
+  font-weight: 600;
+  padding-block: .5rem;
+}
+
+.intent-matrix th small {
+  display: block;
+  font-weight: normal;
+}
+
+.intent-matrix th,
+.intent-matrix td {
+  min-width: 8rem;
+}
+
+.intent-record-picker select {
+  max-width: 100%;
+}
+
+.intent-matrix-hint {
+  display: none;
+}
+
+@media (max-width: 42rem) {
+  .intent-matrix-hint {
+    display: block;
+  }
+}

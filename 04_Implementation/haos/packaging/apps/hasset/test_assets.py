@@ -13,7 +13,7 @@ from hasset.assets import AssetCatalogue, MAX_SEQUENCE, parse_sequence
 from hasset.catalogue import Catalogue, ValidationError
 from hasset.database import SCHEMA_VERSION, DatabaseError, connect, initialize
 from hasset.models import ModelCatalogue
-from hasset.web import create_app
+from ingress_test_client import create_app
 from legacy_fixture import drop_empty_observation_tables
 
 
@@ -385,7 +385,7 @@ class AssetTests(unittest.TestCase):
         early_policy(preview)
         token = field(preview, "preview")
         self.assertEqual(post("/assets/confirm", {"_csrf": csrf, "preview": token + "a"}).status_code, 409)
-        self.assertEqual(post("/assets/confirm", {"_csrf": csrf, "preview": token}, user="other").status_code, 409)
+        self.assertEqual(post("/assets/confirm", {"_csrf": csrf, "preview": token}, user="other").status_code, 403)
         now = time.time()
         with patch("itsdangerous.timed.time.time", return_value=now + 601):
             expired = post("/assets/confirm", {"_csrf": csrf, "preview": token})

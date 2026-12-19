@@ -256,13 +256,15 @@ async function exerciseStaged(page, frame, post) {
 async function exercise(browser, mode, scheme, host, scenario = "legacy") {
   const bulkPages = scenario === "bulk";
   const staged = scenario === "staged";
+  const migration = scenario === "migration";
   const fixture = spawn(process.env.ASTV_PY, [
     "-B", "-u", path.join(__dirname, "ingress_browser_fixture.py"),
     mode, scheme, process.env.ASTV_CERT, process.env.ASTV_KEY, host,
   ], {
     stdio: ["ignore", "pipe", "inherit"],
     env: bulkPages ? {...process.env, ASTV_BULK_PAGE_CASE: "1"}
-      : staged ? {...process.env, ASTV_STAGED_CASE: "1"} : process.env,
+      : staged ? {...process.env, ASTV_STAGED_CASE: "1"}
+      : migration ? {...process.env, ASTV_MIGRATION_CASE: "1"} : process.env,
   });
   let context;
   const lines = readline.createInterface({ input: fixture.stdout });
@@ -283,7 +285,7 @@ async function exercise(browser, mode, scheme, host, scenario = "legacy") {
     }
   };
   try {
-    const port = await nextLine(bulkPages || staged ? 60000 : 10000);
+    const port = await nextLine(bulkPages || staged || migration ? 60000 : 10000);
     const origin = `${scheme}://${host}:${port}`;
     context = await browser.newContext({ ignoreHTTPSErrors: true });
     const page = await context.newPage();
@@ -338,6 +340,258 @@ async function exercise(browser, mode, scheme, host, scenario = "legacy") {
     };
     if (bulkPages) return await exerciseBulkPages(frame, openSection, post);
     if (staged) return await exerciseStaged(page, frame, post);
+    if (migration) {
+      const engine = browser.browserType().name();
+      const evidenceDir = process.env.ASTV_STAGED_EVIDENCE;
+      const button = name => frame.getByRole("button", {name, exact: true});
+      const decisions = frame.getByRole("navigation", {name: "Catalogue decision steps"});
+      const chooser = frame.locator('select[name="record"]');
+      let endpoint = "/catalogue-migration/intent";
+      async function submit(action, suffix = endpoint, expected = 200) {
+        const result = await post(suffix, () => action.press("Enter"));
+        if (result.status() !== expected) assert.equal(result.status(), expected, await result.text());
+        assert.equal(result.evidence.session_cookie, true);
+        assert.equal(result.evidence.origin, "same-origin");
+      }
+      async function choose(label) {
+        const option = chooser.getByRole("option", {name: label});
+        await chooser.selectOption(await option.getAttribute("value"));
+        await submit(button("Open decision"));
+      }
+      const step = label => submit(decisions.getByRole("button", {name: label, exact: true}));
+      const apply = () => submit(button("Apply to draft"));
+      const check = name => frame.getByRole("checkbox", {name, exact: true});
+      async function capture(name, focus) {
+        if (!evidenceDir) return;
+        await mkdir(evidenceDir, {recursive: true});
+        if (focus) await focus.scrollIntoViewIfNeeded();
+        await page.locator('iframe[title="HAsset"]').screenshot({
+          path: path.join(evidenceDir, `${engine}-${name}.png`), animations: "disabled", caret: "hide",
+        });
+      }
+      async function integration(name, code, domain) {
+        await choose("Add Intended Integration");
+        await frame.getByRole("textbox", {name: "Display name"}).fill(name);
+        await frame.getByRole("textbox", {name: "Code", exact: true}).fill(code);
+        await frame.getByRole("textbox", {name: "HA Integration domain"}).fill(domain);
+        await apply();
+      }
+      async function model(label, concurrent) {
+        await choose(label);
+        await frame.getByRole("combobox", {name: "Concurrent Integrations"}).selectOption(concurrent);
+        for (const name of ["Synthetic lights · lights", "Synthetic bridge · bridge"]) await check(name).check();
+        await apply();
+      }
+      const section = title => frame.locator("summary").filter({hasText: title});
+      async function showConsequences() {
+        await section("Affected Assets and Expected Entity identities").press("Enter");
+        await section(/^sensormaker1_001 ·/).press("Enter");
+        await frame.getByText("Retired, ID reserved", {exact: false}).first().waitFor();
+        await section("Confirmed Device and Entity links").press("Enter");
+        await frame.getByText("Link retained on the same identity.", {exact: false}).first().waitFor();
+        await section("Direct Group memberships").press("Enter");
+        await frame.getByText("Synthetic migration Group", {exact: true}).waitFor();
+        await section("Acceptance dispositions").press("Enter");
+        await frame.getByText("Obsolete", {exact: false}).first().waitFor();
+        await section("Material comparison evidence").first().press("Enter");
+        await frame.getByText("Recorded operands", {exact: true}).first().waitFor();
+      }
+      await frame.getByRole("heading", {name: "Catalogue migration preflight"}).waitFor();
+      await frame.getByText("Database integrity", {exact: true}).waitFor();
+      const migrationStatus = mode => frame.getByText(`Catalogue mode is ${mode}.`, {exact: true});
+      await frame.getByText("Catalogue mode is legacy. Migration preparation has not been confirmed.",
+        {exact: true}).waitFor();
+      const legacyPreflightLabels = async () => {
+        await frame.getByText("Source schema", {exact: true}).waitFor();
+        await frame.getByText("Source inventory", {exact: true}).waitFor();
+        await frame.getByRole("heading", {name: "Legacy expectations"}).waitFor();
+      };
+      await legacyPreflightLabels();
+      assert.equal(await frame.getByRole("link", {name: "Review catalogue intent", exact: true}).count(), 0);
+      await capture("migration-preflight-legacy");
+      await frame.getByRole("link", {name: "Review migration preparation"}).click();
+      await frame.getByRole("checkbox", {name: /verified the matching/}).check();
+      const preparation = await post("/catalogue-migration/prepare",
+        () => frame.getByRole("button", {name: "Confirm preparation"}).press("Enter"));
+      assert.equal(preparation.status(), 303, await preparation.text());
+      await migrationStatus("staged").waitFor();
+      await button("Download staging Analysis v2").waitFor();
+      assert.equal(await frame.getByRole("link", {name: "View active catalogue Assets"}).count(), 0);
+      await legacyPreflightLabels();
+      await frame.getByText(/^Prepared from schema\s+\d+ at\b/).waitFor();
+      await capture("migration-preflight-staged-desktop");
+      const advance = async seconds => assert.equal((await context.request.get(
+        `${origin}/fixture-clock/${seconds}`)).status(), 204);
+      await advance(241);
+      await frame.getByRole("link", {name: "Review catalogue intent", exact: true}).click();
+      await integration("Synthetic lights", "lights", "lights");
+      await integration("Synthetic bridge", "bridge", "bridge");
+      await step("Model applicability");
+      await model("sensormaker1", "no");
+      const exclusive = frame.getByRole("table", {name: "Definition applicability matrix"});
+      await exclusive.getByRole("columnheader", {name: /^Synthetic lights/}).waitFor();
+      await exclusive.getByRole("rowheader", {name: /^Synthetic entity/}).waitFor();
+      const lightCell = check("Synthetic entity — Synthetic lights");
+      await lightCell.press("Space");
+      assert(await lightCell.isChecked());
+      await capture("matrix-desktop", exclusive.getByRole("columnheader", {name: "Definition"}));
+      await apply();
+      await model("sensormaker2", "yes");
+      await page.setViewportSize({width: 390, height: 850});
+      await fitFixtureFrame();
+      for (const name of ["Synthetic lights", "Synthetic bridge"]) await check(`Concurrent entity — ${name}`).press("Space");
+      await capture("matrix-narrow", frame.getByRole("region", {name: "Scrollable Definition applicability matrix"}));
+      await apply();
+
+      await step("Asset selections");
+      await choose("sensormaker1 · All active Assets of this Model");
+      await frame.getByRole("radio", {name: "Synthetic lights · lights"}).check();
+      await check("Apply only these choices to every active Asset of this Model").check();
+      await apply();
+      await choose("sensormaker1_001");
+      await frame.getByText("Ambiguous confirmed evidence", {exact: false}).waitFor();
+      await section("Confirmed evidence and provenance").press("Enter");
+      await capture("ambiguous-evidence-narrow", section("Confirmed evidence and provenance"));
+      await frame.getByRole("radio", {name: "Synthetic bridge · bridge"}).check();
+      await apply();
+      await choose("sensormaker2_001");
+      await check("Synthetic bridge · bridge").check();
+      await check("Synthetic lights · lights").check();
+      await apply();
+
+      await step("Identity survivors");
+      await choose("sensormaker2_001 · Concurrent entity");
+      const survivor = frame.getByRole("combobox", {name: "Surviving representation"});
+      assert.equal(await survivor.inputValue(), "");
+      const survivingOption = survivor.getByRole("option", {name: /→ Synthetic lights/});
+      await survivor.selectOption(await survivingOption.getAttribute("value"));
+      await frame.getByRole("textbox", {name: "Reason for the survivor decision"}).fill("Preserve the lights identity");
+      await capture("survivor-narrow", survivor);
+      await apply();
+      await step("Held retirements");
+      await choose("light.sensormaker1_001");
+      await check("Approve this held expectation for retirement").check();
+      await frame.getByRole("textbox", {name: "Retirement reason"}).fill("Retire the held expectation and keep its links");
+      await apply();
+
+      await page.setViewportSize({width: 1280, height: 900});
+      await fitFixtureFrame();
+      async function preview(reason) {
+        await step("Review consequences");
+        await frame.getByRole("textbox", {name: "Reason", exact: true}).fill(reason);
+        await submit(button("Preview migration impact"));
+      }
+      const save = () => submit(button("Save reviewed intent"), `${endpoint}/confirm`, 303);
+      await advance(692);
+      await preview("Synthetic activation");
+      await showConsequences();
+      await capture("intent-identities-desktop", section(/^sensormaker1_001 ·/));
+      await capture("intent-links-desktop", section("Confirmed Device and Entity links"));
+      await capture("intent-acceptance-desktop", section("Acceptance dispositions"));
+      await context.addCookies([{
+        name: "hasset_settings", value: "synthetic-legacy-cookie", domain: host, path: "/",
+        secure: true, httpOnly: true, sameSite: "Strict",
+      }]);
+      const otherPage = await context.newPage();
+      otherPage.setDefaultTimeout(8000);
+      await otherPage.goto(`${origin}/second`);
+      const other = otherPage.frameLocator('iframe[title="HAsset"]');
+      await other.locator('input[name="code"]').fill("other");
+      await other.getByLabel("Display name", {exact: true}).fill("Other App Controller");
+      const otherForm = other.locator("form#form");
+      const foreignForm = frame.locator('form[action$="/intent/confirm"]');
+      const proof = await foreignForm.evaluate(form => Object.fromEntries(new FormData(form)));
+      const [rejected, status] = await Promise.all([
+        nextLine().then(JSON.parse),
+        otherForm.evaluate(async (form, proof) => {
+          const prefix = location.pathname.split("/settings/")[0];
+          const fields = new URLSearchParams({...proof, _csrf: new FormData(form).get("_csrf")});
+          const response = await fetch(`${prefix}/settings/catalogue-migration/intent/confirm`, {
+            method: "POST", body: fields, redirect: "error",
+          });
+          return response.status;
+        }, proof),
+      ]);
+      assert.equal(status, 409);
+      assert.equal(rejected.status, 409);
+      const [otherWrite] = await Promise.all([
+        nextLine().then(JSON.parse),
+        other.getByRole("button", {name: "Save", exact: true}).click(),
+      ]);
+      assert.equal(otherWrite.status, 303);
+      assert.equal(otherWrite.session_cookie, true);
+      await other.getByRole("row").filter({hasText: "Other App Controller"}).waitFor();
+      const cookies = await context.cookies();
+      assert(cookies.some(cookie => cookie.name === "hasset_settings" && cookie.path === "/"));
+      const scoped = cookies.filter(cookie => cookie.name === "hasset_ingress");
+      assert.deepEqual(scoped.map(cookie => cookie.path).sort(),
+        ["/api/hassio_ingress/fixture", "/api/hassio_ingress/fixture-second"]);
+      assert(scoped.every(cookie => cookie.secure && cookie.httpOnly && cookie.sameSite === "Strict"));
+      await advance(909);
+      await save();
+      await otherPage.close();
+      await reloadFixtureFrame();
+      await frame.getByRole("link", {name: "Review catalogue intent", exact: true}).click();
+      await step("Identity survivors");
+      await choose("sensormaker2_001 · Concurrent entity · Reviewed");
+      assert.equal(await frame.getByRole("textbox", {name: "Reason for the survivor decision"}).inputValue(),
+                   "Preserve the lights identity");
+      await frame.getByRole("textbox", {name: "Reason for the survivor decision"}).fill("Confirmed after reviewing saved intent");
+      await apply();
+      await preview("Revised synthetic activation");
+      await save();
+      await frame.getByRole("link", {name: /Check the saved activation inventory/}).click();
+      await frame.getByText("Page 1 of 3", {exact: true}).waitFor();
+      await page.setViewportSize({width: 390, height: 850});
+      await fitFixtureFrame();
+      await frame.getByRole("link", {name: "Review activation confirmation"}).click();
+      const confirmation = frame.getByRole("checkbox", {name: /Activate the reviewed catalogue/});
+      await confirmation.waitFor();
+      await showConsequences();
+      await section("Affected Assets and Expected Entity identities").press("Enter");
+      const activationLinks = section("Confirmed Device and Entity links");
+      assert.notEqual(await activationLinks.locator("..").getAttribute("open"), null);
+      await capture("activation-links-narrow", frame.getByText("Entity · light.sensormaker1_001", {exact: true}));
+      await capture("activation-acceptance-narrow", section("Material comparison evidence").first());
+      await confirmation.check();
+      await capture("activation-narrow", button("Confirm catalogue activation"));
+      assert.equal((await post("/catalogue-migration/activate",
+        () => frame.getByRole("button", {name: "Confirm catalogue activation"}).press("Enter"))).status(), 303);
+      await frame.getByText("Catalogue v2 is active.", {exact: true}).waitFor();
+      assert.equal(await frame.getByText("Isolated fixture", {exact: false}).count(), 0);
+      await reloadFixtureFrame();
+      await migrationStatus("active").waitFor();
+      await frame.getByText("Current database schema", {exact: true}).waitFor();
+      await frame.getByText(/^Historical migration preparation\. Prepared from schema\s+\d+ at\b/).waitFor();
+      await frame.getByText("Current database table inventory", {exact: true}).waitFor();
+      await frame.getByRole("heading", {name: "Current Expected Entity records", exact: true}).waitFor();
+      await frame.getByText("Evidence comes from currently retained Home Assistant observations.", {exact: false}).waitFor();
+      assert.equal(await frame.getByText("Source schema", {exact: true}).count(), 0);
+      assert.equal(await frame.getByText("Source inventory", {exact: true}).count(), 0);
+      assert.equal(await frame.getByRole("heading", {name: "Legacy expectations", exact: true}).count(), 0);
+      await frame.getByRole("link", {name: "Excel interchange and active Analysis v2"}).waitFor();
+      assert.equal(await button("Download staging Analysis v2").count(), 0);
+      assert.equal(await frame.getByRole("link", {name: "Review catalogue intent", exact: true}).count(), 0);
+      assert.equal(await button("Confirm catalogue activation").count(), 0);
+      await capture("migration-preflight-active-narrow");
+      await page.setViewportSize({width: 1280, height: 900});
+      await fitFixtureFrame();
+      await capture("migration-preflight-active-desktop");
+      await frame.getByRole("link", {name: "View active catalogue Assets"}).click();
+      await frame.getByRole("heading", {name: "Assets", exact: true}).waitFor();
+      await openSection("Reconciliation");
+      await frame.getByRole("heading", {name: "Reconciliation", exact: true}).waitFor();
+      await page.setViewportSize({width: 390, height: 850});
+      await fitFixtureFrame();
+      await openSection("Models", "Catalogue");
+      await frame.getByRole("link", {name: "sensormaker2", exact: true}).click();
+      await frame.getByRole("link", {name: "Edit Integration applicability"}).click();
+      endpoint = "/catalogue/intent";
+      await check("Concurrent entity — Synthetic bridge").waitFor();
+      assert(await check("Concurrent entity — Synthetic bridge").isChecked());
+      await capture("active-matrix-narrow", frame.getByRole("region", {name: "Scrollable Definition applicability matrix"}));
+      return "legacy, staged and active preflight, aged guided save, isolated same-origin App writes and cross-App proof rejection, keyboard matrices, survivor, retirement, saved revision and atomic activation";
+    }
     if (scheme === "https" && mode === "core-policy" && process.env.ASTV_BASELINE !== "1") {
       const catalogue = nav.locator("summary").filter({ hasText: "Catalogue" });
       const main = frame.getByRole("main");
@@ -384,7 +638,7 @@ async function exercise(browser, mode, scheme, host, scenario = "legacy") {
     await form.getByRole("textbox", { name: "Display name" }).fill("Original fixture");
     const settingsUrl = new URL("/api/hassio_ingress/fixture/settings/controllers", origin).href;
     const hasStoredSessionCookie = (await context.cookies(settingsUrl))
-      .some(cookie => cookie.name === "hasset_settings" && cookie.secure);
+      .some(cookie => ["hasset_ingress", "hasset_settings"].includes(cookie.name) && cookie.secure);
     const save = () => form.getByRole("button", { name: "Save", exact: true }).click();
     const response = await post("/controllers/save", save);
     const hasSessionCookie = response.evidence.session_cookie;
@@ -1007,6 +1261,7 @@ async function exercise(browser, mode, scheme, host, scenario = "legacy") {
       if (process.env.ASTV_BASELINE !== "1") {
         console.log(`${name} HTTPS bulk pages: ${await exercise(browser, "core-policy", "https", lanHost || "127.0.0.1", "bulk")}`);
         console.log(`${name} HTTPS staged inspection: ${await exercise(browser, "core-policy", "https", lanHost || "127.0.0.1", "staged")}`);
+        console.log(`${name} HTTPS migration: ${await exercise(browser, "core-policy", "https", lanHost || "127.0.0.1", "migration")}`);
       }
     } finally {
       await browser.close();

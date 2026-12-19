@@ -1,0 +1,25 @@
+{% extends "shell.html" %}
+{% block document_policy %}
+<meta name="referrer" content="same-origin">
+{% endblock %}
+{% block content %}
+{% if row %}
+<h2>{{ row.category }}</h2>
+<p>{{ row.reason }}</p>
+<form method="post" action="{{ url_for('active_acceptance') }}">
+  <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+  <input type="hidden" name="preview" value="{{ proof }}">
+  {% if action == 'accept' %}<label>Reason <textarea name="note" maxlength="1000"></textarea></label>{% endif %}
+  <button class="primary">{{ 'Accept comparison' if action == 'accept' else 'Withdraw acceptance' }}</button>
+  <a href="{{ url_for('staged_findings') }}">Cancel</a>
+</form>
+{% elif association %}
+<p>Remove the confirmed link for {{ association.observation.display_name }} ({{ association.observation.identifier }}).</p>
+<form method="post" action="{{ url_for('active_remove_association') }}">
+  <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+  <input type="hidden" name="preview" value="{{ proof }}">
+  <button class="danger">Remove association</button>
+  <a href="{{ url_for('staged_bulk') }}">Cancel</a>
+</form>
+{% endif %}
+{% endblock %}

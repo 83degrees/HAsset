@@ -1,4 +1,4 @@
-"""Plan and confirm joint associations on the isolated staged catalogue."""
+"""Plan and confirm joint associations against the target catalogue."""
 
 from collections import Counter, defaultdict
 from dataclasses import asdict
@@ -8,7 +8,8 @@ import json
 from uuid import UUID, uuid4, uuid5
 
 from .catalogue import ValidationError
-from .database import connect
+from .database import connect, table_is_activated
+from .ha_associations import create_association
 from .ha_bulk_associations import _exact, _same_domain, canonical, uuid_text
 from .staged_links import create_link_store, links_available, require_preview_copy
 from .staged_reconciliation import _Comparison
@@ -16,6 +17,7 @@ from .staged_reconciliation_results import Reference
 
 
 OPERATION = "staged-association-v2"
+ACTIVE_OPERATION = "catalogue-association-v2"
 KINDS = {"asset": "asset", "entity": "expected_entity", "group": "group"}
 
 
@@ -39,7 +41,9 @@ class Workspace:
     """Use the same comparable endpoints and occupied slots as reconciliation."""
 
     def __init__(self, db):
-        require_preview_copy(db)
+        self.activated = table_is_activated(db)
+        if not self.activated:
+            require_preview_copy(db)
         self.db = db
         self.comparison = _Comparison(db)
         self.projection = self.comparison.project(db)
@@ -205,7 +209,8 @@ class Workspace:
         batch = str(uuid4())
         items = result["items"]
         _, effects = self.prospective(items, batch)
-        proof = dict(operation=OPERATION, batch=batch, pairs=[list(row["pair"]) for row in items],
+        proof = dict(operation=ACTIVE_OPERATION if self.activated else OPERATION, batch=batch,
+                     pairs=[list(row["pair"]) for row in items],
                      digest=self.review_digest(items, effects))
         return (proof, effects) if with_effects else proof
 
@@ -217,7 +222,7 @@ def confirm(path, proof):
     digest = proof["digest"]
     try:
         batch = uuid_text(proof["batch"])
-        valid = (proof["operation"] == OPERATION and isinstance(pairs, list) and bool(pairs)
+        valid = (proof["operation"] in {OPERATION, ACTIVE_OPERATION} and isinstance(pairs, list) and bool(pairs)
                  and [list(pair) for pair in canonical(pairs)] == pairs and isinstance(digest, str)
                  and len(digest) == 64 and all(c in "0123456789abcdef" for c in digest))
     except (ValueError, TypeError):
@@ -225,7 +230,18 @@ def confirm(path, proof):
     if not valid:
         raise ValidationError("Invalid staged association review.")
     with connect(path, write=True, revalidate=False) as db:
-        require_preview_copy(db)
+        active = table_is_activated(db)
+        if proof["operation"] != (ACTIVE_OPERATION if active else OPERATION):
+            raise ValidationError("Catalogue mode changed. Review the associations again.")
+        if not active:
+            require_preview_copy(db)
+        if active:
+            prior = db.execute("SELECT digest,link_ids FROM catalogue_association_batches WHERE id=?", (batch,)).fetchone()
+            if prior:
+                identities = tuple(json.loads(prior["link_ids"]))
+                if prior["digest"] != digest or set(identities) != {_link_id(batch, pair) for pair in pairs}:
+                    raise ValidationError("The reviewed batch identity was already consumed.")
+                return batch, identities
         if links_available(db):
             prior = db.execute("SELECT id,reviewed_digest FROM staged_association_creates WHERE batch=? ORDER BY id",
                                (batch,)).fetchall()
@@ -241,7 +257,8 @@ def confirm(path, proof):
         final, effects = workspace.prospective(result["items"], batch)
         if workspace.review_digest(result["items"], effects) != digest:
             raise ValidationError("The reviewed links or observation evidence changed. Review the current selection.")
-        create_link_store(db)
+        if not active:
+            create_link_store(db)
         evidence = workspace.projection.evidence
         captured = datetime.now(UTC).isoformat()
         identifiers = []
@@ -250,6 +267,9 @@ def confirm(path, proof):
             identity = _link_id(batch, item["pair"])
             identifiers.append(identity)
             method = "exact" if item["exact"] else basis
+            if active:
+                _commit_active_link(db, item, identity, batch, method, evidence, captured)
+                continue
             db.execute("""INSERT INTO staged_association_creates
                 (id,batch,epoch,generation,observed_kind,observed_id,target_kind,target_id,method,
                  evidence,reviewed_digest,occurred_at)
@@ -262,4 +282,25 @@ def confirm(path, proof):
         # commit. The copy's legacy acceptance history remains available.
         if _Comparison(db).project(db) != final:
             raise ValidationError("The committed comparison would differ from the reviewed effects.")
+        if active:
+            db.execute("INSERT INTO catalogue_association_batches VALUES (?,?,?,?)",
+                       (batch, digest, json.dumps(sorted(identifiers)), captured))
         return batch, tuple(sorted(identifiers))
+
+
+def _commit_active_link(db, item, identity, batch, method, evidence, captured):
+    _, kind, target, observed = item["pair"]
+    command = {
+        "kind": "devices" if KINDS[kind] == "asset" else "entities",
+        "action": "create",
+        "observation_id": observed,
+        "target_kind": {"asset": "asset", "expected_entity": "entity", "group": "group"}[KINDS[kind]],
+        "target_id": target,
+    }
+    material = {
+        "epoch": evidence.epoch, "generation": evidence.generation, "freshness": evidence.freshness,
+        "material": item["material"], "support": item["support"],
+    }
+    create_association(db, {"command": command, "evidence": material}, identity, captured)
+    db.execute("INSERT INTO catalogue_association_evidence VALUES (?,?,?,?)",
+               (identity, batch, method, json.dumps(material)))

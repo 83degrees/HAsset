@@ -6,6 +6,7 @@ from uuid import uuid4
 
 from .catalogue_audit import entity_event
 from .catalogue import DOMAIN_CODE, ValidationError
+from .database import table_is_activated
 from .group_impact import OBJECT_ID, finish_groups, plan_group_impact, stage_groups
 from .ha_catalogue_impact import association_dependency
 
@@ -52,6 +53,9 @@ def _restrictive_dependencies(db, table, ids, *, exclude=()):
 def plan_entities(db, targets=(), *, cause="identifier_impact", affected_models=(),
                   definition=None, domain=None, group_change=None):
     """Plan changes with final asset data and stable pair keys for proposed rows."""
+    if table_is_activated(db):
+        return _plan_active_entities(db, targets, cause=cause, affected_models=affected_models,
+                                     definition=definition, domain=domain, group_change=group_change)
     definitions = {
         row["id"]: dict(row) for row in db.execute(_DEFINITION_ROWS + " ORDER BY d.id")
     }
@@ -191,6 +195,85 @@ def plan_entities(db, targets=(), *, cause="identifier_impact", affected_models=
     }
 
 
+def _plan_active_entities(db, targets, *, cause, affected_models, definition, domain, group_change):
+    definitions = {row["id"]: dict(row) for row in db.execute(_DEFINITION_ROWS)}
+    assets = {row["id"]: dict(row) for row in db.execute(_ASSET_ROWS)}
+    intended = {key: dict(row) for key, row in assets.items() if row["model_id"] in affected_models}
+    intended.update((row["id"], row) for row in targets)
+    for asset_id, asset in intended.items():
+        if asset["status"] != "deleted":
+            continue
+        has_intent = db.execute("""SELECT 1 FROM staged_asset_selections WHERE asset_id=?
+            UNION ALL SELECT 1 FROM staged_retired_asset_selections WHERE asset_id=?
+            UNION ALL SELECT 1 FROM staged_expected_entities WHERE asset_id=? LIMIT 1""",
+            (asset_id, asset_id, asset_id)).fetchone()
+        if has_intent or _restrictive_dependencies(db, "physical_assets", (asset_id,)):
+            raise ValidationError("This Asset has catalogue dependencies. Retire it to retain its identity and history.")
+    if definition:
+        definitions[definition["id"]] = definition
+    if domain:
+        definitions = {key: dict(row, domain_code=domain["code"]) if row["domain_id"] == domain["id"] else row
+                       for key, row in definitions.items()}
+    selections = defaultdict(set)
+    for row in db.execute("SELECT asset_id,model_id,integration_id FROM staged_asset_selections"):
+        final = intended.get(row["asset_id"])
+        if final and final["model_id"] != row["model_id"]:
+            raise ValidationError("Review the Asset's Integration selections before changing to another Model.")
+        selections[row["asset_id"]].add(row["integration_id"])
+    cells = {(row[0], row[1]) for row in db.execute("SELECT definition_id,integration_id FROM staged_definition_integrations")}
+    integrations = dict(db.execute("SELECT id,code FROM staged_integrations"))
+    changes, dependencies, holders = [], [], {}
+    for row in db.execute("""SELECT e.*,s.definition_id,s.integration_id,s.concurrent
+        FROM expected_entities e LEFT JOIN staged_expected_entities s ON s.id=e.id ORDER BY e.id"""):
+        original = row["expected_entity_id"]
+        identifier, status, event = original, row["status"], None
+        if row["definition_id"] and (
+            row["asset_id"] in intended
+            or definition and definition["id"] == row["definition_id"]
+            or domain and definitions[row["definition_id"]]["domain_id"] == domain["id"]
+        ):
+            asset = intended.get(row["asset_id"], assets[row["asset_id"]])
+            item = definitions[row["definition_id"]]
+            active = (asset["status"] == "active" and item["status"] == "active"
+                      and asset["model_id"] == item["model_id"]
+                      and row["integration_id"] in selections[asset["id"]]
+                      and (item["id"], row["integration_id"]) in cells)
+            if active:
+                code = integrations[row["integration_id"]] if row["concurrent"] else None
+                rendered = dict(asset, generated_identifier=asset["generated_identifier"] + ("_" + code if code else ""))
+                identifier = render_entity_id(item, rendered)
+                status = "active"
+                event = ("reactivated" if row["status"] == "retired" else
+                         "identifier_changed" if original != identifier else None)
+            elif row["status"] == "active":
+                event, status = "retired", "retired"
+            if event:
+                changes.append({
+                    "id": row["id"], "asset_id": asset["id"], "definition_id": item["id"],
+                    "asset": asset["generated_identifier"], "definition": item["name"],
+                    "old": original, "new": identifier, "old_status": row["status"], "status": status, "event": event,
+                    "cause": "identifier_impact" if event == "identifier_changed" else cause,
+                    "revision": row["revision"] + 1, "target_entity": True,
+                })
+                dependency = association_dependency(db, "asset", row["id"], identifier, enforce_domain=(
+                    original.partition(".")[0] != identifier.partition(".")[0] or event == "reactivated"
+                ))
+                if dependency:
+                    dependencies.append(dependency)
+        if identifier in holders:
+            raise ValidationError(f"Expected entity ID {identifier} is claimed by {holders[identifier]} and {row['id']}.")
+        holders[identifier] = row["id"]
+    counts = {event: sum(row["event"] == event for row in changes)
+              for event in ("created", "retired", "reactivated", "deleted", "identifier_changed")}
+    return {
+        "changes": changes, "counts": counts, "models": [], "ha_dependencies": dependencies,
+        "groups": plan_group_impact(db, reference=("domains", domain) if domain else None,
+                                    change=group_change, entity_changes=changes),
+        "assets": [[assets.get(key), value] for key, value in sorted(intended.items())],
+        "definitions": [definition] if definition else [], "holders": sorted(holders.items()),
+    }
+
+
 def stage_entities(db, plan):
     nonce = uuid4().hex
     for row in plan["changes"]:
@@ -200,6 +283,9 @@ def stage_entities(db, plan):
                        (temporary_id, row["id"]))
             db.execute("UPDATE expected_entity_identifiers SET expected_entity_id=? WHERE asset_entity_id=?",
                        (temporary_id, row["id"]))
+            if row.get("target_entity"):
+                db.execute("UPDATE staged_expected_entities SET identifier=? WHERE id=?",
+                           (f"__hasset_staged_rekey__{nonce}_{row['id']}", row["id"]))
     stage_groups(db, plan["groups"])
 
 
@@ -212,7 +298,9 @@ def finish_entities(db, plan, *, definition_id=None, now=None, entity_id_for=Non
             db.execute("DELETE FROM expected_entity_identifiers WHERE asset_entity_id=?", (entity_id,))
         elif row["event"] == "created":
             owner = definition_id if row["definition_id"] == "new" else row["definition_id"]
-            entity_id = entity_id_for(row["asset_id"], owner) if entity_id_for else str(uuid4())
+            entity_id = row.get("new_id")
+            if entity_id is None:
+                entity_id = entity_id_for(row["asset_id"], owner) if entity_id_for else str(uuid4())
             db.execute("INSERT INTO expected_entity_identities VALUES (?,?,?,?)",
                        (entity_id, row["asset_id"], owner, now))
             db.execute(
@@ -236,11 +324,20 @@ def finish_entities(db, plan, *, definition_id=None, now=None, entity_id_for=Non
                     (row["new"], entity_id),
                 )
         entity_event(db, entity_id, row["revision"], row["event"], row["cause"], now, row["old"], row["new"])
+        if row.get("target_entity"):
+            db.execute("UPDATE staged_expected_entities SET identifier=?,active=? WHERE id=?",
+                       (row["new"], int(row["status"] == "active"), entity_id))
+            record_active_identity_change(db, row, entity_id, now)
     finish_groups(db, plan["groups"], now)
 
 
 def verify_entities(db):
     """Check committed candidates against current ownership and rendering inputs."""
+    if table_is_activated(db):
+        from .migration_activation import _verify_target
+
+        _verify_target(db)
+        return
     assets = {row["id"]: row for row in db.execute(_ASSET_ROWS)}
     definitions = {row["id"]: row for row in db.execute(_DEFINITION_ROWS)}
     for row in db.execute(_LIVE_ROWS):
@@ -260,3 +357,18 @@ def verify_entities(db):
            WHERE a.status='active' AND d.status='active' AND e.id IS NULL LIMIT 1"""
     ).fetchone():
         raise ValidationError("Expected entities are missing for a current asset definition.")
+
+
+def record_active_identity_change(db, change, entity_id, now):
+    """Keep the typed transition audit in the same write as the canonical event."""
+    import json
+    current = dict(db.execute("SELECT * FROM staged_expected_entities WHERE id=?", (entity_id,)).fetchone())
+    command = str(uuid4())
+    db.execute("""INSERT INTO staged_commands
+        SELECT ?,coalesce(max(revision),0)+1,?,?,? FROM staged_commands""",
+        (command, change["cause"], json.dumps({"selections": [
+            {"asset": asset} for asset, in db.execute("SELECT DISTINCT asset_id FROM staged_asset_selections")
+        ]}), now))
+    prior = dict(current, identifier=change["old"], active=int(change["old_status"] == "active"))
+    db.execute("INSERT INTO staged_identity_events VALUES (?,?,?,?)",
+               (command, entity_id, json.dumps(prior), json.dumps(current)))

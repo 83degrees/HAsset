@@ -6,7 +6,7 @@ import re
 
 from .assets import parse_sequence
 from .catalogue import CODE, ValidationError, decimal_bound, domain_code, integer
-from .excel_format import Diagnostic
+from .excel_format import Diagnostic, FORMAT_VERSION, TARGET_FORMAT_VERSION
 from .ha_client import valid_entity_id
 
 _KEY = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,63}\Z")
@@ -23,6 +23,9 @@ _COMPOSITES = {
 }
 _ID_TYPES = {"model", "asset", "group", "entity"}
 _LOCAL_TYPES = (_REGISTERS | set(_COMPOSITES) | _ID_TYPES) - {"entity"}
+_RELATIONSHIP_EDGES = {"Model Integrations", "Definition Integrations", "Asset Integrations"}
+_TRANSITIONS = "Identity Transitions"
+_INTENDED = "Intended Integrations"
 
 _RECORDS = {
     "Manufacturers", "Device Classes", "Model Attributes", "Model Attribute Choices", "Models", "Domains",
@@ -83,7 +86,7 @@ def _strict_code(value, kind):
     raise _ReferenceSyntax
 
 
-def _reference_atom(kind, token):
+def _reference_atom(kind, token, target_version):
     if kind == "code":
         return _strict_code(token, kind)
     if kind == "model_number":
@@ -92,9 +95,14 @@ def _reference_atom(kind, token):
         return parse_sequence(token)
     if kind == "suffix":
         return "" if token == "~" else domain_code(token)
-    if token.startswith("@") and kind in _LOCAL_TYPES and _KEY.fullmatch(token[1:]):
+    if target_version and kind in _LOCAL_TYPES | {"entity", "integration"}:
+        if token.startswith("uuid:") and _UUID.fullmatch(token[5:]):
+            return Reference(kind, "uuid", token[5:])
+    if token.startswith("@") and (kind in _LOCAL_TYPES or target_version and kind == "integration") and _KEY.fullmatch(token[1:]):
         return Reference(kind, "local", token[1:])
-    if token.startswith("code:") and kind in _REGISTERS:
+    if token.startswith("code:") and (kind in _REGISTERS or target_version and kind == "integration"):
+        if kind == "integration" and not re.fullmatch("[a-z0-9]{1,64}", token[5:]):
+            raise _ReferenceSyntax
         return Reference(kind, "code", _strict_code(token[5:], kind))
     if token.startswith("id:") and kind in _ID_TYPES:
         identifier = token[3:]
@@ -103,30 +111,33 @@ def _reference_atom(kind, token):
     raise _ReferenceSyntax
 
 
-def _reference_at(source, start, kind):
+def _reference_at(source, start, kind, target_version):
     end = start
     while end < len(source) and source[end] not in "(),":
         end += 1
     atom = source[start:end]
     if end == len(source) or source[end] != "(":
-        return _reference_atom(kind, atom), end
+        return _reference_atom(kind, atom, target_version), end
     if kind not in _COMPOSITES or atom != kind:
         raise _ReferenceSyntax
     operands = []
     for position, target in enumerate(_COMPOSITES[kind]):
-        value, end = _reference_at(source, end + 1, target)
+        value, end = _reference_at(source, end + 1, target, target_version)
         end_token = "," if position < len(_COMPOSITES[kind]) - 1 else ")"
+        if target_version and kind == "entity" and end_token == ")" and source[end:end + 1] == ",":
+            operands.append(value)
+            value, end = _reference_at(source, end + 1, "integration", target_version)
         if end >= len(source) or source[end] != end_token:
             raise _ReferenceSyntax
         operands.append(value)
     return Reference(kind, "composite", tuple(operands)), end + 1
 
 
-def parse_reference(kind, value):
+def parse_reference(kind, value, *, version=FORMAT_VERSION):
     try:
         if not value or re.search(r"\s", value):
             raise _ReferenceSyntax
-        reference, end = _reference_at(value, 0, kind)
+        reference, end = _reference_at(value, 0, kind, version == TARGET_FORMAT_VERSION)
         if end != len(value):
             raise _ReferenceSyntax
         return reference
@@ -143,11 +154,25 @@ def _optional_on_create(row, field):
     )
 
 
-def _field_value(row, field, value):
+def _field_value(row, field, value, version):
+    if version == TARGET_FORMAT_VERSION:
+        if field in {"Definition", "Asset", "Intended Integration", "Target Integration"}:
+            kind = {"Definition": "definition", "Asset": "asset"}.get(field, "integration")
+            return parse_reference(kind, value, version=version)
+        if field == "Expected Entity UUID" and not _UUID.fullmatch(value):
+            raise ValidationError("Use the existing Expected Entity's lowercase UUID.")
+        if field == "Concurrent Integrations" and value not in {"Yes", "No"}:
+            raise ValidationError("Use Yes or No for concurrency.")
+        if field == "Reason" and not value.strip():
+            raise ValidationError("Supply a reason for retaining the identity.")
+        if field == "HA Integration Domain":
+            return domain_code(value)
+        if field == "Code" and row.worksheet == _INTENDED and not re.fullmatch("[a-z0-9]{1,64}", value):
+            raise ValidationError("Use 1–64 lowercase letters or digits for the intended Integration code.")
     if field in _REFERENCE_FIELDS:
-        return parse_reference(_REFERENCE_FIELDS[field], value)
+        return parse_reference(_REFERENCE_FIELDS[field], value, version=version)
     if field == "Member":
-        return parse_reference({"Entity": "entity", "Group": "group"}[row.values["Member Type"]], value)
+        return parse_reference({"Entity": "entity", "Group": "group"}[row.values["Member Type"]], value, version=version)
     if field == "Code":
         return _strict_code(value, "domain" if row.worksheet == "Domains" else "code")
     if field == "Sequence":
@@ -175,8 +200,9 @@ def _identity_field(name):
     }.get(name, "UUID")
 
 
-def parse_commands(rows):
+def parse_commands(rows, *, version=FORMAT_VERSION):
     commands, diagnostics = [], []
+    target_version = version == TARGET_FORMAT_VERSION
     for row in rows:
         count = len(diagnostics)
 
@@ -184,8 +210,12 @@ def parse_commands(rows):
             diagnostics.append(Diagnostic(code, reason, row.worksheet, row.row, field))
 
         operation = row.values["Operation"]
-        operations = {"Add", "Remove"} if row.worksheet == "Group Memberships" else {"Create", "Update"}
-        if row.worksheet in _LIFECYCLE:
+        relationship = target_version and row.worksheet in _RELATIONSHIP_EDGES
+        transition = target_version and row.worksheet == _TRANSITIONS
+        operations = {"Add", "Remove"} if relationship or row.worksheet == "Group Memberships" else {"Create", "Update"}
+        if transition:
+            operations = {"Retain"}
+        if row.worksheet in _LIFECYCLE or target_version and row.worksheet == _INTENDED:
             operations.update(("Retire", "Reactivate"))
         if operation not in operations:
             error("Operation", "operation.invalid", "Choose an operation supported on this worksheet.")
@@ -203,21 +233,24 @@ def parse_commands(rows):
         )
         if identity_forbidden and identity:
             error(id_field, "identity.create", "This operation requires an empty UUID.")
-        if not identity_forbidden and (not identity or not _UUID.fullmatch(identity)):
+        if not (identity_forbidden or relationship or transition) and (not identity or not _UUID.fullmatch(identity)):
             error(id_field, "identity.uuid", "Enter the existing record's lowercase UUID.")
-        if key and (row.worksheet not in _RECORDS or operation != "Create" or not _KEY.fullmatch(key)):
+        record = row.worksheet in _RECORDS or target_version and row.worksheet == _INTENDED
+        if key and (not record or operation != "Create" or not _KEY.fullmatch(key)):
             error("Workbook Reference", "identity.local", "Use a valid workbook reference only when creating a record.")
 
         clear, fields = set(), {}
         for field, raw in row.values.items():
-            if field in _CONTEXT or field in {id_field, "Operation", "Workbook Reference"}:
+            if field in _CONTEXT or field in {id_field, "Operation", "Workbook Reference"} or (
+                target_version and field == "Intent Status"
+            ):
                 continue
             if operation in {"Retire", "Reactivate"}:
                 if raw is not None:
                     error(field, "operation.lifecycle", "Retire and Reactivate rows accept only an existing UUID.")
                 continue
             required = (
-                operation in {"Create", "Add", "Remove"}
+                operation in {"Create", "Add", "Remove", "Retain"}
                 or row.worksheet in _AGGREGATES and field in {
                     "Model", "Attribute", "Device Class", "Position", "Component Kind", "Separator Before",
                 } and not _optional_on_create(row, field)
@@ -240,7 +273,7 @@ def parse_commands(rows):
             if field == "Member" and row.values.get("Member Type") not in _ENUMS["Member Type"]:
                 continue
             try:
-                fields[field] = _field_value(row, field, value)
+                fields[field] = _field_value(row, field, value, version)
             except (_ReferenceSyntax, ValidationError):
                 error(field, "cell.value", "Enter a valid value for this field.")
         if len(diagnostics) == count:

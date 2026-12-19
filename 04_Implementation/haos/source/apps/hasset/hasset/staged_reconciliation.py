@@ -1,7 +1,7 @@
 """Two-way reconciliation preview over staged catalogue and retained HA evidence."""
 
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import json
 
 from .database import read_snapshot
@@ -34,7 +34,7 @@ def _entity_target(record):
     return None
 
 
-def _status(row, capture, *, device=False):
+def observation_status(row, capture, *, device=False):
     if row["epoch"] != capture["epoch"]:
         return "historical", "Previous identity epoch. Reassociation required."
     if capture["generation"] is None:
@@ -57,7 +57,7 @@ def _status(row, capture, *, device=False):
     return "comparable", None
 
 
-def _intent(db, snapshot):
+def _intent(db, snapshot, plan=None, retirements=()):
     staged = _stage_rows(db)
     integrations = {row["id"]: row["domain"] for row in db.execute(
         "SELECT id,domain FROM staged_integrations WHERE active=1"
@@ -84,6 +84,19 @@ def _intent(db, snapshot):
             cells[row["model_id"]].add((row["definition_id"], row["integration_id"]))
     models = {row["model_id"]: ModelIntent(row["model_id"], bool(row["concurrent"]), (), tuple(sorted(cells[row["model_id"]])))
               for row in db.execute("SELECT * FROM staged_models")}
+    if plan is not None:
+        staged.update((impact.after.id, impact.after) for impact in plan.impacts)
+        integrations = {row.id: row.domain for row in plan.integrations if row.active}
+        selections = defaultdict(set, {
+            row.asset: set(row.integrations) for row in plan.selections
+            if row.asset in snapshot.assets and snapshot.assets[row.asset]["status"] == "active"
+        })
+        explicit = {row.asset for row in plan.selections}
+        models = {row.id: row for row in plan.models}
+        cells = defaultdict(set)
+        active_definitions = {row[0] for row in db.execute("SELECT id FROM expected_entity_definitions WHERE status='active'")}
+        for model in plan.models:
+            cells[model.id].update(cell for cell in model.cells if cell[0] in active_definitions)
     legacy = {(row["asset_id"], row["definition_id"]): row for row in db.execute("""
         SELECT e.id, e.asset_id, anchor.definition_id, e.expected_entity_id,e.status,a.model_id
         FROM expected_entities e JOIN expected_entity_identities anchor ON anchor.id=e.id
@@ -97,7 +110,7 @@ def _intent(db, snapshot):
     review = _review_legacy_expectations(
         legacy, active, models, {asset: Selection(asset, tuple(values)) for asset, values in selections.items()},
     )
-    held = {row.id: row for row in review if row.disposition == "held"}
+    held = {row.id: row for row in review if row.disposition == "held" and row.id not in retirements}
     expected = []
     held_legacy = []
     for identity in staged.keys() | {row.id for row in review}:
@@ -119,7 +132,8 @@ def _intent(db, snapshot):
                                       row.identifier, applicable, Reference("integration", row.integration),
                                       "Staged intent needs review." if applicable == "held" else None))
     for row in review:
-        if row.disposition == "retired" and row.id not in staged:
+        if (row.disposition == "retired" and row.id not in staged) or row.id in retirements:
+            expected = [item for item in expected if item.endpoint.id != row.id] if row.id in staged else expected
             expected.append(_Expected(Reference("expected_entity", row.id), Reference("asset", row.asset),
                                       row.identifier, "retired", reason=row.reason))
     unresolved = {row.owner.id for row in expected if row.state == "held"}
@@ -139,18 +153,18 @@ def _intent(db, snapshot):
 
 
 class _Comparison:
-    def __init__(self, db, *, proposed_links=()):
+    def __init__(self, db, *, proposed_links=(), intent_plan=None, retirements=()):
         self.snapshot = Snapshot(db)
         self.capture = self.snapshot.capture
         (self.integrations, self.scope, self.selections, self.unresolved,
-         self.empty, expectations) = _intent(db, self.snapshot)
+         self.empty, expectations) = _intent(db, self.snapshot, intent_plan, retirements)
         self.expected = {row.endpoint: row for row in expectations}
         self.domain_mapping = {domain: Reference("integration", key) for key, domain in self.integrations.items()}
         self.devices = {row["id"]: row for row in reconciliation_observations(db, "devices")}
         self.entities = self.snapshot.observed
         apply_staged_links(db, self.snapshot, self.devices, self.entities, proposed_links)
-        self.device_status = {key: _status(row, self.capture, device=True) for key, row in self.devices.items()}
-        self.entity_status = {key: _status(row, self.capture) for key, row in self.entities.items()}
+        self.device_status = {key: observation_status(row, self.capture, device=True) for key, row in self.devices.items()}
+        self.entity_status = {key: observation_status(row, self.capture) for key, row in self.entities.items()}
         self.links = {key: _entity_target(row) for key, row in self.entities.items()}
         self.results = {}
         self.result_refs = defaultdict(set)
@@ -424,8 +438,8 @@ class _Comparison:
         # Membership identities are still the immutable legacy anchors. Apply the
         # target lifecycle to mapped members while preserving held legacy checks.
         for identity, source in self.snapshot.expected["entity"].items():
-            expected = self.expected[Reference("expected_entity", identity)]
-            if expected.state != "held":
+            expected = self.expected.get(Reference("expected_entity", identity))
+            if expected is not None and expected.state != "held":
                 self.snapshot.expected["entity"][identity] = dict(
                     source, expected_entity_id=expected.identifier, label=expected.identifier,
                     status=expected.state,
@@ -501,6 +515,14 @@ class _Comparison:
                          owner=owner, scope="integration")
         integrations = self._integrations()
         acceptances = preview_acceptances(db, self)
+        from .active_acceptance import apply_active_acceptances
+
+        active_acceptances = apply_active_acceptances(db, self)
+        acceptances = tuple(
+            replace(item, disposition="comparison_removed", reason="The legacy acceptance was withdrawn.", result=None)
+            if item.result and item.disposition == "retained" and self.results[item.result].acceptance_id != item.id
+            else item for item in acceptances
+        )
         captured = self.capture["generation"]
         terminal = self.capture["terminal"]
         reason = ("Refresh attempt expired." if self.capture["expired"] else
@@ -522,7 +544,7 @@ class _Comparison:
                        for (asset, domain), endpoints in sorted(self.actual.items()) if endpoints)
         return Projection(evidence, tuple(self.results[key] for key in sorted(self.results)),
                           tuple(sorted(observed, key=lambda row: row.endpoint)), tuple(expected),
-                          integrations, actual, acceptances)
+                          integrations, actual, (*acceptances, *active_acceptances))
 
 
 def preview_reconciliation(path):

@@ -1,9 +1,10 @@
 
 """Project the expected catalogue into version 1 workbook rows."""
 
-from .database import connect
-from .excel_format import CATALOGUE_HEADERS, encode_field
+from .database import connect, read_snapshot, table_is_activated
+from .excel_format import CATALOGUE_HEADERS, CATALOGUE_V2_HEADERS, TARGET_FORMAT_VERSION, WorkbookError, encode_field
 from .excel_workbooks import write_catalogue
+from .staged_catalogue import retained_selection_rows
 
 
 def _register(table, extra=""):
@@ -123,4 +124,51 @@ def _catalogue_rows(db, query, escaped):
 def export_catalogue(database_path):
     with connect(database_path) as db:
         db.execute("BEGIN")
+        if table_is_activated(db):
+            raise WorkbookError("catalogue.mode", "Catalogue mode changed. Open the current Catalogue profile.")
         return write_catalogue(catalogue_rows(db))
+
+
+def export_active_catalogue(database_path):
+    with read_snapshot(database_path) as db:
+        if not table_is_activated(db):
+            raise WorkbookError("catalogue.mode", "Catalogue v2 requires an activated catalogue.")
+        concurrency = dict(db.execute("SELECT model_id,concurrent FROM staged_models"))
+        selection_rows = list(retained_selection_rows(db))
+        selections = {asset for asset, _ in selection_rows}
+        asset_models = dict(db.execute("SELECT id,model_id FROM physical_assets"))
+        eligible = {row[0] for row in db.execute("""SELECT DISTINCT i.model_id
+            FROM staged_definition_integrations i JOIN expected_entity_definitions d ON d.id=i.definition_id
+            WHERE d.status='active'""")}
+        result = {}
+        for name, rows in catalogue_rows(db).items():
+            result[name] = []
+            for raw in rows:
+                row = dict(zip(CATALOGUE_HEADERS[name], raw, strict=True))
+                if name == "Models":
+                    flag = concurrency.get(row["UUID"])
+                    row["Concurrent Integrations"] = "Yes" if flag == 1 else "No" if flag == 0 else None
+                if name == "Physical Assets":
+                    model = asset_models[row["UUID"]]
+                    if row["Status"] == "retired":
+                        row["Intent Status"] = "resolved" if row["UUID"] in selections else "not_applicable"
+                    else:
+                        row["Intent Status"] = ("not_applicable" if model not in eligible
+                                                else "resolved" if row["UUID"] in selections else "unresolved")
+                result[name].append(tuple(row.get(field) for field in CATALOGUE_V2_HEADERS[name]))
+        result["Intended Integrations"] = [(None, *row) for row in db.execute("""
+            SELECT id,NULL,code,name,domain,CASE active WHEN 1 THEN 'active' ELSE 'retired' END
+            FROM staged_integrations ORDER BY id""")]
+        for name, query in {
+            "Model Integrations": "SELECT model_id,integration_id FROM staged_model_integrations",
+            "Definition Integrations": "SELECT definition_id,integration_id FROM staged_definition_integrations",
+        }.items():
+            result[name] = [(None, f"uuid:{owner}", f"uuid:{target}") for owner, target in db.execute(query + " ORDER BY 1,2")]
+        result["Asset Integrations"] = [(None, f"uuid:{owner}", f"uuid:{target}") for owner, target in selection_rows]
+        result["Generated Expected Entities"] = [tuple(row) for row in db.execute("""
+            SELECT 'Entity',e.id,e.asset_id,i.definition_id,s.integration_id,e.expected_entity_id,e.status,NULL
+            FROM expected_entities e JOIN expected_entity_identities i ON i.id=e.id
+            LEFT JOIN staged_expected_entities s ON s.id=e.id
+            UNION ALL SELECT 'Group',id,NULL,NULL,NULL,expected_entity_id,status,NULL FROM groups ORDER BY 1,2
+        """)]
+        return write_catalogue(result, version=TARGET_FORMAT_VERSION)

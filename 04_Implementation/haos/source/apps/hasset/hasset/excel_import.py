@@ -8,15 +8,18 @@ import sqlite3
 from .asset_impact import verify_impact
 from .catalogue_audit import audit_attempt, catalogue_audit
 from .catalogue import ValidationError
-from .database import connect
+from .database import connect, table_is_activated
 from .excel_allocations import AssetAllocation, plan_allocations
 from .excel_commands import Command, parse_commands
 from .excel_domain import LocatedValidation, WorkbookDomain
-from .excel_format import CatalogueRow, Diagnostic
+from .excel_format import CatalogueRow, Diagnostic, FORMAT_VERSION, TARGET_FORMAT_VERSION
 from .excel_identities import IdentityResolver, UnresolvedReference
+from .excel_target_intent import apply_workbook_intent, release_reassigned_selections, review_details, stored_intent
 from .excel_transaction import ImportCounts, ImportPreviewChanged, confirm_import, fingerprint
 from .group_schema import verify_group_state
 from .reconciliation_revalidation import invalid_acceptances
+from .staged_catalogue import _source
+from .staged_reconciliation import _Comparison
 
 _REGISTER_SHEETS = ("Manufacturers", "Device Classes", "Domains", "Group Classes", "Group Controllers")
 _FLAGS = {"Create": "created", "Update": "updated", "Retire": "retired", "Reactivate": "reactivated"}
@@ -118,13 +121,24 @@ def _source_signature(rows):
     return sorted((row.worksheet, row.row, row.values) for row in rows)
 
 
-def _planner(db, path, stage_id, rows):
+def _planner(db, path, stage_id, rows, *, version=FORMAT_VERSION):
     with catalogue_audit(db):
-        return _plan_commands(db, path, stage_id, rows)
+        return _plan_commands(db, path, stage_id, rows, version=version)
 
 
-def _plan_commands(db, path, stage_id, rows):
-    commands, diagnostics = parse_commands(rows)
+def workbook_version(db):
+    return TARGET_FORMAT_VERSION if table_is_activated(db) else FORMAT_VERSION
+
+
+def _plan_commands(db, path, stage_id, rows, *, version):
+    if workbook_version(db) != version:
+        raise ImportDiagnostics([Diagnostic("catalogue.mode", "Catalogue mode changed. Review the current workbook format.")])
+    active = version == TARGET_FORMAT_VERSION
+    baseline = _source(db) if active else None
+    before_target_acceptances = {
+        row.id: row.disposition for row in _Comparison(db).project(db).acceptances
+    } if active else {}
+    commands, diagnostics = parse_commands(rows, version=version)
     if diagnostics:
         raise ImportDiagnostics(diagnostics)
     resolver = IdentityResolver(db, commands, stage_id)
@@ -136,6 +150,7 @@ def _plan_commands(db, path, stage_id, rows):
     grouped = defaultdict(list)
     for command in commands:
         grouped[command.worksheet].append(command)
+    starting_intent = stored_intent(db) if active else None
     plan_data, effect_rows, changed, raw_impacts = [], [], set(), []
     domain = WorkbookDomain(db, path, resolver, plan_data.append)
     before_acceptances = _acceptance_rows(db)
@@ -204,6 +219,11 @@ def _plan_commands(db, path, stage_id, rows):
         "Model Attributes", "Model Attribute Choices", "Model Mask Components", "Asset Sequence Formats",
         "Models", "Model Attribute Values", "Expected Entity Definitions", "Physical Assets",
     ))
+    if active:
+        has_catalogue_rekeys |= any(grouped[sheet] for sheet in (
+            "Intended Integrations", "Model Integrations", "Definition Integrations",
+            "Asset Integrations", "Identity Transitions",
+        ))
     if namespace_changes and has_catalogue_rekeys:
         execute(namespace_changes[0], domain.release_group_namespace, namespace_changes)
     for sheet in ("Model Attributes", "Model Attribute Choices"):
@@ -297,6 +317,8 @@ def _plan_commands(db, path, stage_id, rows):
     plan_data.append(ledger)
     for command in _sorted(grouped["Physical Assets"]):
         if command.operation in {"Update", "Reactivate"}:
+            if active:
+                execute(command, release_reassigned_selections, db, command, grouped["Asset Integrations"])
             execute(command, domain.asset, command, sequences.get(command.row))
     creations = [command for command in _sorted(grouped["Physical Assets"]) if command.operation == "Create"]
     if creations:
@@ -305,6 +327,28 @@ def _plan_commands(db, path, stage_id, rows):
             changed.add(command.identity)
             row = domain.row("physical_assets", command.identity)
             effect_rows.append((command.worksheet, command.row, "Create", row["generated_identifier"]))
+    target_review = None
+    if active:
+        try:
+            target, changes = apply_workbook_intent(db, grouped, stage_id, baseline, starting_intent)
+        except (ValidationError, sqlite3.IntegrityError) as error:
+            message = str(error) if isinstance(error, ValidationError) else "Final catalogue intent violates a required relationship."
+            raise ImportDiagnostics([Diagnostic("intent.invalid", message)]) from None
+        if target is not None:
+            target_review = review_details(target)
+            plan_data.extend((baseline.hex(), target_review))
+            for item, label in changes:
+                if item.operation in {"Add", "Remove"}:
+                    counts["added" if item.operation == "Add" else "removed"] += 1
+                elif item.identity not in changed:
+                    counts[_FLAGS[item.operation]] += 1
+                    changed.add(item.identity)
+                effect_rows.append((item.worksheet, item.row, item.operation, label))
+            for impact in target.impacts:
+                before, after = impact.before, impact.after
+                raw_impacts.append(("Entity", after.id, before.identifier if before else None, after.identifier,
+                                    ("active" if before.active else "retired") if before else None,
+                                    "active" if after.active else "retired"))
     current_groups = [command for command in groups if command.operation != "Retire"]
     if current_groups:
         for command in execute(current_groups[0], domain.group_batch, current_groups, related=tuple(current_groups[1:])):
@@ -321,7 +365,11 @@ def _plan_commands(db, path, stage_id, rows):
     verify_impact(db)
     verify_group_state(db)
     current_acceptances = _acceptance_rows(db)
-    invalid = set(invalid_acceptances(db)) | (before_acceptances.keys() - current_acceptances.keys())
+    if active:
+        now = {row.id: row.disposition for row in _Comparison(db).project(db).acceptances}
+        invalid = {key for key, value in before_target_acceptances.items() if value != now.get(key)}
+    else:
+        invalid = set(invalid_acceptances(db)) | (before_acceptances.keys() - current_acceptances.keys())
     acceptance_effect = [before_acceptances[key] for key in sorted(invalid) if key in before_acceptances]
     warnings = [Diagnostic(
         "acceptance.changed", f"The final catalogue invalidates {len(acceptance_effect)} existing acceptance(s).",
@@ -352,6 +400,8 @@ def _plan_commands(db, path, stage_id, rows):
         "counts": counts, "commands": sorted(effect_rows), "impacts": reviewed_effects,
         "warnings": [asdict(entry) for entry in warnings], "observation_advisories": sorted(advisory),
     }
+    if target_review is not None:
+        review["target_intent"] = target_review
     signature = fingerprint(
         _source_signature(rows), identity_inputs,
         _safe_impact([resolver.read_set(), plan_data, acceptance_effect]), review,
@@ -359,12 +409,12 @@ def _plan_commands(db, path, stage_id, rows):
     return review, signature
 
 
-def preview_import(path, stage_id, rows):
+def preview_import(path, stage_id, rows, *, version=FORMAT_VERSION):
     """Calculate against current constraints without persisting the simulated writes."""
     with connect(path, write=True, revalidate=False) as db:
         db.execute("SAVEPOINT excel_preview")
         try:
-            return _planner(db, path, stage_id, rows)
+            return _planner(db, path, stage_id, rows, version=version)
         finally:
             db.execute("ROLLBACK TO excel_preview")
             db.execute("RELEASE excel_preview")
@@ -372,12 +422,13 @@ def preview_import(path, stage_id, rows):
 
 def commit_stage(path, stage, ensure_available):
     rows = [CatalogueRow(**entry) for entry in stage.data["rows"]]
+    version = stage.data.get("version", FORMAT_VERSION)
 
     def recalculate(db):
         try:
             # All candidate writes and the comparison occur under the same write
             # lock. A mismatch raises before any write can escape the transaction.
-            return _planner(db, path, stage.identity, rows)
+            return _planner(db, path, stage.identity, rows, version=version)
         except ImportDiagnostics:
             raise ImportPreviewChanged("The catalogue changed. Upload the workbook again to review a new preview.") from None
 
@@ -385,4 +436,5 @@ def commit_stage(path, stage, ensure_available):
         path, stage_id=stage.identity, filename=stage.data["filename"],
         reviewed_fingerprint=stage.data["fingerprint"], ensure_available=ensure_available,
         replan=recalculate, apply=lambda db, review: ImportCounts(**review["counts"]),
+        version=version,
     )

@@ -1,0 +1,358 @@
+"""Synthetic activated catalogue, Ingress and workbook transaction checks."""
+
+from contextlib import closing
+from dataclasses import asdict, replace
+from io import BytesIO
+import re
+from types import SimpleNamespace
+from unittest import TestCase
+from unittest.mock import patch
+from uuid import uuid4
+
+from openpyxl import load_workbook
+
+from hasset.active_acceptance import acceptance_preview, confirm_acceptance, result_identity
+from hasset.assets import AssetCatalogue
+from hasset.catalogue import ValidationError
+from hasset.database import connect, read_snapshot
+from hasset.excel_analysis_v2 import export_active_analysis
+from hasset.excel_catalogue_export import export_active_catalogue
+from hasset.excel_conversion import conversion_candidate, review_conversion
+from hasset.excel_format import CATALOGUE_V2_HEADERS, CatalogueRow
+from hasset.excel_import import ImportDiagnostics, commit_stage, preview_import
+from hasset.excel_transaction import ImportPreviewChanged
+from hasset.excel_workbooks import read_catalogue, write_catalogue
+from hasset.groups import GroupCatalogue
+from hasset.migration_activation import activate_catalogue, preview_activation
+from hasset.migration_intent import preview_migration_intent, save_migration_intent
+from hasset.migration_review import prepare_migration, review_migration
+from hasset.staged_association import Workspace, confirm
+from hasset.staged_reconciliation import _Comparison
+from ingress_test_client import create_app
+import test_ha_discovery
+
+
+class TargetRuntimeTests(TestCase):
+    def setUp(self):
+        self.fixture = test_ha_discovery.DiscoveryTests()
+        self.addCleanup(self.fixture.doCleanups)
+        self.fixture.setUp()
+        self.legacy_id, _ = self.fixture.reconciliation_entity()
+        self.path = self.fixture.path
+        source = review_migration(self.path)
+        self.expected = source["expectations"][0]
+        self.integration = str(uuid4())
+        prepare_migration(self.path, command=str(uuid4()), source_digest=source["digest"], prepared_by="synthetic")
+        intent = {
+            "integrations": [{"id": self.integration, "code": "alpha", "name": "Alpha", "domain": "lights"}],
+            "models": [{"id": self.expected["model_id"], "concurrent": False, "integrations": [self.integration],
+                        "cells": [[self.expected["definition_id"], self.integration]]}],
+            "selections": [{"asset": self.expected["asset_id"], "integrations": [self.integration]}],
+        }
+        command = str(uuid4())
+        _, digest = preview_migration_intent(self.path, command=command, reason="Synthetic", intent=intent)
+        save_migration_intent(self.path, command=command, reason="Synthetic", intent=intent, digest=digest,
+                              reviewed_by="synthetic")
+
+    def activate(self):
+        review = preview_activation(self.path)
+        activate_catalogue(self.path, command=review["command"], digest=review["digest"], actor="synthetic")
+
+    @staticmethod
+    def row(sheet, operation, **fields):
+        values = dict.fromkeys(CATALOGUE_V2_HEADERS[sheet])
+        values.update(fields, Operation=operation)
+        return CatalogueRow(sheet, 2, values)
+
+    def make_stage(self, rows, version="2"):
+        rows = [replace(row, row=number) for number, row in enumerate(rows, 2)]
+        identity = str(uuid4())
+        review, digest = preview_import(self.path, identity, rows, version=version)
+        return review, SimpleNamespace(identity=identity, data={
+            "version": version, "fingerprint": digest, "filename": "Synthetic.xlsx", "rows": [asdict(row) for row in rows],
+        })
+
+    def test_explicit_authenticated_activation_and_mode_bound_preview(self):
+        _, legacy = self.make_stage([], version="1")
+        client = create_app(build={"version": "synthetic"}, database_path=self.path).test_client()
+        base_url = "/settings/catalogue-migration"
+        ingress = dict(headers={"X-Ingress-Path": "/api/hassio_ingress/synthetic", "X-Remote-User-ID": "synthetic"},
+                       environ_overrides={"REMOTE_ADDR": "172.30.32.2"})
+        before = client.get("/catalogue/assets", **ingress)
+        self.assertEqual(before.status_code, 404)
+        review = client.get(base_url + "/activation-inventory?confirm=1", **ingress)
+        self.assertEqual(review.status_code, 200)
+        form = {name: re.search(fr'name="{name}" value="([^"]+)"', review.text).group(1)
+                for name in ("preview", "_csrf")}
+        form["confirm_activation"] = "yes"
+        response = client.post(base_url + "/activate", data=form, **ingress)
+        self.assertEqual(response.status_code, 303)
+        self.assertEqual(client.get("/catalogue/assets", **ingress).status_code, 200)
+        self.assertEqual(client.get("/catalogue/assets/create", **ingress).status_code, 404)
+        self.assertEqual(client.get("/reconciliation", **ingress).status_code, 303)
+        with self.assertRaises(ImportPreviewChanged):
+            commit_stage(self.path, legacy, lambda: None)
+
+    def test_active_preflight_preserves_history_and_uses_only_current_routes(self):
+        self.activate()
+        prefix = "/api/hassio_ingress/synthetic"
+        ingress = dict(headers={"X-Ingress-Path": prefix, "X-Remote-User-ID": "synthetic"},
+                       environ_overrides={"REMOTE_ADDR": "172.30.32.2"})
+        base = "/settings/catalogue-migration"
+        with read_snapshot(self.path) as db:
+            before = tuple(db.iterdump())
+            self.assertEqual(db.execute("SELECT id, review_revision FROM catalogue_activation").fetchall()[0][:], (1, 1))
+        client = create_app({"version": "synthetic"}, database_path=self.path).test_client()
+        page = client.get(base + "?prepare=1", **ingress)
+        self.assertEqual(page.status_code, 200)
+        for label in ("Catalogue mode is active.", "<dt>Current database schema</dt><dd>12</dd>",
+                      "Historical migration preparation.", "Current database table inventory",
+                      "Current Expected Entity records", "Evidence comes from currently retained Home Assistant observations.",
+                      "View active catalogue Assets", "Excel interchange and active Analysis v2"):
+            self.assertIn(label, page.text)
+        self.assertRegex(page.text, r"Historical migration preparation\. Prepared from schema\s+11 at .+\.")
+        for label in ("<dt>Source schema</dt>", "Source inventory", "Legacy expectations",
+                      "Catalogue mode is staged", "Download staging Analysis v2", "Review catalogue intent",
+                      "Review migration preparation", "Confirm migration preparation", "Confirm catalogue activation"):
+            self.assertNotIn(label, page.text)
+        for route, target in (("/intent", "/catalogue/intent"), ("/activation-inventory?confirm=1", "/catalogue/assets")):
+            reply = client.get(base + route, **ingress)
+            self.assertEqual(reply.status_code, 303)
+            self.assertEqual(reply.location, prefix + target)
+        excel = client.get("/settings/excel", **ingress)
+        csrf = re.search(r'name="_csrf" value="([^"]+)"', excel.text)[1]
+        self.assertEqual(client.post("/settings/excel/staging-analysis", data={"_csrf": csrf}, **ingress).status_code, 422)
+        self.assertEqual(client.post(base + "/activate", data={"_csrf": csrf}, **ingress).status_code, 400)
+        download = client.post("/settings/excel/analysis", data={"_csrf": csrf}, **ingress)
+        self.assertEqual(download.status_code, 200)
+        with closing(load_workbook(BytesIO(download.data), read_only=True)) as book:
+            snapshot = dict(book["Snapshot"].iter_rows(max_col=2, values_only=True))
+            self.assertEqual(snapshot["Catalogue Mode"], "activated")
+        with read_snapshot(self.path) as db:
+            self.assertEqual(tuple(db.iterdump()), before)
+
+    def test_activated_workbook_roundtrip_and_mode(self):
+        self.activate()
+        with export_active_catalogue(self.path) as stream:
+            rows, diagnostics = read_catalogue(stream, version="2")
+        self.assertEqual(diagnostics, [])
+        self.assertEqual(rows, [])
+        review, stage = self.make_stage(rows)
+        self.assertEqual(sum(review["counts"].values()), 0)
+        receipt = commit_stage(self.path, stage, lambda: None)
+        self.assertEqual(receipt["format_version"], 2)
+        self.assertEqual(receipt, commit_stage(self.path, stage, lambda: None))
+        with export_active_analysis(self.path, "synthetic") as stream, closing(load_workbook(stream, read_only=True)) as book:
+            snapshot = dict(book["Snapshot"].iter_rows(min_row=2, max_col=2, values_only=True))
+            self.assertEqual(snapshot["Catalogue Mode"], "activated")
+
+    def test_retired_asset_exports_its_retained_selection_and_resolved_intent(self):
+        self.activate()
+        assets = AssetCatalogue(self.path)
+        asset = self.expected["asset_id"]
+        preview = assets.preview({"event": "retired", "revision": assets.get(asset)["revision"]}, asset_id=asset)
+        assets.commit_preview(preview)
+        for export, sheet, selection in (
+            (export_active_catalogue(self.path), "Physical Assets", (None, f"uuid:{asset}", f"uuid:{self.integration}")),
+            (export_active_analysis(self.path, "synthetic"), "Expected Assets", (asset, self.integration)),
+        ):
+            with self.subTest(sheet=sheet), closing(export), closing(load_workbook(export, read_only=True)) as book:
+                headers, row = list(book[sheet].values)
+                fields = dict(zip(headers, row))
+                self.assertEqual((fields["Status"], fields["Intent Status"]), ("retired", "resolved"))
+                self.assertEqual(list(book["Asset Integrations"].values)[1:], [selection])
+
+    def test_activated_conversion_validates_entity_membership_before_candidate(self):
+        self.activate()
+        groups, group = self.fixture.create_reconciliation_group()
+        groups.commit(groups.preview(dict(kind="membership", group_id=group, revision=groups.get(group)["revision"],
+                                          members=[f"asset_entity:{self.legacy_id}"])))
+        with connect(self.path) as db:
+            edge = db.execute("SELECT id FROM group_memberships WHERE owner_group_id=?", (group,)).fetchone()[0]
+        owner = f"id:{groups.get(group)['group_identifier']}"
+        member = f"id:{self.expected['identifier']}"
+        for operation, identity in (("Add", None), ("Remove", edge)):
+            with self.subTest(operation=operation), write_catalogue(
+                {"Group Memberships": [(operation, identity, owner, "Entity", member)]}
+            ) as source:
+                before = self.path.read_bytes()
+                review = review_conversion(self.path, str(uuid4()), source)
+                self.assertEqual(self.path.read_bytes(), before)
+                if operation == "Add":
+                    self.assertIsNone(review["candidate"])
+                    finding, = review["diagnostics"]
+                    self.assertEqual((finding["code"], finding["worksheet"], finding["row"], finding["field"]),
+                                     ("command.value", "Group Memberships", 2, "Member"))
+                    self.assertEqual([entry[3] for entry in review["conversion"]], ["refused"])
+                else:
+                    self.assertEqual(review["diagnostics"], [])
+                    with conversion_candidate(review) as candidate:
+                        commands, findings = read_catalogue(candidate, version="2")
+                    self.assertEqual(findings, [])
+                    command, = commands
+                    self.assertEqual(command.values["Member"], f"uuid:{self.legacy_id}")
+                    fresh, _ = self.make_stage(commands)
+                    self.assertEqual(fresh["counts"]["removed"], 1)
+
+    def test_asset_deletion_keeps_the_ledger_and_refuses_catalogue_dependencies(self):
+        self.activate()
+        catalogue = AssetCatalogue(self.path)
+        asset = self.expected["asset_id"]
+        with self.assertRaisesRegex(ValidationError, "catalogue dependencies"):
+            catalogue.apply(asset, {"action": "delete", "revision": catalogue.get(asset)["revision"]})
+        empty = self.fixture.fixture.fixture.create(sequence=2)
+        catalogue.apply(empty, {"action": "delete", "revision": catalogue.get(empty)["revision"]})
+        with read_snapshot(self.path) as db:
+            self.assertIsNone(db.execute("SELECT id FROM physical_assets WHERE id=?", (empty,)).fetchone())
+            self.assertEqual(db.execute("SELECT sequence FROM physical_asset_sequence_allocations WHERE asset_id=?",
+                                        (empty,)).fetchone()[0], 2)
+
+    def test_atomic_exclusive_integration_replacement(self):
+        self.activate()
+        definition = self.expected["definition_id"]
+        model, asset = (self.expected[key] for key in ("model_id", "asset_id"))
+        rows = [self.row("Intended Integrations", "Create", **{
+            "Workbook Reference": "beta", "Code": "beta", "Display Name": "Beta", "HA Integration Domain": "bridge",
+        })]
+        for sheet, primary, identity in (
+            ("Model Integrations", "Model", model), ("Definition Integrations", "Definition", definition),
+            ("Asset Integrations", "Asset", asset),
+        ):
+            rows.append(self.row(sheet, "Remove", **{primary: f"uuid:{identity}", "Intended Integration": f"uuid:{self.integration}"}))
+            rows.append(self.row(sheet, "Add", **{primary: f"uuid:{identity}", "Intended Integration": "@beta"}))
+        review, stage = self.make_stage(rows)
+        self.assertEqual((review["counts"]["added"], review["counts"]["removed"]), (3, 3))
+        before = self.path.read_bytes()
+        with patch("hasset.excel_transaction.verify_impact", side_effect=RuntimeError("synthetic write failure")):
+            with self.assertRaisesRegex(RuntimeError, "synthetic write failure"):
+                commit_stage(self.path, stage, lambda: None)
+        self.assertEqual(self.path.read_bytes(), before)
+        receipt = commit_stage(self.path, stage, lambda: None)
+        self.assertEqual(receipt["format_version"], 2)
+        with read_snapshot(self.path) as db:
+            self.assertEqual(db.execute("SELECT id,expected_entity_id FROM expected_entities").fetchone()[:],
+                             (self.legacy_id, self.expected["identifier"]))
+            self.assertEqual(db.execute("SELECT expected_entity_id FROM ha_entity_associations").fetchone()[0],
+                             self.legacy_id)
+            self.assertEqual(db.execute("""SELECT i.code FROM staged_expected_entities s
+                JOIN staged_integrations i ON i.id=s.integration_id WHERE s.id=?""", (self.legacy_id,)).fetchone()[0], "beta")
+
+    def test_unified_association_writes_canonical_audit_and_replays(self):
+        self.activate()
+        self.fixture.include("bridge")
+        observed = self.fixture.row("devices", "child")["id"]
+        asset = self.expected["asset_id"]
+        with read_snapshot(self.path) as db:
+            workspace = Workspace(db)
+            result = workspace.inspect((("manual", "asset", asset, observed),))
+            proof = workspace.review(result)
+        receipt = confirm(self.path, proof)
+        self.assertEqual(receipt, confirm(self.path, proof))
+        with connect(self.path) as db:
+            link, = receipt[1]
+            self.assertEqual(db.execute("SELECT asset_id FROM ha_device_associations WHERE id=?", (link,)).fetchone()[0], asset)
+            self.assertEqual(db.execute("SELECT method FROM catalogue_association_evidence WHERE link_id=?", (link,)).fetchone()[0],
+                             "manual")
+            self.assertIsNone(db.execute("SELECT name FROM sqlite_schema WHERE name='staged_association_creates'").fetchone())
+
+    def test_new_concurrent_catalogue_and_typed_membership_in_one_workbook(self):
+        group_catalogue, group = self.fixture.create_reconciliation_group()
+        self.activate_after_group_edit()
+        fixture = self.fixture.fixture.fixture
+        with read_snapshot(self.path) as db:
+            domain = db.execute("SELECT domain_id FROM expected_entity_definitions WHERE id=?",
+                                (self.expected["definition_id"],)).fetchone()[0]
+        rows = [
+            self.row("Group Memberships", "Add", **{
+                "Group": f"uuid:{group}", "Member Type": "Entity", "Member": "entity(@asset,@power,@beta)",
+            }),
+            self.row("Physical Assets", "Create", **{"Model": "@model", "Workbook Reference": "asset", "Display Name": "Room"}),
+            self.row("Models", "Create", **{
+                "Workbook Reference": "model", "Manufacturer": f"uuid:{fixture.manufacturer}",
+                "Device Class": f"uuid:{fixture.device_class}", "Model Number": "2",
+                "Display Name": "Concurrent model", "Concurrent Integrations": "Yes",
+            }),
+            self.row("Intended Integrations", "Create", **{
+                "Workbook Reference": "beta", "Code": "beta", "Display Name": "Beta", "HA Integration Domain": "bridge",
+            }),
+            self.row("Expected Entity Definitions", "Create", **{
+                "Workbook Reference": "power", "Model": "@model", "Domain": f"uuid:{domain}",
+                "Suffix": "power", "Name": "Power",
+            }),
+            self.row("Model Integrations", "Add", **{"Model": "@model", "Intended Integration": "@beta"}),
+            self.row("Definition Integrations", "Add", **{"Definition": "@power", "Intended Integration": "@beta"}),
+            self.row("Asset Integrations", "Add", **{"Asset": "@asset", "Intended Integration": "@beta"}),
+        ]
+        review, stage = self.make_stage(rows)
+        self.assertEqual(review["counts"]["created"], 4)
+        self.assertEqual(review["counts"]["added"], 4)
+        commit_stage(self.path, stage, lambda: None)
+        with connect(self.path) as db:
+            row = db.execute("""SELECT e.expected_entity_id,e.status FROM group_memberships m
+                JOIN expected_entities e ON e.id=m.asset_entity_id WHERE m.owner_group_id=?""", (group,)).fetchone()
+            self.assertTrue(row[0].endswith("_beta_power"))
+            self.assertEqual(row[1], "active")
+        self.assertTrue(group_catalogue.get(group))
+
+    def activate_after_group_edit(self):
+        from hasset.migration_intent import latest_migration_intent
+
+        intent = latest_migration_intent(self.path)
+        command = str(uuid4())
+        _, digest = preview_migration_intent(self.path, command=command, reason="Review Group", intent=intent)
+        save_migration_intent(self.path, command=command, reason="Review Group", intent=intent, digest=digest,
+                              reviewed_by="synthetic")
+        self.activate()
+
+    def test_current_acceptance_is_explicit_and_withdrawable(self):
+        self.activate()
+        with read_snapshot(self.path) as db:
+            projection = _Comparison(db).project(db)
+            row = next(row for row in projection.results if row.key.kind == "naming")
+        identity = result_identity(row.key)
+        _, proof = acceptance_preview(self.path, identity, "accept")
+        confirm_acceptance(self.path, proof, note="Synthetic comparison", actor="synthetic")
+        confirm_acceptance(self.path, proof, note="Synthetic comparison", actor="synthetic")
+        with export_active_analysis(self.path, "synthetic") as stream, closing(load_workbook(stream, read_only=True)) as book:
+            accepted = list(book["Acceptance Dispositions"].values)[1:]
+            self.assertEqual((accepted[0][4], accepted[0][6]), ("current", "Synthetic comparison"))
+        _, proof = acceptance_preview(self.path, identity, "withdraw")
+        confirm_acceptance(self.path, proof, note=None, actor="synthetic")
+        with read_snapshot(self.path) as db:
+            projected = _Comparison(db).project(db)
+            self.assertEqual(next(item.disposition for item in projected.results if item.key == row.key), "outstanding")
+
+    def test_target_and_group_rekeys_validate_the_final_shared_namespace(self):
+        from hasset.migration_intent import latest_migration_intent
+
+        group_catalogue = GroupCatalogue(self.path)
+        with read_snapshot(self.path) as db:
+            domain = db.execute("SELECT domain_id FROM expected_entity_definitions WHERE id=?",
+                                (self.expected["definition_id"],)).fetchone()[0]
+        prefix, sequence = self.expected["asset_identifier"].split("_", 1)
+        catalogue = self.fixture.fixture.catalogue
+        group_class = catalogue.save_register("group_classes", {"code": prefix[:-1], "display_name": "Fixture Group Class"})
+        controller = catalogue.save_register("controllers", {"code": prefix[-1], "display_name": "Fixture Controller"})
+        group = group_catalogue.commit(group_catalogue.preview({
+            "kind": "group", "action": "create", "group_class_id": group_class,
+            "controller_id": controller, "domain_id": domain,
+            "technical_id": f"{sequence}_beta", "display_name": "Group namespace holder",
+        }))
+        intent = latest_migration_intent(self.path)
+        intent["models"][0]["concurrent"] = True
+        intent["survivors"] = [{"asset": self.expected["asset_id"], "definition": self.expected["definition_id"],
+                                "entity": self.legacy_id, "integration": self.integration}]
+        command = str(uuid4())
+        _, digest = preview_migration_intent(self.path, command=command, reason="Synthetic concurrent review", intent=intent)
+        save_migration_intent(self.path, command=command, reason="Synthetic concurrent review", intent=intent, digest=digest,
+                             reviewed_by="synthetic")
+        self.activate()
+        integration = self.row("Intended Integrations", "Update", UUID=self.integration, Code="beta")
+        with self.assertRaises(ImportDiagnostics):
+            self.make_stage([integration])
+        _, stage = self.make_stage([integration, self.row("Groups", "Update", UUID=group, **{"Technical ID": "spare"})])
+        commit_stage(self.path, stage, lambda: None)
+        with read_snapshot(self.path) as db:
+            entity = db.execute("SELECT expected_entity_id FROM expected_entities WHERE id=?", (self.legacy_id,)).fetchone()[0]
+            self.assertEqual(entity, self.expected["identifier"] + "_beta")
+            self.assertTrue(group_catalogue.get(group)["expected_entity_id"].endswith("_spare"))

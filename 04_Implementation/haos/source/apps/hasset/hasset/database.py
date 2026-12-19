@@ -14,6 +14,7 @@ from .asset_schema import SCHEMA_4
 from .entity_schema import SCHEMA_5
 from .excel_receipts import create_receipt_schema
 from .group_schema import rebuild_group_schema, verify_group_state
+from .migration_schema import PREPARED_SCHEMA_VERSION, create_migration_schema, use_v2_expected_anchors
 
 from .observation_schema import create_observation_schema, extend_group_observation_schema
 from .reconciliation_schema import create_reconciliation_schema, extend_reconciliation_schema, verify_acceptance_roles
@@ -176,6 +177,10 @@ def _check_model_schema(db, version):
             extend_reconciliation_schema(reference)
         if version >= 11:
             create_staged_catalogue_schema(reference)
+        if version >= PREPARED_SCHEMA_VERSION:
+            create_migration_schema(reference)
+            if table_is_activated(db):
+                use_v2_expected_anchors(reference)
         expected = [row[0] for row in reference.execute(query)]
     if [row[0] for row in db.execute(query)] != expected:
         raise DatabaseError(f"Unexpected schema {version} database layout")
@@ -440,8 +445,10 @@ def initialize(path=DATABASE_PATH):
         try:
             with _startup_step("existing database inspection"):
                 version = db.execute("PRAGMA user_version").fetchone()[0]
-                if version not in range(SCHEMA_VERSION + 1):
+                if version not in range(SCHEMA_VERSION + 1) and version != PREPARED_SCHEMA_VERSION:
                     raise DatabaseError("Unsupported database schema version")
+                # Existing Stable databases remain eligible for direct schema 10 preflight.
+                preserve_schema_ten = version == 10
                 _check_integrity(db)
                 if db.execute("PRAGMA journal_mode").fetchone()[0] != "delete":
                     raise DatabaseError("Unexpected database journal mode")
@@ -505,11 +512,14 @@ def initialize(path=DATABASE_PATH):
                     db.commit()
                     db.execute("BEGIN IMMEDIATE")
                     version = db.execute("PRAGMA user_version").fetchone()[0]
-                if version == 10:
+                if version == 10 and not preserve_schema_ten:
                     _migrate_ten_to_eleven(db)
+                    version = 11
                 else:
-                    _check_model_schema(db, SCHEMA_VERSION)
+                    _check_model_schema(db, version)
                     _read_marker(db)
+                    if version == PREPARED_SCHEMA_VERSION:
+                        verify_migration_preparation(db)
             with _startup_step("transaction commit"):
                 db.commit()
         except Exception:
@@ -519,7 +529,20 @@ def initialize(path=DATABASE_PATH):
                 # Closing the connection also rolls back any still-open transaction.
                 pass
             raise
-    return SCHEMA_VERSION
+    return version
+
+
+def verify_migration_preparation(db):
+    record = db.execute("SELECT * FROM catalogue_migration_preparation WHERE id=1").fetchone()
+    if record is None or record["initialized_at"] != _read_marker(db):
+        raise DatabaseError("Migration preparation evidence does not match this database")
+    return record
+
+
+def table_is_activated(db):
+    return bool(db.execute(
+        "SELECT name FROM sqlite_schema WHERE type='table' AND name='catalogue_activation'"
+    ).fetchone() and db.execute("SELECT 1 FROM catalogue_activation WHERE id=1").fetchone())
 
 
 @contextmanager

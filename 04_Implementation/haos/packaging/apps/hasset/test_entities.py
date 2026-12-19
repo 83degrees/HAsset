@@ -16,7 +16,7 @@ from hasset.database import SCHEMA_VERSION, DatabaseError, connect, initialize
 from hasset.entities import EntityCatalogue
 from hasset.entity_impact import finish_entities, stage_entities
 from hasset.entity_schema import SCHEMA_5
-from hasset.web import create_app
+from ingress_test_client import create_app
 from legacy_fixture import drop_empty_observation_tables
 import test_assets
 
@@ -461,7 +461,7 @@ class EntityTests(unittest.TestCase):
         confirm = dict(_csrf=csrf, preview=token)
         confirm_route = "/entity-impact/confirm"
         self.assertEqual(post(confirm_route, dict(confirm, preview=token + "a")).status_code, 409)
-        self.assertEqual(post(confirm_route, confirm, identity="other").status_code, 409)
+        self.assertEqual(post(confirm_route, confirm, identity="other").status_code, 403)
         self.assertEqual(post(confirm_route, confirm, session=app.test_client()).status_code, 403)
         restarted = create_app({}, database_path=self.path).test_client()
         self.assertEqual(post(confirm_route, confirm, session=restarted).status_code, 403)

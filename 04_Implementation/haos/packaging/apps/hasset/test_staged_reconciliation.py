@@ -25,7 +25,7 @@ from hasset.staged_inspection import Inspection
 from hasset.staged_links import create_link_store
 from hasset.staged_reconciliation import Reference, preview_reconciliation
 from hasset.staged_reconciliation_results import Evidence, Projection, Result, ResultKey
-from hasset.web import create_app
+from ingress_test_client import create_app
 import test_ha_discovery
 
 

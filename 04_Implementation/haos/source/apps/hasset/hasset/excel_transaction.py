@@ -9,7 +9,8 @@ import json
 from unicodedata import category
 
 from .asset_impact import verify_impact
-from .database import connect
+from .database import connect, table_is_activated
+from .excel_format import FORMAT_VERSION, TARGET_FORMAT_VERSION
 from .reconciliation_revalidation import revalidate_acceptances
 
 
@@ -44,7 +45,8 @@ def receipt_filename(filename):
     return safe if safe and safe not in {".", ".."} else "Catalogue.xlsx"
 
 
-def confirm_import(path, *, stage_id, filename, reviewed_fingerprint, ensure_available, replan, apply):
+def confirm_import(path, *, stage_id, filename, reviewed_fingerprint, ensure_available, replan, apply,
+                   version=FORMAT_VERSION):
     """Recheck a bound stage and commit its freshly rebuilt domain plan.
 
     The stage owner must hold its session binding and prevent concurrent cancel for
@@ -53,6 +55,9 @@ def confirm_import(path, *, stage_id, filename, reviewed_fingerprint, ensure_ava
     """
     with connect(path, write=True, revalidate=False) as db:
         ensure_available()
+        current_version = TARGET_FORMAT_VERSION if table_is_activated(db) else FORMAT_VERSION
+        if version != current_version:
+            raise ImportPreviewChanged("Catalogue mode changed. Upload a workbook in the current format.")
         receipt = db.execute("SELECT * FROM excel_imports WHERE id=?", (stage_id,)).fetchone()
         if receipt is not None:
             return dict(receipt)
@@ -69,7 +74,7 @@ def confirm_import(path, *, stage_id, filename, reviewed_fingerprint, ensure_ava
                 (id, committed_at, filename, format_version, created_count, updated_count, retired_count,
                  reactivated_count, added_count, removed_count, induced_count)
                VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
-            (stage_id, committed_at, receipt_filename(filename), 1, counts.created, counts.updated,
+            (stage_id, committed_at, receipt_filename(filename), int(version), counts.created, counts.updated,
              counts.retired, counts.reactivated, counts.added, counts.removed, counts.induced),
         )
         return dict(db.execute("SELECT * FROM excel_imports WHERE id=?", (stage_id,)).fetchone())

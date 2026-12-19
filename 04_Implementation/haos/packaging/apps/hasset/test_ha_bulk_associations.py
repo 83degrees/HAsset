@@ -29,7 +29,7 @@ from hasset.ha_registers import edit_scope
 from hasset.observation_continuity import declare_break, preview_break
 from hasset.reconciliation import findings_view
 from hasset.reconciliation_acceptances import action_preview, commit_action
-from hasset.web import create_app
+from ingress_test_client import create_app
 import test_ha_discovery
 
 URL = "/home-assistant/bulk-association"
@@ -459,11 +459,11 @@ class BulkTests(unittest.TestCase):
             self.assertEqual(client.post(URL + "/confirm", data=confirm, **wrong_origin).status_code, 403)
             self.assertEqual(client.post(URL + "/confirm", data=confirm | {"_csrf": "wrong"}, **ingress).status_code, 403)
             wrong_user = ingress | {"headers": headers | {"X-Remote-User-ID": "other"}}
-            self.assertEqual(client.post(URL + "/confirm", data=confirm, **wrong_user).status_code, 400)
+            self.assertEqual(client.post(URL + "/confirm", data=confirm, **wrong_user).status_code, 403)
             other = app.test_client()
-            with other.session_transaction(base_url=ingress["base_url"]) as state:
-                state["_csrf"] = "different-session"
-            self.assertEqual(other.post(URL + "/confirm", data=confirm | {"_csrf": "different-session"},
+            other_page = other.get(URL, **ingress).text
+            other_csrf = re.search(r'name="_csrf" value="([^"]+)"', other_page)[1]
+            self.assertEqual(other.post(URL + "/confirm", data=confirm | {"_csrf": other_csrf},
                                         **ingress).status_code, 400)
             signer = URLSafeTimedSerializer(app.secret_key, salt="hasset-bulk-association-v1")
             wrong_operation = signer.dumps(dict(user="synthetic", csrf=csrf, preview={"operation": "scope"}))

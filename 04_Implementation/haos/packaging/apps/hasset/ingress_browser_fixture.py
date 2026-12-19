@@ -16,6 +16,7 @@ from hasset.database import initialize
 from hasset.web import create_app
 
 PREFIX = "/api/hassio_ingress/fixture"
+SECOND_PREFIX = "/api/hassio_ingress/fixture-second"
 initial_editor = "" if os.environ.get("ASTV_BASELINE") == "1" else "/new"
 PRIVATE_NETWORKS = tuple(
     map(IPv4Network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
@@ -60,6 +61,56 @@ def start_background(app):
     return server
 
 
+def seed_migration_decisions(path):
+    from hasset.assets import AssetCatalogue
+    from hasset.catalogue import Catalogue
+    from hasset.database import connect
+    from hasset.entities import EntityCatalogue
+    from hasset.groups import GroupCatalogue
+    from hasset.ha_associations import commit_association, preview_association
+    from hasset.models import ModelCatalogue
+    from hasset.reconciliation import findings_view
+    from hasset.reconciliation_acceptances import action_preview, commit_action
+
+    with connect(path) as db:
+        model = db.execute("SELECT * FROM models").fetchone()
+        domain = db.execute("SELECT id FROM domains WHERE code='light'").fetchone()[0]
+        expected, asset = db.execute("""SELECT id,asset_id FROM expected_entities
+            WHERE expected_entity_id='light.sensormaker1_001'""").fetchone()
+        device = db.execute("SELECT id FROM ha_devices WHERE native_key='child'").fetchone()[0]
+        entity = db.execute("SELECT id FROM ha_entities WHERE native_key='bulk-1'").fetchone()[0]
+    assets = AssetCatalogue(path)
+    assets.apply(asset, dict(action="edit", revision=assets.get(asset)["revision"],
+                             display_name="Synthetic expected Device"))
+    for kind, observation, target_kind, target in (
+        ("devices", device, "asset", asset), ("entities", entity, "entity", expected),
+    ):
+        commit_association(preview_association(dict(kind=kind, action="create",
+                           observation_id=observation, target_kind=target_kind, target_id=target), path), path)
+
+    catalogue = Catalogue(path)
+    group_class = catalogue.save_register("group_classes", dict(code="gr", display_name="Group"))
+    controller = catalogue.save_register("controllers", dict(code="ct", display_name="Controller"))
+    groups = GroupCatalogue(path)
+    group = groups.commit(groups.preview(dict(kind="group", action="create", technical_id="migration",
+                    group_class_id=group_class, controller_id=controller, domain_id=domain,
+                    display_name="Synthetic migration Group")))
+    groups.commit(groups.preview(dict(kind="membership", group_id=group,
+                        revision=groups.get(group)["revision"], members=[f"asset_entity:{expected}"])))
+    findings = findings_view({"expected_id": asset, "status": "all"}, path)["rows"]
+    difference = next(row for row in findings if row.kind == "device_name")
+    _, proof = action_preview("accept", difference.acceptance_key, path)
+    commit_action(proof, note="Synthetic legacy naming acceptance", path=path)
+
+    models = ModelCatalogue(path)
+    concurrent = models.commit_preview(models.preview(dict(manufacturer_id=model["manufacturer_id"],
+        device_class_id=model["device_class_id"], model_number="2", display_name="Concurrent model", revision=None)))
+    entities = EntityCatalogue(path)
+    entities.commit(entities.preview(dict(kind="definition", model_id=concurrent, definition_id=None,
+        action="create", domain_id=domain, suffix="", name="Concurrent entity")))
+    assets.commit_preview(assets.preview(dict(event="created", model_id=concurrent, sequence="1")))
+
+
 def main(mode, scheme, cert, key, browser_host="127.0.0.1"):
     address = IPv4Address(browser_host)
     if browser_host != "127.0.0.1" and not any(
@@ -72,7 +123,8 @@ def main(mode, scheme, cert, key, browser_host="127.0.0.1"):
         db = Path(directory) / "synthetic.sqlite3"
         initialize(db)
         staged = os.environ.get("ASTV_STAGED_CASE") == "1"
-        if staged or os.environ.get("ASTV_BULK_PAGE_CASE") == "1":
+        migration = os.environ.get("ASTV_MIGRATION_CASE") == "1"
+        if staged or migration or os.environ.get("ASTV_BULK_PAGE_CASE") == "1":
             from bulk_page_fixture import seed_bulk_page_fixture
 
             seed_bulk_page_fixture(db, staged=staged)
@@ -117,12 +169,29 @@ def main(mode, scheme, cert, key, browser_host="127.0.0.1"):
             confirm(db, preview(db, reason="Catalogue-scale Ingress fixture", integrations=(lights,),
                                 models=(ModelIntent(model, False, (lights.id,), ((definition, lights.id),)),),
                                 selections=tuple(Selection(asset, (lights.id,)) for asset in assets)))
+        if migration:
+            seed_migration_decisions(db)
+            from itsdangerous import TimestampSigner
+            from hasset import intent_routes
+
+            # Advance only synthetic application time, never the browser's
+            # cookie handling or the authentication/confirmation code.
+            elapsed = 0
+            fixture_time = 1_800_000_000
+            TimestampSigner.get_timestamp = lambda _: fixture_time + elapsed
+            intent_routes.time = lambda: fixture_time + elapsed
+            other_db = db.with_name("second.sqlite3")
+            initialize(other_db)
+            second_app = create_app({}, database_path=other_db)
         app = create_app({}, database_path=db, staged_fixture=staged)
-        first_page = "/staged/assets" if staged else f"/settings/controllers{initial_editor}"
+        first_page = ("/staged/assets" if staged else "/settings/catalogue-migration" if migration
+                      else f"/settings/controllers{initial_editor}")
 
         def backend(environ, start):
             # Model a connection from Supervisor; the fixture never sends HA requests.
             environ["REMOTE_ADDR"] = "172.30.32.2"
+            if migration and environ["HTTP_X_INGRESS_PATH"] == SECOND_PREFIX:
+                return second_app(environ, start)
             return app(environ, start)
 
         with start_background(backend) as app_server:
@@ -140,6 +209,7 @@ def main(mode, scheme, cert, key, browser_host="127.0.0.1"):
             with start_background(supervisor) as supervisor_server:
 
                 def core(environ, start):
+                    nonlocal elapsed
                     if environ["REMOTE_ADDR"] != browser_host:
                         start("403 Forbidden", [])
                         return [b""]
@@ -149,12 +219,20 @@ def main(mode, scheme, cert, key, browser_host="127.0.0.1"):
                         return [
                             f'<iframe title="HAsset" src="{PREFIX}{first_page}"></iframe>'.encode()
                         ]
-                    if not path.startswith(PREFIX + "/"):
+                    if migration and path == "/second":
+                        start("200 OK", [("Content-Type", "text/html")])
+                        return [f'<iframe title="HAsset" src="{SECOND_PREFIX}/settings/controllers/new"></iframe>'.encode()]
+                    if migration and path.startswith("/fixture-clock/"):
+                        elapsed = int(path.rsplit("/", 1)[-1])
+                        start("204 No Content", [])
+                        return [b""]
+                    prefix = SECOND_PREFIX if migration and path.startswith(SECOND_PREFIX + "/") else PREFIX
+                    if not path.startswith(prefix + "/"):
                         start("404 Not Found", [])
                         return [b""]
                     host = environ["HTTP_HOST"]
                     headers = {
-                        "x-ingress-path": PREFIX,
+                        "x-ingress-path": prefix,
                         "x-forwarded-host": environ.get("HTTP_X_FORWARDED_HOST")
                         or host,
                         "x-forwarded-proto": environ.get("HTTP_X_FORWARDED_PROTO")
@@ -168,14 +246,14 @@ def main(mode, scheme, cert, key, browser_host="127.0.0.1"):
                     supplied_origin = environ.get("HTTP_ORIGIN")
                     supplied_referrer = environ.get("HTTP_REFERER")
                     cookie_sent = any(
-                        entry.strip().startswith("hasset_settings=")
+                        entry.strip().startswith(("hasset_ingress=", "hasset_settings="))
                         for entry in environ.get("HTTP_COOKIE", "").split(";")
                     )
                     origin_class = ("same-origin" if supplied_origin == origin else
                                     "null" if supplied_origin == "null" else "unexpected")
                     referrer_class = ("none" if not supplied_referrer else
                                       "origin" if supplied_referrer == origin + "/" else
-                                      "ingress" if supplied_referrer.startswith(origin + PREFIX + "/") else "other")
+                                      "ingress" if supplied_referrer.startswith(origin + prefix + "/") else "other")
 
                     def fixture_evidence(status, response_headers):
                         # Record the actual outer hop without trusting browser
@@ -183,7 +261,7 @@ def main(mode, scheme, cert, key, browser_host="127.0.0.1"):
                         if (environ["REQUEST_METHOD"] == "POST"
                                 and not path.endswith("/editor-identifier")):
                             print(json.dumps({
-                                "path": path[len(PREFIX):],
+                                "path": path[len(prefix):],
                                 "status": int(status.partition(" ")[0]),
                                 "session_cookie": cookie_sent,
                                 "origin": origin_class,
@@ -195,7 +273,7 @@ def main(mode, scheme, cert, key, browser_host="127.0.0.1"):
                         supervisor_server.server_port,
                         environ,
                         fixture_evidence,
-                        path=path[len(PREFIX) :],
+                        path=path[len(prefix) :],
                         add=headers,
                         referrer_policy={
                             "origin-only": "origin",
