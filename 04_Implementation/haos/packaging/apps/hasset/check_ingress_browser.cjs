@@ -612,6 +612,7 @@ async function exercise(browser, mode, scheme, host, scenario = "legacy") {
           await frame.getByRole("link", {name: "Clear catalogue filter"}).waitFor();
           await search.fill(title);
           await modelLink.click();
+          await catalogueTree.locator(".catalogue-record[aria-current=page]").filter({hasText: title}).waitFor();
           assert.equal(await readySearch.inputValue(), title);
         }
         const modelRow = modelLink.locator("../..");
@@ -638,6 +639,7 @@ async function exercise(browser, mode, scheme, host, scenario = "legacy") {
       await edit.getByText("Synthetic review note", {exact: true}).waitFor();
       await edit.getByRole("link", {name: "Edit descriptive details"}).click();
       await edit.getByRole("link", {name: "Cancel", exact: true}).click();
+      await edit.getByRole("link", {name: "Edit descriptive details"}).waitFor();
       await edit.getByText("Synthetic review note", {exact: true}).waitFor();
       assert.equal(await readySearch.inputValue(), "Utility sensor");
       assert.equal(await catalogueTree.locator(".catalogue-record").filter({hasText: "Hall sensor"}).count(), 0);
