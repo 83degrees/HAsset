@@ -126,6 +126,9 @@ def register_intent_routes(app, path, page_context, completed, load_confirmation
             confirm_active_intent(path, **args)
         except ValidationError as error:
             abort(409, description=str(error))
+        kind, _, identity = request.form.get("catalogue_node", "")[:64].partition("-")
+        if kind in {"asset", "model"} and identity:
+            return completed(f"{kind}_detail", "Catalogue intent saved.", **{f"{kind}_id": identity})
         return completed("catalogue_active_intent", "Catalogue intent saved.")
 
     @app.route("/settings/catalogue-migration/intent", methods=["GET", "POST"])

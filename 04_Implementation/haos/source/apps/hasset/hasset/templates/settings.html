@@ -53,7 +53,9 @@
   <h2 id="data-management">Data Management</h2>
   <ul class="cards">
     <li><a href="{{ url_for('excel_interchange') }}">Excel interchange</a></li>
+    {% if not catalogue_active %}
     <li><a href="{{ url_for('catalogue_migration_review') }}">Catalogue migration preflight</a></li>
+    {% endif %}
   </ul>
 </section>
 <section class="settings-section" aria-labelledby="application">

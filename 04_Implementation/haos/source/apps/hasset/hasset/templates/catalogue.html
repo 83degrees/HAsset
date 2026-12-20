@@ -1,0 +1,22 @@
+{% extends 'shell.html' %}
+{% block page_heading %}
+{% if catalogue_node %}
+<div class="page-heading"><h1>{{ catalogue_node.name }}</h1></div>
+{% endif %}
+{% endblock %}
+{% block content %}
+{% if catalogue_node %}
+<p>{{ catalogue_node.kind }}</p>
+<dl class="record-fields">
+  {% if catalogue_node.identifier %}<dt>Identifier</dt><dd>{{ catalogue_node.identifier }}</dd>{% endif %}
+  {% for label, value in catalogue_node.details %}
+  {% if value %}<dt>{{ label }}</dt><dd>{{ value }}</dd>{% endif %}
+  {% endfor %}
+</dl>
+<div class="related-actions">
+  {% for label, url in catalogue_node.actions %}<a href="{{ url }}">{{ label }}</a>{% endfor %}
+</div>
+{% else %}
+<p>Select a Model, Asset or observed record to view its details.</p>
+{% endif %}
+{% endblock %}

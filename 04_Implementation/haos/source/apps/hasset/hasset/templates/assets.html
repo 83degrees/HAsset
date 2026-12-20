@@ -19,7 +19,7 @@
 {% from 'presentation.html' import record_header, panel, timestamp with context %}
 {% block page_heading %}
 {% if view == 'detail' %}
-{% call record_header('Physical Asset', asset.generated_identifier, asset.display_name, asset.status|capitalize, url_for('asset_index'), 'Physical Assets', asset.retired_at) %}
+{% call record_header('Physical Asset', (asset.display_name or asset.generated_identifier) if catalogue_active else asset.generated_identifier, asset.generated_identifier if catalogue_active and asset.display_name else (asset.display_name if not catalogue_active else none), asset.status|capitalize, url_for('asset_index') if not catalogue_active else none, 'Physical Assets', asset.retired_at) %}
 
   {% if asset.status == 'active' %}<a class="title-action" href="{{ url_for('asset_action',asset_id=asset.id,action='edit') }}">{{ actions.edit }}</a>{% endif %}
   {% if catalogue_active and asset.status == 'active' %}<a class="title-action" href="{{ url_for('catalogue_active_intent',asset=asset.id) }}">Edit Integration selections</a>{% endif %}
@@ -101,11 +101,16 @@
   <dt>Notes</dt><dd>{{ asset.notes or '—' }}</dd>
 </dl>
 {% endcall %}
+{% if catalogue_active %}
+{% call panel('Selected Integrations','asset-integrations') %}
+<ul>{% for integration in selected_integrations %}<li>{{ integration.name }}</li>{% else %}<li>No selected Integrations.</li>{% endfor %}</ul>
+{% endcall %}
+{% endif %}
 {% call panel('Related records','asset-relationships') %}
 <dl class="record-fields">
   <dt>Model</dt><dd><a href="{{ url_for('model_detail',model_id=asset.model_id) }}">{{ asset.model_identifier }} · {{ asset.model_name }}</a></dd>
   <dt>Expected Entities</dt><dd><a href="{{ url_for('entity_index',asset_id=asset.id,status='all') }}">View generated entities</a></dd>
-  <dt>Reconciliation</dt><dd><a href="{{ url_for('reconciliation_index',expected_kind='asset',expected_id=asset.id,status='all') }}">Reconciliation findings for this Asset</a></dd>
+  <dt>Reconciliation</dt><dd><a href="{{ url_for('staged_findings',asset=asset.id) if catalogue_active else url_for('reconciliation_index',expected_kind='asset',expected_id=asset.id,status='all') }}">Reconciliation findings for this Asset</a></dd>
 </dl>
 {% include "ha_catalogue_links.html" %}
 {% endcall %}
@@ -176,7 +181,7 @@
     {% endfor %}
     </div></fieldset>
   {% endif %}
-  <div class="editor-actions"><a href="{{ url_for('asset_detail', asset_id=asset.id) if asset else url_for('asset_index') }}">Cancel</a> <button{% if action == 'delete' %} class="danger"{% endif %}>{{ 'Review change' if needs_preview else {'edit':'Save details','retire':'Confirm retirement','delete':'Confirm deletion'}[action] }}</button></div>
+  <div class="editor-actions"><a href="{{ url_for('asset_detail', asset_id=asset.id) if asset else url_for('model_detail', model_id=values.get('model_id')) if catalogue_active and values.get('model_id') else url_for('asset_index') }}">Cancel</a> <button{% if action == 'delete' %} class="danger"{% endif %}>{{ 'Review change' if needs_preview else {'edit':'Save details','retire':'Confirm retirement','delete':'Confirm deletion'}[action] }}</button></div>
 </form>
 
 {% elif view == "suffix" %}

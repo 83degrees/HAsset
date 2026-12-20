@@ -103,12 +103,15 @@
   <label>Catalogue workbook <input type="file" name="workbook" accept=".xlsx" required></label>
   <button>Upload for review</button>
 </form>
+<details>
+<summary>Workbook compatibility</summary>
 <h2>Convert a Catalogue v1 workbook</h2>
 <form method="post" action="{{ url_for('excel_convert') }}" enctype="multipart/form-data">
   <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
   <label>Catalogue v1 workbook <input type="file" name="workbook" accept=".xlsx" required></label>
   <button>Run conversion review</button>
 </form>
+</details>
 {% endif %}
 <h2>Download workbooks</h2>
 <form method="post" action="{{ url_for('excel_template') }}">

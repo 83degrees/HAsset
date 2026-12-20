@@ -8,7 +8,7 @@
 {% from 'presentation.html' import record_header, panel, timestamp with context %}
 {% block page_heading %}
 {% if view == 'detail' %}
-{% call record_header('Model', model.generated_identifier, model.display_name, none, url_for('model_index'), 'Models') %}
+{% call record_header('Model', (model.display_name or model.generated_identifier) if catalogue_active else model.generated_identifier, model.generated_identifier if catalogue_active and model.display_name else (model.display_name if not catalogue_active else none), none, url_for('model_index') if not catalogue_active else none, 'Models') %}
 <a class="title-action" href="{{ url_for('model_edit',model_id=model.id) }}">Edit model</a>
 {% if catalogue_active %}<a class="title-action" href="{{ url_for('catalogue_active_intent',model=model.id) }}">Edit Integration applicability</a>{% endif %}
 {{ actions_open("Model actions") }}
@@ -74,7 +74,7 @@
   <div data-model-fields>{% include "model_fields.html" %}</div>
   <p data-editor-preview role="status"></p>
   <div class="editor-actions">
-    <a href="{{ url_for('model_detail',model_id=model.id) if model else url_for('model_index') }}">Cancel</a>
+    <a href="{{ url_for('model_detail',model_id=model.id) if model else catalogue_back_url if catalogue_active else url_for('model_index') }}">Cancel</a>
     <button>Review generated identifier</button>
   </div>
 </form>
@@ -86,7 +86,7 @@
 {{ asset_impact(preview.asset_changes) }}
 {{ entity_impact(preview.entity_plan|default(none)) }}
 <form id="form" method="post" action="{{ url_for('model_confirm') }}"><input type="hidden" name="_csrf" value="{{ csrf_token() }}"><input type="hidden" name="preview" value="{{ token }}">
-<a href="{{ url_for('model_detail',model_id=preview.command.model_id) if preview.command.model_id else url_for('model_index') }}">Cancel</a>
+<a href="{{ url_for('model_detail',model_id=preview.command.model_id) if preview.command.model_id else catalogue_back_url if catalogue_active else url_for('model_index') }}">Cancel</a>
 <button class="primary">Confirm model</button></form>
 
 {% elif view == 'detail' %}
@@ -112,6 +112,23 @@
 
 
 {% endcall %}
+{% if catalogue_active %}
+<section aria-labelledby="model-applicability">
+  <h2 id="model-applicability">Integration applicability</h2>
+  <p>{{ 'Concurrent' if concurrent is sameas true else 'Exclusive' if concurrent is sameas false else 'Concurrency has not been set.' }}</p>
+  {% if matrix_integrations %}
+  <div class="table-wrap" role="region" tabindex="0" aria-label="Definition applicability matrix">
+    <table>
+      <thead><tr><th scope="col">Definition</th>{% for item in matrix_integrations %}<th scope="col">{{ item.name }}</th>{% endfor %}</tr></thead>
+      <tbody>{% for definition in entity_definitions %}
+        <tr><th scope="row">{{ definition.name }}</th>
+        {% for item in matrix_integrations %}<td>{{ 'Applies' if item.id in matrix_cells[definition.id] else '—' }}</td>{% endfor %}</tr>
+      {% else %}<tr><th scope="row" colspan="{{ (matrix_integrations|length) + 1 }}">No Definitions</th></tr>{% endfor %}</tbody>
+    </table>
+  </div>
+  {% else %}<p>No applicable Integrations.</p>{% endif %}
+</section>
+{% endif %}
 {% if entity_definitions is defined %}
 <section aria-labelledby="expected-definitions">
 <h2 id="expected-definitions">Expected Entity Definitions</h2>

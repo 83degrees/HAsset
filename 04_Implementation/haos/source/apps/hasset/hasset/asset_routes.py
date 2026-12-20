@@ -73,7 +73,8 @@ def register_asset_routes(app, path, page_context, completed, bind_preview, load
 
     @app.get("/assets/new")
     def asset_new():
-        return editor("created", values={"observation_id": request.args.get("observation_id")})
+        return editor("created", values={"observation_id": request.args.get("observation_id"),
+                                         "model_id": request.args.get("model_id")})
 
     @app.get("/assets/<asset_id>/action/<action>")
     def asset_action(asset_id, action):
@@ -98,7 +99,8 @@ def register_asset_routes(app, path, page_context, completed, bind_preview, load
             action = {"retired": "retire", "deleted": "delete"}.get(command["event"], command["event"])
             back = url_for("asset_action", asset_id=command["asset_id"], action=action)
         else:
-            back = url_for("asset_new", observation_id=preview.get("pair", {}).get("observation_id"))
+            back = url_for("asset_new", model_id=command.get("model_id"),
+                           observation_id=preview.get("pair", {}).get("observation_id"))
         return screen("Confirm asset sequence suffix" if format_change else "Confirm asset change",
                       view="preview", active="settings" if format_change else "assets",
                       code=409 if error else 200, preview=preview, token=token, back=back,

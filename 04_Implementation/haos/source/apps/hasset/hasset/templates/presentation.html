@@ -1,7 +1,7 @@
 {% macro record_header(kind, identifier, name, state, back, back_label, retired_at=none) %}
 <header class="record-header">
   <div class="record-heading">
-    <a class="record-back" href="{{ back }}">{{ back_label }}</a>
+    {% if back %}<a class="record-back" href="{{ back }}">{{ back_label }}</a>{% endif %}
     <p class="record-type">{{ kind }}</p>
     <h1>{{ identifier }}</h1>
     {% if name and name != identifier %}<p class="record-name">{{ name }}</p>{% endif %}
