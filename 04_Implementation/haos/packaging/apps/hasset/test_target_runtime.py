@@ -152,6 +152,7 @@ class TargetRuntimeTests(TestCase):
             self.assertFalse(any(row.key == entity_path[-1].key for row in device_path[-1].children))
             self.assertIn(("Attached Device", device_path[-1].name), entity_path[-1].details)
             self.assertEqual(entity_path[1].key, "asset-" + asset)
+            self.assertTrue(dict(entity_path[-1].details)["Expected name"])
         commit_association(preview_association({
             "kind": "entities", "observation_id": entity, "action": "remove",
             "target_kind": None, "target_id": None,
@@ -161,6 +162,8 @@ class TargetRuntimeTests(TestCase):
             branch = selected_branch(tree, "expected-" + self.legacy_id)
             self.assertEqual([node.kind for node in branch], ["Model", "Physical Asset", "Expected coverage", "Expected Entity"])
             self.assertTrue(all(node.discrepancy for node in branch))
+            self.assertEqual(branch[2].key, "expected-coverage-" + asset)
+            self.assertNotEqual(branch[-1].name, branch[-1].identifier)
         self.fixture.core.rows["config/entity_registry/list"].append(
             _entity("catalogue-direct", "light.synthetic_direct", "lights", entry="lighting")
         )

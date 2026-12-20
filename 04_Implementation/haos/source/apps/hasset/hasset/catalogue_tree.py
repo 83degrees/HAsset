@@ -40,6 +40,10 @@ def build_tree(workspace, *, model_id="", device_class_id="", manufacturer_id=""
     }
     integration_names = dict(db.execute("SELECT id,name FROM staged_integrations"))
     entry_names = dict(db.execute("SELECT id,title FROM ha_config_entries"))
+    expected_names = dict(db.execute(
+        "SELECT e.id,d.name FROM staged_expected_entities e "
+        "JOIN expected_entity_definitions d ON d.id=e.definition_id"
+    ))
     assets_by_model = defaultdict(list)
     for asset in workspace.assets.values():
         assets_by_model[asset["model_id"]].append(asset)
@@ -58,7 +62,8 @@ def build_tree(workspace, *, model_id="", device_class_id="", manufacturer_id=""
             ("Observation", row.reason or row.state),
         ])
         if item.expected:
-            node.details.append(("Expected ID", item.expected.identifier))
+            node.details.extend([("Expected name", expected_names.get(item.expected.endpoint.id)),
+                                 ("Expected ID", item.expected.identifier)])
         if item.naming:
             node.details.append(("Naming compliance", item.naming))
         if item.attachment:
@@ -111,10 +116,11 @@ def build_tree(workspace, *, model_id="", device_class_id="", manufacturer_id=""
                     child.children.append(branch)
                 child.children.extend(observed(entity, identity) for entity in entry.entities)
                 node.children.append(child)
-        expected = Node(f"expected-{identity}", "Expected coverage", "Expected-only")
+        expected = Node(f"expected-coverage-{identity}", "Expected coverage", "Expected-only")
         for item in inspection.expected_only(reference):
             coverage = item.coverage
-            child = Node(f"expected-{coverage.endpoint.id}", "Expected Entity", coverage.identifier,
+            child = Node(f"expected-{coverage.endpoint.id}", "Expected Entity",
+                         expected_names.get(coverage.endpoint.id) or coverage.identifier, coverage.identifier,
                          discrepancy=bool(evidence.intersection(coverage.results)))
             child.details.append(("Status", item.disposition))
             if coverage.integration:
