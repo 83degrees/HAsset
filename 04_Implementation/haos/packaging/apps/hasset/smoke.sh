@@ -517,7 +517,7 @@ docker restart -t 45 "$container"
 test "$(check_ingress 172.30.32.2 hasset-check allowed 12 active-after)" = "$active_marker"
 test "$(activated_fingerprint)" = "$active_fingerprint"
 stop_app
-echo "Reproduced the staged label on activated beta.5; corrected update and restart preserved the receipt, database and typed Analysis continuity."
+echo "The active update and restart routed old migration links to the catalogue and preserved the receipt, database and typed Analysis continuity."
 
 seed_schema1 "$failed10" >/dev/null
 docker run --rm --user 10001:10001 \
