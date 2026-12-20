@@ -38,11 +38,11 @@
   {% if request.endpoint == "staged_assets" and notice %}<p role="status" data-command-notice>{{ notice }}</p>{% endif %}
   <div class="catalogue-toolbar">
     <h2 id="catalogue-heading">Catalogue</h2>
-    <a class="title-action" href="{{ url_for('model_new') }}">Add Model</a>
+    <a class="title-action" href="{{ url_for('model_new', node=catalogue_node.key if catalogue_node else none) }}">Add Model</a>
   </div>
-  <label>Search catalogue <input type="search" value="{{ request.args.get('search') or request.args.get('q') or '' }}" data-catalogue-search></label>
-  {% if request.args.get('model_id') and request.endpoint == 'staged_assets' or request.args.get('manufacturer_id') or request.args.get('device_class_id') %}
-  <a href="{{ url_for('staged_assets') }}">Clear catalogue filter</a>
+  <label>Search catalogue <input type="search" value="{{ request.args.get('search') or request.args.get('q') or '' }}" data-catalogue-search disabled></label>
+  {% if catalogue_filters %}
+  <a href="{{ url_for('staged_assets', return_context=none) }}">Clear catalogue filter</a>
   {% endif %}
   <nav aria-label="Models and Assets">
     {{ tree(catalogue_tree) }}

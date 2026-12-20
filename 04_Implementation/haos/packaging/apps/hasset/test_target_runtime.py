@@ -138,6 +138,11 @@ class TargetRuntimeTests(TestCase):
         asset = self.expected["asset_id"]
         device = self.fixture.row("devices", "child")["id"]
         entity = self.fixture.row("entities", "e1")["id"]
+        ingress = dict(headers={"X-Ingress-Path": "/api/hassio_ingress/synthetic", "X-Remote-User-ID": "synthetic"},
+                       environ_overrides={"REMOTE_ADDR": "172.30.32.2"})
+        http = client.test_client()
+        scope = f"/catalogue/associations?origin=asset&value={asset}&expected_entity={self.legacy_id}"
+        self.assertEqual(http.get(scope, **ingress).status_code, 409)
         self.fixture.include("bridge")
         commit_association(preview_association({
             "kind": "devices", "observation_id": device, "action": "create",
@@ -164,6 +169,23 @@ class TargetRuntimeTests(TestCase):
             self.assertTrue(all(node.discrepancy for node in branch))
             self.assertEqual(branch[2].key, "expected-coverage-" + asset)
             self.assertNotEqual(branch[-1].name, branch[-1].identifier)
+            self.assertEqual(branch[-1].actions, [("Review association", scope)])
+        response = http.get(scope, **ingress)
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(f'value="target:{self.legacy_id}" aria-pressed="true"', response.text)
+        self.assertNotIn('value="widen"', response.text)
+        self.assertEqual(http.get(scope.replace(asset, str(uuid4())), **ingress).status_code, 409)
+        inputs = dict(re.findall(r'name="(_csrf|preview)" value="([^"]+)"', response.text))
+        other = str(uuid4())
+        rejected = http.post("/catalogue/associations", data={**inputs, "action": f"target:{other}"}, **ingress)
+        self.assertIn("This review is scoped to the selected Expected Entity.", rejected.text)
+        self.assertIn(f'value="target:{self.legacy_id}" aria-pressed="true"', rejected.text)
+        with client.test_request_context(), read_snapshot(self.path) as db:
+            workspace = Workspace(db)
+            with patch.object(workspace, "observed_candidates", return_value=iter(())):
+                branch = selected_branch(build_tree(workspace), "expected-" + self.legacy_id)
+            self.assertEqual(branch[-1].actions, [])
+            self.assertIn(("Association", "No eligible observed Entity in the same domain."), branch[-1].details)
         self.fixture.core.rows["config/entity_registry/list"].append(
             _entity("catalogue-direct", "light.synthetic_direct", "lights", entry="lighting")
         )

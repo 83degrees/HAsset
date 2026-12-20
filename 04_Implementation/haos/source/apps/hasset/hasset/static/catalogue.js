@@ -33,17 +33,19 @@
     }
   }
 
+  function showBranch(row, visible) {
+    for (let item = row; item; item = item.parentElement.closest("[data-node]")) visible.add(item);
+  }
+
   function render() {
     const term = search.value.trim().toLocaleLowerCase();
     const visible = new Set();
     if (term) {
       for (const row of rows) {
         if (!row.dataset.search.toLocaleLowerCase().includes(term)) continue;
-        visible.add(row);
-        for (let parent = row.parentElement.closest("[data-node]"); parent; parent = parent.parentElement.closest("[data-node]")) {
-          visible.add(parent);
-        }
+        showBranch(row, visible);
       }
+      if (selected) showBranch(selected.closest("[data-node]"), visible);
     }
     for (const row of rows) {
       row.hidden = Boolean(term && !visible.has(row));
@@ -119,6 +121,7 @@
   });
 
   render();
+  search.disabled = false;
   nav.scrollTop = Number(saved.scroll) || 0;
   if (selected && nav.clientHeight) {
     const bounds = nav.getBoundingClientRect();

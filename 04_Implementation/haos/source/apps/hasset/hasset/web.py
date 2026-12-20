@@ -280,7 +280,7 @@ def create_app(build=None, *, database_path: Path = DATABASE_PATH, staged_fixtur
         key = extra.get("selection") or request.args.get("node", "")[:300] or request.form.get("catalogue_node", "")[:300]
         if (asset_id or model_id) and not extra.get("selection"):
             key = f"asset-{asset_id}" if asset_id else f"model-{model_id}"
-        filters = request.args if request.endpoint == "staged_assets" else {}
+        filters = catalogue_filters()
         intent_context = {}
         with read_snapshot(database_path) as db:
             if request.endpoint in {"model_detail", "asset_detail"}:
@@ -290,24 +290,26 @@ def create_app(build=None, *, database_path: Path = DATABASE_PATH, staged_fixtur
                                       "matrix_cells": edges["Definition Integrations"], "concurrent": concurrency.get(model_id)}
                 elif asset_id:
                     intent_context = {"selected_integrations": [integrations[i] for i in sorted(edges["Asset Integrations"][asset_id])]}
-            roots = build_tree(Workspace(db), model_id=filters.get("model_id", "")[:64],
-                               device_class_id=filters.get("device_class_id", "")[:64],
-                               manufacturer_id=filters.get("manufacturer_id", "")[:64])
+            roots = build_tree(Workspace(db), filters=filters, selected=key)
         branch = selected_branch(roots, key)
-        return {"catalogue_tree": roots, "catalogue_branch": branch, "catalogue_node": branch[-1] if branch else None,
-                "catalogue_detail": bool(branch or request.endpoint != "staged_assets"), **intent_context}
+        node = branch[-1] if branch else None
+        back_url = (node and node.destination) or record_url("staged_assets", node=node.key if node else None)
+        return {"catalogue_tree": roots, "catalogue_branch": branch, "catalogue_node": node,
+                "catalogue_back_url": back_url,
+                "catalogue_detail": bool(branch or request.endpoint != "staged_assets"),
+                "catalogue_filters": filters, **intent_context}
 
-    record_url = configure_register_ui(app, REGISTER_LABELS)
+    record_url, catalogue_filters = configure_register_ui(app, REGISTER_LABELS)
 
     def completed(endpoint, message, **params):
         if isinstance(message, CatalogueResult) and active_catalogue() and endpoint in {"model_detail", "asset_detail"}:
             if not message.evidence and request.form.get("catalogue_node") is not None:
                 session["_status"] = message.message
-                return redirect(url_for(endpoint, **params), code=303)
+                return redirect(record_url(endpoint, **params), code=303)
             key = "model-" + params["model_id"] if endpoint == "model_detail" else "asset-" + params["asset_id"]
             return render_template(
                 "ha_catalogue_result.html",
-                **page_context("Catalogue change saved", message=message, destination=url_for(endpoint, **params),
+                **page_context("Catalogue change saved", message=message, destination=record_url(endpoint, **params),
                                selection=key),
             )
         if isinstance(message, CatalogueResult):

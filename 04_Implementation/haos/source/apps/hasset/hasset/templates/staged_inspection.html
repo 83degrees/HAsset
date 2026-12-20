@@ -159,7 +159,7 @@
   <a href="{{ url_for('staged_workspace', origin='bulk') }}">Open Bulk Association</a>
 
   {% elif view == 'workspace' %}
-  <p><a href="{{ back }}">Return to {{ state.origin.name|capitalize }}</a>{% if state.wide %} · Full scope{% elif can_widen %} · Originating scope{% endif %}</p>
+  <p><a href="{{ back }}">Return to {{ state.origin.name|capitalize }}</a>{% if state.origin.expected_entity %} · Selected Expected Entity{% elif state.wide %} · Full scope{% elif can_widen %} · Originating scope{% endif %}</p>
   <nav class="staged-actions" aria-label="Association workspace sections"><a href="#proposals">Proposals</a><a href="#manual-pairing">Find and pair</a><a href="#selection">Selection and dependencies</a></nav>
   <form method="post" action="{{ url_for('staged_workspace') }}">
     <input type="hidden" name="_csrf" value="{{ csrf_token() }}"><input type="hidden" name="preview" value="{{ draft }}">
@@ -179,7 +179,7 @@
       {{ selection_paging('page', state.page, more, 'proposal') }}
     </details>
     <details open id="manual-pairing"><summary>Find and pair</summary>
-      <label for="pair-type">Pair type</label><select id="pair-type" name="kind">{% for key, name in [('asset','Device to Asset'),('entity','Asset Entity'),('group','Group Entity')] %}<option value="{{ key }}"{% if state.kind == key %} selected{% endif %}>{{ name }}</option>{% endfor %}</select>
+      <label for="pair-type">Pair type</label><select id="pair-type" name="kind">{% for key, name in [('asset','Device to Asset'),('entity','Asset Entity'),('group','Group Entity')] if not state.origin.expected_entity or key == 'entity' %}<option value="{{ key }}"{% if state.kind == key %} selected{% endif %}>{{ name }}</option>{% endfor %}</select>
       <section aria-label="Manual pair in progress" class="staged-manual-summary">
         <h2>Manual pair in progress</h2>
         <div class="staged-pair">

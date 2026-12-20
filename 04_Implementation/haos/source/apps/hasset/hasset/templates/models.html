@@ -74,7 +74,7 @@
   <div data-model-fields>{% include "model_fields.html" %}</div>
   <p data-editor-preview role="status"></p>
   <div class="editor-actions">
-    <a href="{{ url_for('model_detail',model_id=model.id) if model else url_for('model_index') }}">Cancel</a>
+    <a href="{{ url_for('model_detail',model_id=model.id) if model else catalogue_back_url if catalogue_active else url_for('model_index') }}">Cancel</a>
     <button>Review generated identifier</button>
   </div>
 </form>
@@ -86,7 +86,7 @@
 {{ asset_impact(preview.asset_changes) }}
 {{ entity_impact(preview.entity_plan|default(none)) }}
 <form id="form" method="post" action="{{ url_for('model_confirm') }}"><input type="hidden" name="_csrf" value="{{ csrf_token() }}"><input type="hidden" name="preview" value="{{ token }}">
-<a href="{{ url_for('model_detail',model_id=preview.command.model_id) if preview.command.model_id else url_for('model_index') }}">Cancel</a>
+<a href="{{ url_for('model_detail',model_id=preview.command.model_id) if preview.command.model_id else catalogue_back_url if catalogue_active else url_for('model_index') }}">Cancel</a>
 <button class="primary">Confirm model</button></form>
 
 {% elif view == 'detail' %}

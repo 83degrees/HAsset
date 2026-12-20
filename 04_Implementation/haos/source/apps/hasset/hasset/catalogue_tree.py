@@ -4,7 +4,7 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from urllib.parse import urlencode
 
-from flask import url_for
+from .register_ui import contextual_url_for as url_for
 
 from .staged_inspection import Inspection
 from .staged_reconciliation_results import Reference
@@ -28,7 +28,12 @@ class Node:
         self.discrepancy |= any(child.discrepancy for child in self.children)
 
 
-def build_tree(workspace, *, model_id="", device_class_id="", manufacturer_id=""):
+def build_tree(workspace, *, filters=None, selected=""):
+    filters = filters or {}
+    kind, _, identity = selected.partition("-")
+    selected_model = identity if kind == "model" else None
+    if kind == "asset" and identity in workspace.assets:
+        selected_model = workspace.assets[identity]["model_id"]
     db = workspace.db
     inspection = Inspection(workspace.projection)
     evidence = {
@@ -44,6 +49,8 @@ def build_tree(workspace, *, model_id="", device_class_id="", manufacturer_id=""
         "SELECT e.id,d.name FROM staged_expected_entities e "
         "JOIN expected_entity_definitions d ON d.id=e.definition_id"
     ))
+    available = dict(workspace.expected_candidates("entity"))
+    observed_domains = {row.identifier.partition(".")[0] for row in workspace.observed_candidates("ha_entity")}
     assets_by_model = defaultdict(list)
     for asset in workspace.assets.values():
         assets_by_model[asset["model_id"]].append(asset)
@@ -126,6 +133,12 @@ def build_tree(workspace, *, model_id="", device_class_id="", manufacturer_id=""
             if coverage.integration:
                 child.details.append(("Intended Integration", integration_names.get(coverage.integration.id)))
             child.details.extend(("Evidence", result.reason) for result in item.evidence)
+            if coverage.endpoint in available and coverage.identifier.partition(".")[0] in observed_domains:
+                child.actions.append(("Review association", association(identity, expected_entity=coverage.endpoint.id)))
+            elif coverage.endpoint in available:
+                child.details.append(("Association", "No eligible observed Entity in the same domain."))
+            else:
+                child.details.append(("Association", "This expected slot is unavailable or already linked."))
             expected.children.append(child)
         if expected.children:
             node.children.append(expected)
@@ -137,9 +150,11 @@ def build_tree(workspace, *, model_id="", device_class_id="", manufacturer_id=""
         "ORDER BY coalesce(nullif(display_name,''),generated_identifier) COLLATE NOCASE,id"
     ):
         identity = record["id"]
-        if ((model_id and identity != model_id)
-                or (device_class_id and record["device_class_id"] != device_class_id)
-                or (manufacturer_id and record["manufacturer_id"] != manufacturer_id)):
+        if identity != selected_model and any(
+            filters.get(field) and record[column] != filters[field]
+            for field, column in (("model_id", "id"), ("device_class_id", "device_class_id"),
+                                  ("manufacturer_id", "manufacturer_id"))
+        ):
             continue
         identifier = record["generated_identifier"]
         node = Node(f"model-{identity}", "Model", record["display_name"] or identifier, identifier,

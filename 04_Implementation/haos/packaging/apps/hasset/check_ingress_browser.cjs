@@ -581,16 +581,19 @@ async function exercise(browser, mode, scheme, host, scenario = "legacy") {
       await page.setViewportSize({width: 1280, height: 900});
       await fitFixtureFrame();
       const edit = frame.locator(".catalogue-detail");
+      const readySearch = frame.locator("[data-catalogue-search]:enabled");
       await capture("catalogue-landscape");
       await openSection("Reconciliation");
       await frame.getByRole("heading", {name: "Reconciliation", exact: true}).waitFor();
       await openSection("Models and Assets", "Catalogue");
       for (let index = 0; index < 3; index++) {
         const title = ["Hall sensor", "Office sensor", "Utility sensor"][index];
-        const assetName = title + " unit";
+        const assetName = index === 2 ? "West entry unit" : title + " unit";
         await frame.getByRole("link", {name: "Add Model", exact: true}).click();
         await edit.locator('[name="manufacturer_id"]').selectOption({label: "maker · Synthetic manufacturer (1–1000)"});
         await edit.locator('[name="device_class_id"]').selectOption({label: "sensor · Synthetic sensor"});
+        const deviceClassId = await edit.locator('[name="device_class_id"]').inputValue();
+        const manufacturerId = await edit.locator('[name="manufacturer_id"]').inputValue();
         await edit.locator('[name="model_number"]').fill(String(index + 3));
         await edit.locator('[name="display_name"]').fill(title);
         await submit(button("Review generated identifier"), "/models/preview");
@@ -598,6 +601,19 @@ async function exercise(browser, mode, scheme, host, scenario = "legacy") {
         assert([200, 303].includes(createdModel.status()), await createdModel.text());
         const modelLink = catalogueTree.locator(".catalogue-record").filter({hasText: title});
         await modelLink.waitFor();
+        if (index === 2) {
+          await modelLink.evaluate((link, filters) => {
+            const url = new URL(link.href);
+            const id = url.pathname.split("/").pop();
+            url.pathname = url.pathname.replace(/\/models\/[^/]+$/, "/catalogue/assets");
+            url.search = new URLSearchParams({model_id: id, ...filters});
+            link.ownerDocument.defaultView.location.assign(url);
+          }, {device_class_id: deviceClassId, manufacturer_id: manufacturerId});
+          await frame.getByRole("link", {name: "Clear catalogue filter"}).waitFor();
+          await search.fill(title);
+          await modelLink.click();
+          assert.equal(await readySearch.inputValue(), title);
+        }
         const modelRow = modelLink.locator("../..");
         assert.equal(await modelRow.locator(":scope > [data-children]").count(), 0);
         await modelRow.locator("summary").press("Enter");
@@ -609,10 +625,13 @@ async function exercise(browser, mode, scheme, host, scenario = "legacy") {
         const createdAsset = await post("/assets/confirm", () => button("Confirm change").press("Enter"));
         assert([200, 303].includes(createdAsset.status()), await createdAsset.text());
         const newAsset = modelRow.locator(".catalogue-record").filter({hasText: assetName});
+        await readySearch.waitFor();
         await newAsset.waitFor();
         assert.equal(await newAsset.getAttribute("aria-current"), "page");
       }
-      await capture("catalogue-three-assets-landscape");
+      await capture("catalogue-filtered-selection-landscape");
+      assert.equal(await readySearch.inputValue(), "Utility sensor");
+      assert.equal(await catalogueTree.locator(".catalogue-record").filter({hasText: "Hall sensor"}).count(), 0);
       await edit.getByRole("link", {name: "Edit descriptive details"}).click();
       await edit.locator('[name="notes"]').fill("Synthetic review note");
       await submit(button("Save details"), "/save", 303);
@@ -620,6 +639,13 @@ async function exercise(browser, mode, scheme, host, scenario = "legacy") {
       await edit.getByRole("link", {name: "Edit descriptive details"}).click();
       await edit.getByRole("link", {name: "Cancel", exact: true}).click();
       await edit.getByText("Synthetic review note", {exact: true}).waitFor();
+      assert.equal(await readySearch.inputValue(), "Utility sensor");
+      assert.equal(await catalogueTree.locator(".catalogue-record").filter({hasText: "Hall sensor"}).count(), 0);
+      assert.match(await catalogueTree.locator(".catalogue-record[aria-current=page]").textContent(), /West entry unit/);
+      await frame.getByRole("link", {name: "Clear catalogue filter"}).click();
+      await frame.getByRole("link", {name: "Clear catalogue filter"}).waitFor({state: "hidden"});
+      await search.fill("");
+      await capture("catalogue-three-assets-landscape");
       await catalogueTree.getByRole("link", {name: /sensormaker2/}).first().click();
       await frame.getByRole("link", {name: "Edit Integration applicability"}).click();
       endpoint = "/catalogue/intent";
