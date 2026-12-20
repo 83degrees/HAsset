@@ -14,6 +14,8 @@ from openpyxl import load_workbook
 from hasset.active_acceptance import acceptance_preview, confirm_acceptance, result_identity
 from hasset.assets import AssetCatalogue
 from hasset.catalogue import ValidationError
+from hasset.catalogue_tree import build_tree, selected_branch
+from hasset.ha_associations import commit_association, preview_association
 from hasset.database import connect, read_snapshot
 from hasset.excel_analysis_v2 import export_active_analysis
 from hasset.excel_catalogue_export import export_active_catalogue
@@ -28,6 +30,7 @@ from hasset.migration_intent import preview_migration_intent, save_migration_int
 from hasset.migration_review import prepare_migration, review_migration
 from hasset.staged_association import Workspace, confirm
 from hasset.staged_reconciliation import _Comparison
+from ha_registry_fixture import _entity
 from ingress_test_client import create_app
 import test_ha_discovery
 
@@ -93,7 +96,7 @@ class TargetRuntimeTests(TestCase):
         with self.assertRaises(ImportPreviewChanged):
             commit_stage(self.path, legacy, lambda: None)
 
-    def test_active_preflight_preserves_history_and_uses_only_current_routes(self):
+    def test_active_migration_urls_redirect_without_changing_retained_history(self):
         self.activate()
         prefix = "/api/hassio_ingress/synthetic"
         ingress = dict(headers={"X-Ingress-Path": prefix, "X-Remote-User-ID": "synthetic"},
@@ -103,26 +106,24 @@ class TargetRuntimeTests(TestCase):
             before = tuple(db.iterdump())
             self.assertEqual(db.execute("SELECT id, review_revision FROM catalogue_activation").fetchall()[0][:], (1, 1))
         client = create_app({"version": "synthetic"}, database_path=self.path).test_client()
-        page = client.get(base + "?prepare=1", **ingress)
-        self.assertEqual(page.status_code, 200)
-        for label in ("Catalogue mode is active.", "<dt>Current database schema</dt><dd>12</dd>",
-                      "Historical migration preparation.", "Current database table inventory",
-                      "Current Expected Entity records", "Evidence comes from currently retained Home Assistant observations.",
-                      "View active catalogue Assets", "Excel interchange and active Analysis v2"):
-            self.assertIn(label, page.text)
-        self.assertRegex(page.text, r"Historical migration preparation\. Prepared from schema\s+11 at .+\.")
-        for label in ("<dt>Source schema</dt>", "Source inventory", "Legacy expectations",
-                      "Catalogue mode is staged", "Download staging Analysis v2", "Review catalogue intent",
-                      "Review migration preparation", "Confirm migration preparation", "Confirm catalogue activation"):
-            self.assertNotIn(label, page.text)
-        for route, target in (("/intent", "/catalogue/intent"), ("/activation-inventory?confirm=1", "/catalogue/assets")):
+        settings = client.get("/settings", **ingress)
+        self.assertNotIn("Catalogue migration preflight", settings.text)
+        for route in ("?prepare=1", "/intent", "/activation-inventory?confirm=1"):
             reply = client.get(base + route, **ingress)
             self.assertEqual(reply.status_code, 303)
-            self.assertEqual(reply.location, prefix + target)
+            self.assertEqual(reply.location, prefix + "/catalogue/assets")
         excel = client.get("/settings/excel", **ingress)
+        self.assertIn("<summary>Workbook compatibility</summary>", excel.text)
         csrf = re.search(r'name="_csrf" value="([^"]+)"', excel.text)[1]
         self.assertEqual(client.post("/settings/excel/staging-analysis", data={"_csrf": csrf}, **ingress).status_code, 422)
-        self.assertEqual(client.post(base + "/activate", data={"_csrf": csrf}, **ingress).status_code, 400)
+        for route in ("/prepare", "/intent", "/intent/confirm", "/activate"):
+            reply = client.post(base + route, data={"_csrf": csrf}, **ingress)
+            self.assertEqual((reply.status_code, reply.location), (303, prefix + "/catalogue/assets"))
+        for route in ("/catalogue/assets", "/catalogue/intent", "/catalogue/reconciliation",
+                      "/catalogue/associations", "/settings/excel"):
+            reply = client.get(route, **ingress)
+            self.assertEqual(reply.status_code, 200)
+            self.assertNotIn("Historical migration preparation", reply.text)
         download = client.post("/settings/excel/analysis", data={"_csrf": csrf}, **ingress)
         self.assertEqual(download.status_code, 200)
         with closing(load_workbook(BytesIO(download.data), read_only=True)) as book:
@@ -130,6 +131,49 @@ class TargetRuntimeTests(TestCase):
             self.assertEqual(snapshot["Catalogue Mode"], "activated")
         with read_snapshot(self.path) as db:
             self.assertEqual(tuple(db.iterdump()), before)
+
+    def test_catalogue_tree_preserves_endpoint_identity_and_coverage(self):
+        self.activate()
+        client = create_app({"version": "synthetic"}, database_path=self.path)
+        asset = self.expected["asset_id"]
+        device = self.fixture.row("devices", "child")["id"]
+        entity = self.fixture.row("entities", "e1")["id"]
+        self.fixture.include("bridge")
+        commit_association(preview_association({
+            "kind": "devices", "observation_id": device, "action": "create",
+            "target_kind": "asset", "target_id": asset,
+        }, self.path), self.path)
+        with client.test_request_context(), read_snapshot(self.path) as db:
+            tree = build_tree(Workspace(db))
+            device_path = selected_branch(tree, "ha_device-" + device)
+            entity_path = selected_branch(tree, "ha_entity-" + entity)
+            self.assertEqual([node.kind for node in device_path], ["Model", "Physical Asset", "Integration", "Device"])
+            self.assertEqual([node.kind for node in entity_path], ["Model", "Physical Asset", "Integration", "Entity"])
+            self.assertFalse(any(row.key == entity_path[-1].key for row in device_path[-1].children))
+            self.assertIn(("Attached Device", device_path[-1].name), entity_path[-1].details)
+            self.assertEqual(entity_path[1].key, "asset-" + asset)
+        commit_association(preview_association({
+            "kind": "entities", "observation_id": entity, "action": "remove",
+            "target_kind": None, "target_id": None,
+        }, self.path), self.path)
+        with client.test_request_context(), read_snapshot(self.path) as db:
+            tree = build_tree(Workspace(db))
+            branch = selected_branch(tree, "expected-" + self.legacy_id)
+            self.assertEqual([node.kind for node in branch], ["Model", "Physical Asset", "Expected coverage", "Expected Entity"])
+            self.assertTrue(all(node.discrepancy for node in branch))
+        self.fixture.core.rows["config/entity_registry/list"].append(
+            _entity("catalogue-direct", "light.synthetic_direct", "lights", entry="lighting")
+        )
+        self.fixture.publish()
+        direct = self.fixture.row("entities", "catalogue-direct")["id"]
+        commit_association(preview_association({
+            "kind": "entities", "observation_id": direct, "action": "create",
+            "target_kind": "entity", "target_id": self.legacy_id,
+        }, self.path), self.path)
+        with client.test_request_context(), read_snapshot(self.path) as db:
+            branch = selected_branch(build_tree(Workspace(db)), "ha_entity-" + direct)
+            self.assertEqual([node.kind for node in branch], ["Model", "Physical Asset", "Integration", "Entity"])
+            self.assertFalse(any(label == "Attached Device" for label, value in branch[-1].details))
 
     def test_activated_workbook_roundtrip_and_mode(self):
         self.activate()

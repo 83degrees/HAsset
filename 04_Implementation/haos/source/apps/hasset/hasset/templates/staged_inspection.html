@@ -38,9 +38,9 @@
 
 {% macro pagination(endpoint_name) %}
 <nav class="staged-actions" aria-label="Pages">
-  {% if number > 1 %}<a href="{{ url_for(endpoint_name, page=number-1, disposition=disposition|default(''), category=category|default(''), search=search|default(''), display=display|default('')) }}">Previous page</a>{% endif %}
+  {% if number > 1 %}<a href="{{ url_for(endpoint_name, page=number-1, disposition=disposition|default(''), category=category|default(''), search=search|default(''), display=display|default(''), asset=scoped_asset|default(none)) }}">Previous page</a>{% endif %}
   <span>Page {{ number }}</span>
-  {% if more %}<a href="{{ url_for(endpoint_name, page=number+1, disposition=disposition|default(''), category=category|default(''), search=search|default(''), display=display|default('')) }}">Next page</a>{% endif %}
+  {% if more %}<a href="{{ url_for(endpoint_name, page=number+1, disposition=disposition|default(''), category=category|default(''), search=search|default(''), display=display|default(''), asset=scoped_asset|default(none)) }}">Next page</a>{% endif %}
 </nav>
 {% endmacro %}
 
@@ -63,7 +63,7 @@
 {% block content %}
 <div class="staged-content">
   <nav class="staged-actions" aria-label="{{ 'Staged catalogue views' if staged_fixture else 'Catalogue views' }}">
-    <a href="{{ url_for('staged_assets') }}">Assets</a>
+    <a href="{{ url_for('staged_assets') }}">{{ 'Assets' if staged_fixture else 'Catalogue' }}</a>
     <a href="{{ url_for('staged_integration') }}">Integrations</a>
     <a href="{{ url_for('staged_findings') }}">Reconciliation</a>
     <a href="{{ url_for('staged_bulk') }}">Bulk</a>
@@ -122,12 +122,14 @@
   </div>
   <div class="staged-actions">
     <details{% if disposition or category %} open{% endif %}><summary>Filters</summary><form>
+      {% if scoped_asset %}<input type="hidden" name="asset" value="{{ scoped_asset }}">{% endif %}
       <input name="display" type="hidden" value="{{ display }}">
       <label for="finding-status">Status</label><select id="finding-status" name="disposition"><option value="">All</option>{% for option in ('outstanding','accepted','context') %}<option{% if disposition == option %} selected{% endif %}>{{ option }}</option>{% endfor %}</select>
       <label for="finding-category">Category</label><select id="finding-category" name="category"><option value="">All</option>{% for option in categories %}<option{% if category == option %} selected{% endif %}>{{ option }}</option>{% endfor %}</select>
       <button>Apply filters</button> <a href="{{ url_for('staged_findings') }}">Clear filters</a>
     </form></details>
     <details><summary>Display options</summary><form>
+      {% if scoped_asset %}<input type="hidden" name="asset" value="{{ scoped_asset }}">{% endif %}
       <input name="disposition" type="hidden" value="{{ disposition }}"><input name="category" type="hidden" value="{{ category }}"><input name="page" type="hidden" value="{{ number }}">
       <label><input name="display" type="checkbox" value="expanded"{% if display == 'expanded' %} checked{% endif %}>Expand scope evidence</label>
       <button>Apply display options</button>
@@ -142,7 +144,7 @@
       {% for ref in row.related %}<li>{% if ref.kind == 'asset' %}<a href="{{ url_for('staged_asset', asset=ref.id) }}">{{ label(ref) }}</a>{% else %}{{ label(ref) }}{% endif %}</li>{% endfor %}
     </ul></details>
     {% if row.owner and row.owner.kind == 'asset' %}<a href="{{ url_for('staged_asset', asset=row.owner.id) }}">Inspect {{ label(row.owner) }}</a>{% endif %}
-    <a href="{{ url_for('staged_workspace', origin='reconciliation', finding=finding_key(row), disposition=disposition, category=category, page=number, display=display) }}">Review association for this finding</a>
+    <a href="{{ url_for('staged_workspace', origin='reconciliation', finding=finding_key(row), disposition=disposition, category=category, page=number, display=display, asset=scoped_asset) }}">Review association for this finding</a>
     {% if not staged_fixture and evidence.freshness == 'current' %}
       {% if row.disposition == 'outstanding' and row.classification == 'discrepancy' %}
       <a href="{{ url_for('active_acceptance', action='accept', finding=finding_key(row)) }}">Review acceptance</a>

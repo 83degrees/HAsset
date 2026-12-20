@@ -54,7 +54,9 @@ def _origin(args):
         abort(400)
     return dict(name=name, value=_text(args, "value"), finding=_text(args, "finding", 64),
                 disposition=_text(args, "disposition"), category=_text(args, "category"),
-                page=_number(args, "page"), display=_text(args, "display"), observed=_text(args, "observed"))
+                page=_number(args, "page"), display=_text(args, "display"), observed=_text(args, "observed"), asset=_text(args, "asset", 36),
+                domain=_text(args, "domain") if "domain" in args else None, entry=_text(args, "entry"),
+                entry_id=_text(args, "entry_id"), device=_text(args, "device"), direct=args.get("direct") == "1")
 
 
 def _return_to(origin):
@@ -67,6 +69,7 @@ def _return_to(origin):
         return url_for("staged_integration", domain=origin["value"], _anchor=anchor)
     if origin["name"] == "reconciliation":
         return url_for("staged_findings", disposition=origin["disposition"], category=origin["category"],
+                       asset=origin.get("asset"),
                        page=origin["page"], display=origin["display"])
     return url_for("staged_bulk")
 
@@ -89,6 +92,15 @@ class Context:
                     and self.origin["observed"] in ("", endpoint))
         if self.origin["name"] == "reconciliation":
             return self.finding is not None and row.endpoint in self.finding.references
+        endpoint = f"{row.endpoint.kind}-{row.endpoint.id}"
+        if self.origin.get("observed"):
+            return endpoint == self.origin["observed"]
+        if self.origin.get("device"):
+            return row.device is not None and self.origin["device"] == f"ha_device-{row.device.id}"
+        if self.origin.get("domain") is not None:
+            return ((row.domain or "") == self.origin["domain"] and (row.entry_key or "") == self.origin["entry"]
+                    and (row.entry_id or "") == self.origin.get("entry_id", "")
+                    and (not self.origin["direct"] or row.endpoint.kind == "ha_device" or not row.device_key))
         expected = self.workspace.expected.get(row.linked_target)
         return (row.linked_target == self.reference or row.device_asset == self.reference
                 or expected is not None and expected.owner == self.reference)
@@ -163,11 +175,16 @@ def register_staged_routes(app, path, page_context, completed, load_confirmation
             view=view, evidence=workspace.projection.evidence, staged_fixture=fixture,
             label=label, entry_names=entry_names, device_domains=device_domains, finding_labels=FINDING_LABELS,
             finding_key=_finding_key, observed_evidence=observed_evidence, expected_evidence=expected_evidence,
+            selection=f"asset-{context['state']['origin']['value']}"
+            if not fixture and context.get("state", {}).get("origin", {}).get("name") == "asset" else None,
             **context,
         ))
 
     @app.get(prefix + "/assets")
     def staged_assets():
+        if not fixture:
+            context = page_context("Catalogue", active="catalogue")
+            return render_template("catalogue.html", **context)
         with read_snapshot(path) as db:
             workspace = Workspace(db)
             search = _text(request.args, "search") or _text(request.args, "q")
@@ -181,6 +198,8 @@ def register_staged_routes(app, path, page_context, completed, load_confirmation
 
     @app.get(prefix + "/assets/<uuid:asset>")
     def staged_asset(asset):
+        if not fixture:
+            return redirect(url_for("asset_detail", asset_id=asset), code=303)
         with read_snapshot(path) as db:
             workspace = Workspace(db)
             asset = str(asset)
@@ -223,11 +242,14 @@ def register_staged_routes(app, path, page_context, completed, load_confirmation
             display = _text(request.args, "display")
             number = _number(request.args, "page")
             projection = workspace.projection
-            findings = projection.findings(dispositions=(disposition,) if disposition else (),
+            asset = _text(request.args, "asset", 36)
+            reference = Reference("asset", asset) if asset else None
+            findings = projection.findings(reference=reference, dispositions=(disposition,) if disposition else (),
                                            categories=(category,) if category else (),
                                            offset=(number - 1) * PAGE_SIZE, limit=PAGE_SIZE)
             return page("Staged Reconciliation", "findings", workspace, findings=findings, disposition=disposition,
-                        category=category, display=display, number=number, categories=sorted({row.category for row in projection.results
+                        category=category, display=display, number=number, scoped_asset=asset,
+                        categories=sorted({row.category for row in projection.results
                                                                             if row.disposition != "coverage"}),
                         more=findings.filtered_counts.total > number * PAGE_SIZE)
 
@@ -290,7 +312,8 @@ def register_staged_routes(app, path, page_context, completed, load_confirmation
             stamp = [evidence.epoch, evidence.generation]
             if request.method == "GET":
                 state = dict(origin=_origin(request.args), wide=False, pairs=[], stamp=stamp, query="", page=1,
-                             kind="asset", actual_query="", expected_query="", actual_page=1, expected_page=1,
+                             kind="entity" if request.args.get("device") else "asset",
+                             actual_query="", expected_query="", actual_page=1, expected_page=1,
                              actual="", target="")
                 reference_kind, _, identity = state["origin"]["observed"].partition("-")
                 endpoint = workspace.observed.get(Reference(reference_kind, identity))
@@ -411,10 +434,17 @@ def register_staged_routes(app, path, page_context, completed, load_confirmation
                     }, path)
                 except ValidationError as error:
                     abort(409, description=str(error))
+                try:
+                    origin_asset = uuid_text(request.args["asset"]) if request.args.get("asset") else None
+                except ValueError:
+                    abort(400, description="Choose a valid Asset.")
                 proof = bound(unlink_signer, {"command": preview["command"], "digest": preview["digest"],
-                                             "freshness": preview["evidence"]["freshness"] if preview["evidence"] else None})
+                                             "freshness": preview["evidence"]["freshness"] if preview["evidence"] else None,
+                                             "asset": origin_asset})
                 return render_template("active_comparison_action.html", **page_context(
                     "Confirm association removal", active="reconciliation", association=preview["impact"], proof=proof,
+                    selection=_text(request.args, "node", 150) if origin_asset else None,
+                    back=url_for("asset_detail", asset_id=origin_asset) if origin_asset else url_for("staged_bulk"),
                 ))
             proof, expired = load(unlink_signer)
             if expired:
@@ -423,6 +453,8 @@ def register_staged_routes(app, path, page_context, completed, load_confirmation
                 commit_association(proof, path)
             except ValidationError as error:
                 abort(409, description=str(error))
+            if proof.get("asset"):
+                return completed("asset_detail", "Association removed.", asset_id=proof["asset"])
             return completed("staged_bulk", "Association removed.")
 
 

@@ -1,0 +1,51 @@
+{% macro tree(nodes) %}
+<ul class="catalogue-tree">
+  {% for node in nodes %}
+  <li data-node="{{ node.key }}" data-search="{{ node.name }} {{ node.identifier }}{% if node.kind in ('Device', 'Entity') %} {{ node.details[0][1] }}{% endif %}">
+    <div class="catalogue-row">
+      {% if node.children %}
+      <button type="button" class="catalogue-disclosure" aria-label="Toggle {{ node.name }}"
+              aria-controls="children-{{ node.key }}" aria-expanded="{{ 'true' if node in catalogue_branch else 'false' }}" data-disclosure>
+        <span aria-hidden="true">▸</span>
+      </button>
+      {% else %}<span class="catalogue-spacer"></span>{% endif %}
+      <a href="{{ node.destination or url_for('staged_assets', node=node.key) }}" class="catalogue-record"
+         {% if node == catalogue_node %}aria-current="page"{% endif %}>
+        <span>{{ node.name }}</span>
+        {% if node.discrepancy %}<span class="catalogue-discrepancy" role="img" aria-label="Outstanding discrepancy"></span>{% endif %}
+        {% if node.identifier and node.identifier != node.name %}<small>{{ node.identifier }}</small>{% endif %}
+      </a>
+      {% if node.actions %}
+      <details class="catalogue-actions">
+        <summary aria-label="Actions for {{ node.name }}">⋯</summary>
+        <ul>
+          {% for label, url in node.actions %}<li><a href="{{ url }}">{{ label }}</a></li>{% endfor %}
+        </ul>
+      </details>
+      {% endif %}
+    </div>
+    {% if node.children %}
+    <div id="children-{{ node.key }}" data-children{% if node not in catalogue_branch %} hidden{% endif %}>
+      {{ tree(node.children) }}
+    </div>
+    {% endif %}
+  </li>
+  {% endfor %}
+</ul>
+{% endmacro %}
+
+<aside class="catalogue-navigation" aria-labelledby="catalogue-heading">
+  {% if request.endpoint == "staged_assets" and notice %}<p role="status" data-command-notice>{{ notice }}</p>{% endif %}
+  <div class="catalogue-toolbar">
+    <h2 id="catalogue-heading">Catalogue</h2>
+    <a class="title-action" href="{{ url_for('model_new') }}">Add Model</a>
+  </div>
+  <label>Search catalogue <input type="search" value="{{ request.args.get('search') or request.args.get('q') or '' }}" data-catalogue-search></label>
+  {% if request.args.get('model_id') and request.endpoint == 'staged_assets' or request.args.get('manufacturer_id') or request.args.get('device_class_id') %}
+  <a href="{{ url_for('staged_assets') }}">Clear catalogue filter</a>
+  {% endif %}
+  <nav aria-label="Models and Assets">
+    {{ tree(catalogue_tree) }}
+    <p data-catalogue-empty{% if catalogue_tree %} hidden{% endif %}>No matching Models or records.</p>
+  </nav>
+</aside>

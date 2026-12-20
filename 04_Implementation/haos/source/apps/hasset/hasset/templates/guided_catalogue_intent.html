@@ -28,7 +28,7 @@
 {% block content %}
 {% if migration %}<p><a href="{{ url_for('catalogue_migration_review') }}">Migration preflight</a> ·
   <a href="{{ url_for('catalogue_migration_activation_inventory') }}">Check the saved activation inventory</a></p>
-{% else %}<p><a href="{{ url_for('model_index') }}">Models</a> · <a href="{{ url_for('staged_assets') }}">Assets</a></p>{% endif %}
+{% elif catalogue_node %}<p><a href="{{ catalogue_node.destination or url_for('staged_assets', node=catalogue_node.key) }}">Cancel and return to {{ catalogue_node.name }}</a></p>{% endif %}
 {% if notice %}<p role="status" data-command-notice>{{ notice }}</p>{% endif %}
 {% if error %}<div role="alert" class="errors"><h2>Review blocked</h2><p>{{ error }}</p></div>{% endif %}
 {% set steps = [('integrations','Intended Integrations'),('models','Model applicability'),('assets','Asset selections'),

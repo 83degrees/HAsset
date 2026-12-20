@@ -176,15 +176,19 @@ def create_app(build=None, *, database_path: Path = DATABASE_PATH, staged_fixtur
 
     @app.before_request
     def route_catalogue_mode():
+        migration_root = "/settings/catalogue-migration"
+        if (request.path == migration_root or request.path.startswith(migration_root + "/")) and active_catalogue():
+            return redirect(url_for("staged_assets"), code=303)
         if request.path.startswith("/catalogue/"):
             if not active_catalogue():
                 abort(404)
             return
-        if request.path in {"/reconciliation", "/assets", "/home-assistant/bulk-association"}:
+        if request.path in {"/reconciliation", "/assets", "/models", "/home-assistant/bulk-association"}:
             if request.method == "GET" and active_catalogue():
-                endpoint = {"/reconciliation": "staged_findings", "/assets": "staged_assets"}.get(request.path, "staged_bulk")
+                endpoint = {"/reconciliation": "staged_findings", "/assets": "staged_assets",
+                            "/models": "staged_assets"}.get(request.path, "staged_bulk")
                 filters = {key: request.args[key] for key in ("q", "search", "model_id", "category", "disposition",
-                                                              "page", "display") if key in request.args}
+                                                              "page", "display", "device_class_id", "manufacturer_id") if key in request.args}
                 return redirect(url_for(endpoint, **filters), code=303)
         if request.method == "POST" and (
             request.path.startswith("/reconciliation/")
@@ -238,18 +242,74 @@ def create_app(build=None, *, database_path: Path = DATABASE_PATH, staged_fixtur
         return moment.astimezone(UTC).strftime("%d %b %Y, %H:%M UTC")
 
     def page_context(title, active="settings", **extra):
+        activated = active_catalogue()
+        tree = catalogue_context(extra) if activated and request.endpoint in CATALOGUE_PAGES else {}
         return {
+            **tree,
             "sections": SECTIONS,
             "active": active,
             "title": title,
-            "catalogue_active": active_catalogue(),
+            "catalogue_active": activated,
             "notice": session.pop("_status", None),
             **extra,
         }
 
+    from .catalogue_tree import build_tree, selected_branch
+    from .excel_target_intent import stored_intent
+    from .staged_association import Workspace
+
+    CATALOGUE_PAGES = {
+        "staged_assets", "model_detail", "model_edit", "model_new", "model_preview", "model_confirm",
+        "asset_detail", "asset_new", "asset_action", "asset_save", "asset_preview", "asset_confirm",
+        "staged_workspace", "staged_confirm", "active_remove_association",
+        "catalogue_active_intent", "catalogue_active_intent_confirm",
+    }
+
+    def catalogue_context(extra):
+        if extra.get("format_change") or (request.endpoint in {
+            "staged_workspace", "staged_confirm", "active_remove_association"
+        } and not extra.get("selection")):
+            return {}
+        args = request.view_args or {}
+        asset = extra.get("asset")
+        values = extra.get("values", {})
+        model_id = args.get("model_id") or request.args.get("model") or (
+            values.get("model_id") if request.endpoint == "asset_new" else None
+        )
+        asset_id = args.get("asset_id") or request.args.get("asset") or (asset["id"] if asset else None)
+        key = extra.get("selection") or request.args.get("node", "")[:300] or request.form.get("catalogue_node", "")[:300]
+        if (asset_id or model_id) and not extra.get("selection"):
+            key = f"asset-{asset_id}" if asset_id else f"model-{model_id}"
+        filters = request.args if request.endpoint == "staged_assets" else {}
+        intent_context = {}
+        with read_snapshot(database_path) as db:
+            if request.endpoint in {"model_detail", "asset_detail"}:
+                integrations, concurrency, edges = stored_intent(db)
+                if model_id:
+                    intent_context = {"matrix_integrations": [integrations[i] for i in sorted(edges["Model Integrations"][model_id])],
+                                      "matrix_cells": edges["Definition Integrations"], "concurrent": concurrency.get(model_id)}
+                elif asset_id:
+                    intent_context = {"selected_integrations": [integrations[i] for i in sorted(edges["Asset Integrations"][asset_id])]}
+            roots = build_tree(Workspace(db), model_id=filters.get("model_id", "")[:64],
+                               device_class_id=filters.get("device_class_id", "")[:64],
+                               manufacturer_id=filters.get("manufacturer_id", "")[:64])
+        branch = selected_branch(roots, key)
+        return {"catalogue_tree": roots, "catalogue_branch": branch, "catalogue_node": branch[-1] if branch else None,
+                "catalogue_detail": bool(branch or request.endpoint != "staged_assets"), **intent_context}
+
     record_url = configure_register_ui(app, REGISTER_LABELS)
 
     def completed(endpoint, message, **params):
+        if isinstance(message, CatalogueResult) and active_catalogue() and endpoint in {"model_detail", "asset_detail"}:
+            if not message.evidence and request.form.get("catalogue_node") is not None:
+                session["_status"] = message.message
+                return redirect(url_for(endpoint, **params), code=303)
+            key = "model-" + params["model_id"] if endpoint == "model_detail" else "asset-" + params["asset_id"]
+            return render_template(
+                "ha_catalogue_result.html",
+                **page_context("Catalogue change saved", message=message, destination=url_for(endpoint, **params),
+                               selection=key),
+            )
         if isinstance(message, CatalogueResult):
             return render_template(
                 "ha_catalogue_result.html",

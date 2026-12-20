@@ -73,7 +73,8 @@ def register_asset_routes(app, path, page_context, completed, bind_preview, load
 
     @app.get("/assets/new")
     def asset_new():
-        return editor("created", values={"observation_id": request.args.get("observation_id")})
+        return editor("created", values={"observation_id": request.args.get("observation_id"),
+                                         "model_id": request.args.get("model_id")})
 
     @app.get("/assets/<asset_id>/action/<action>")
     def asset_action(asset_id, action):
