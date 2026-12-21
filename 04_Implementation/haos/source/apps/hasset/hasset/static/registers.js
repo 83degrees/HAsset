@@ -204,6 +204,11 @@
         tab.tabIndex = active ? 0 : -1;
         panels[i].hidden = !active;
       });
+      const edit = record.closest("main").querySelector("[data-integration-edit]");
+      if (edit) {
+        edit.hidden = !["Details", "Model Information", "Integrations"].includes(button.textContent);
+        edit.href = button.textContent === "Integrations" ? edit.dataset.integrationEdit : edit.dataset.detailsEdit;
+      }
       if (focus) button.focus();
     }
     const buttons = panels.map((panel, i) => {

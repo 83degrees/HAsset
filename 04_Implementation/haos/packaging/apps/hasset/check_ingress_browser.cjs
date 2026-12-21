@@ -582,6 +582,10 @@ async function exercise(browser, mode, scheme, host, scenario = "legacy") {
       await fitFixtureFrame();
       const edit = frame.locator(".catalogue-detail");
       const readySearch = frame.locator("[data-catalogue-search]:enabled");
+      async function addRecord(name) {
+        await frame.locator(".catalogue-add summary").press("Enter");
+        await frame.locator(".catalogue-add").getByRole("link", {name, exact: true}).click();
+      }
       await capture("catalogue-landscape");
       await openSection("Reconciliation");
       await frame.getByRole("heading", {name: "Reconciliation", exact: true}).waitFor();
@@ -589,7 +593,7 @@ async function exercise(browser, mode, scheme, host, scenario = "legacy") {
       for (let index = 0; index < 3; index++) {
         const title = ["Hall sensor", "Office sensor", "Utility sensor"][index];
         const assetName = index === 2 ? "West entry unit" : title + " unit";
-        await frame.getByRole("link", {name: "Add Model", exact: true}).click();
+        await addRecord("Model");
         await edit.locator('[name="manufacturer_id"]').selectOption({label: "maker · Synthetic manufacturer (1–1000)"});
         await edit.locator('[name="device_class_id"]').selectOption({label: "sensor · Synthetic sensor"});
         const deviceClassId = await edit.locator('[name="device_class_id"]').inputValue();
@@ -617,8 +621,8 @@ async function exercise(browser, mode, scheme, host, scenario = "legacy") {
         }
         const modelRow = modelLink.locator("../..");
         assert.equal(await modelRow.locator(":scope > [data-children]").count(), 0);
-        await modelRow.locator("summary").press("Enter");
-        await modelRow.getByRole("link", {name: "Add Physical Asset", exact: true}).click();
+        assert.match(await modelLink.textContent(), /\(0\)/);
+        await addRecord("Physical Asset");
         assert.match(await edit.locator('select[name="model_id"] option:checked').textContent(), new RegExp(title));
         await edit.locator('[name="sequence"]').fill("1");
         await edit.locator('[name="display_name"]').fill(assetName);
@@ -633,13 +637,13 @@ async function exercise(browser, mode, scheme, host, scenario = "legacy") {
       await capture("catalogue-filtered-selection-landscape");
       assert.equal(await readySearch.inputValue(), "Utility sensor");
       assert.equal(await catalogueTree.locator(".catalogue-record").filter({hasText: "Hall sensor"}).count(), 0);
-      await edit.getByRole("link", {name: "Edit descriptive details"}).click();
+      await edit.getByRole("link", {name: "Edit", exact: true}).click();
       await edit.locator('[name="notes"]').fill("Synthetic review note");
-      await submit(button("Save details"), "/save", 303);
+      await submit(button("Save"), "/save", 303);
       await edit.getByText("Synthetic review note", {exact: true}).waitFor();
-      await edit.getByRole("link", {name: "Edit descriptive details"}).click();
+      await edit.getByRole("link", {name: "Edit", exact: true}).click();
       await edit.getByRole("link", {name: "Cancel", exact: true}).click();
-      await edit.getByRole("link", {name: "Edit descriptive details"}).waitFor();
+      await edit.getByRole("link", {name: "Edit", exact: true}).waitFor();
       await edit.getByText("Synthetic review note", {exact: true}).waitFor();
       assert.equal(await readySearch.inputValue(), "Utility sensor");
       assert.equal(await catalogueTree.locator(".catalogue-record").filter({hasText: "Hall sensor"}).count(), 0);
@@ -660,6 +664,10 @@ async function exercise(browser, mode, scheme, host, scenario = "legacy") {
       assert(await attributes.getByRole("checkbox", {name: "Battery powered"}).isDisabled());
       assert.equal(await attributes.getByRole("checkbox", {name: "Portable"}).count(), 0);
       await attributes.getByText("Not set", {exact: true}).waitFor();
+      await frame.getByRole("tab", {name: "Entities", exact: true}).click();
+      await frame.getByRole("tabpanel", {name: "Entities"}).getByText("Synthetic entity", {exact: true}).waitFor();
+      await capture("beta4-model-definitions");
+      await frame.getByRole("tab", {name: "Integrations", exact: true}).click();
       const matrix = frame.getByRole("region", {name: "Definition applicability matrix", exact: true});
       const checked = matrix.getByRole("checkbox", {name: "Synthetic entity — Synthetic lights"});
       const unchecked = matrix.getByRole("checkbox", {name: "Synthetic entity — Synthetic bridge"});
@@ -722,9 +730,17 @@ async function exercise(browser, mode, scheme, host, scenario = "legacy") {
       await mainEntity.click();
       await frame.getByText("Observed Device", {exact: true}).waitFor();
       const breadcrumb = frame.getByRole("navigation", {name: "Record breadcrumb"});
-      await breadcrumb.getByRole("link", {name: "Synthetic model"}).waitFor();
-      await breadcrumb.getByRole("link", {name: "Bridge"}).waitFor();
-      await breadcrumb.getByRole("link", {name: "Synthetic expected Device"}).click();
+      await breadcrumb.getByRole("link", {name: /Synthetic model$/}).waitFor();
+      await breadcrumb.getByRole("link", {name: /Bridge$/}).waitFor();
+      await breadcrumb.getByRole("link", {name: /Device Child$/}).waitFor();
+      await capture("beta4-expanded-catalogue-and-breadcrumbs", breadcrumb);
+      await page.setViewportSize({width: 390, height: 850});
+      await fitFixtureFrame();
+      assert(await breadcrumb.evaluate(nav => nav.scrollWidth <= nav.clientWidth));
+      await capture("beta4-breadcrumbs-narrow", breadcrumb);
+      await page.setViewportSize({width: 1280, height: 1050});
+      await fitFixtureFrame();
+      await breadcrumb.getByRole("link", {name: /Synthetic expected Device$/}).click();
       const assetInformation = frame.getByRole("region", {name: "Asset information"});
       await assetInformation.getByRole("heading", {name: "Model Attributes"}).waitFor();
       assert(await assetInformation.getByRole("checkbox", {name: "Supports dimming"}).isChecked());
@@ -732,8 +748,11 @@ async function exercise(browser, mode, scheme, host, scenario = "legacy") {
       await assetInformation.getByText("Not set", {exact: true}).waitFor();
       assert.equal(await frame.getByRole("region", {name: "Related records", exact: true}).count(), 0);
       await capture("beta3-asset-information");
-      await frame.getByRole("tab", {name: "Expected Entities", exact: true}).click();
-      const matches = frame.getByRole("tabpanel", {name: "Expected Entities"});
+      await frame.getByRole("tab", {name: "Integrations", exact: true}).click();
+      await frame.getByRole("tabpanel", {name: "Integrations"}).getByRole("radio", {name: "Synthetic bridge"}).waitFor();
+      await capture("beta4-asset-integrations");
+      await frame.getByRole("tab", {name: "Entities", exact: true}).click();
+      const matches = frame.getByRole("tabpanel", {name: "Entities"});
       const actualOnly = matches.getByRole("row").filter({hasText: "light.browser_main"});
       await actualOnly.getByRole("img", {name: /Entity has no confirmed association/}).waitFor();
       assert.equal(await actualOnly.getByRole("cell", {name: "—", exact: true}).count(), 1);
@@ -769,11 +788,105 @@ async function exercise(browser, mode, scheme, host, scenario = "legacy") {
 
       await search.fill("");
       await catalogueTree.getByRole("link", {name: /^Concurrent model/}).click();
-      await frame.getByRole("link", {name: "Edit Integration applicability"}).click();
-      endpoint = "/catalogue/intent";
-      await check("Concurrent entity — Synthetic bridge").waitFor();
-      assert(await check("Concurrent entity — Synthetic bridge").isChecked());
-      await capture("active-matrix-narrow", frame.getByRole("region", {name: "Scrollable Definition applicability matrix"}));
+      await frame.getByRole("heading", {name: "Concurrent model", exact: true}).waitFor();
+      await frame.getByRole("tab", {name: "Integrations", exact: true}).click();
+      const integrationEdit = frame.getByRole("link", {name: "Edit", exact: true});
+      const editHref = await integrationEdit.getAttribute("href");
+      assert.match(editHref, /\/catalogue\/model\/[^/]+\/integrations/);
+      const [integrationResponse] = await Promise.all([
+        page.waitForResponse(response => response.url().endsWith(editHref) && response.request().isNavigationRequest()),
+        integrationEdit.click(),
+      ]);
+      assert.equal(integrationResponse.status(), 200);
+      await frame.locator("form[data-applicability]").waitFor();
+      const choice = check("Synthetic bridge");
+      const bridgeCell = check("Concurrent entity — Synthetic bridge");
+      assert(await bridgeCell.isChecked());
+      await choice.uncheck();
+      await bridgeCell.waitFor({state: "hidden"});
+      await choice.check();
+      await bridgeCell.waitFor({state: "visible"});
+      assert(await bridgeCell.isChecked());
+      await page.setViewportSize({width: 390, height: 850});
+      await fitFixtureFrame();
+      await capture("beta4-model-integrations-narrow", frame.getByRole("region", {name: "Definition applicability matrix"}));
+      await frame.getByRole("link", {name: "Cancel", exact: true}).click();
+      await frame.getByRole("tabpanel", {name: "Integrations"}).waitFor();
+      await page.setViewportSize({width: 1280, height: 900});
+      await fitFixtureFrame();
+
+      await catalogueTree.getByRole("link", {name: /^sensormaker2_001/}).click();
+      await frame.getByRole("heading", {name: "sensormaker2_001", exact: true}).waitFor();
+      await frame.getByRole("tab", {name: "Integrations", exact: true}).click();
+      const assetIntegrations = frame.getByRole("tabpanel", {name: "Integrations"});
+      assert(await assetIntegrations.getByRole("checkbox", {name: "Synthetic bridge"}).isChecked());
+      await frame.getByRole("link", {name: "Edit", exact: true}).click();
+      await check("Synthetic bridge").uncheck();
+      await frame.getByRole("button", {name: "Save", exact: true}).click();
+      await frame.getByRole("heading", {name: "Review Integration changes"}).waitFor();
+      await capture("beta4-asset-integration-review");
+      await frame.getByRole("link", {name: "Cancel", exact: true}).click();
+      assert(await assetIntegrations.getByRole("checkbox", {name: "Synthetic bridge"}).isChecked());
+
+      const referenceCrumb = frame.getByRole("navigation", {name: "Record breadcrumb"});
+      const originModel = catalogueTree.getByRole("link", {name: /^Synthetic model/});
+      await originModel.click();
+      await frame.getByRole("heading", {name: "Synthetic model", exact: true}).waitFor();
+      await referenceCrumb.getByRole("link", {name: /Synthetic manufacturer$/}).click();
+      await referenceCrumb.locator('[aria-current="page"]').filter({hasText: "Synthetic manufacturer"}).waitFor();
+      await catalogueTree.locator('[aria-current="page"]').filter({hasText: "Synthetic manufacturer"}).waitFor();
+      await capture("beta4-contextual-manufacturer", referenceCrumb);
+      await page.setViewportSize({width: 390, height: 850});
+      await fitFixtureFrame();
+      assert(await referenceCrumb.evaluate(nav => nav.scrollWidth <= nav.clientWidth));
+      await capture("beta4-contextual-manufacturer-narrow", referenceCrumb);
+      await page.setViewportSize({width: 1280, height: 900});
+      await fitFixtureFrame();
+      await referenceCrumb.getByRole("link", {name: /Synthetic sensor$/}).click();
+      await referenceCrumb.locator('[aria-current="page"]').filter({hasText: "Synthetic sensor"}).waitFor();
+      await catalogueTree.locator('[aria-current="page"]').filter({hasText: "Synthetic sensor"}).waitFor();
+      assert.equal(await referenceCrumb.getByRole("listitem").count(), 1);
+      await capture("beta4-contextual-device-class", referenceCrumb);
+
+      for (const record of ["Device Class", "Manufacturer"]) {
+        if (record === "Manufacturer") {
+          await originModel.click();
+          await frame.getByRole("heading", {name: "Synthetic model", exact: true}).waitFor();
+        }
+        await addRecord(record);
+        const editor = frame.locator("form#form");
+        const code = record === "Device Class" ? "empty" : "spare";
+        await editor.locator('[name="code"]').fill(code);
+        await editor.locator('[name="display_name"]').fill("Synthetic " + record);
+        if (record === "Manufacturer") {
+          await editor.locator('[name="model_number_min"]').fill("2001");
+          await editor.locator('[name="model_number_max"]').fill("2010");
+        }
+        await editor.getByRole("button", {name: "Save", exact: true}).click();
+        await frame.getByRole("heading", {name: "Synthetic " + record, exact: true}).waitFor();
+      }
+      await catalogueTree.getByRole("link", {name: /^Synthetic Device Class.*\(0\)/}).waitFor();
+      assert.equal(await catalogueTree.getByRole("link", {name: /^Synthetic Manufacturer/}).count(), 0);
+      assert.equal(await catalogueTree.locator('[aria-current="page"]').count(), 0);
+      await referenceCrumb.locator('[aria-current="page"]').filter({hasText: "Synthetic Manufacturer"}).waitFor();
+      assert.equal(await referenceCrumb.getByRole("listitem").count(), 1);
+      const manufacturerUrl = await referenceCrumb.evaluate(nav => nav.ownerDocument.URL);
+      const manufacturer = new URL(manufacturerUrl).pathname.split("/").at(-1);
+      await page.setViewportSize({width: 390, height: 850});
+      await fitFixtureFrame();
+      assert(await referenceCrumb.evaluate(nav => nav.scrollWidth <= nav.clientWidth));
+      await capture("beta4-standalone-manufacturer-narrow", referenceCrumb);
+      await page.setViewportSize({width: 1280, height: 900});
+      await fitFixtureFrame();
+      await addRecord("Model");
+      const modelForm = frame.locator("form#form");
+      assert.equal(await modelForm.locator('select[name="manufacturer_id"]').inputValue(), manufacturer);
+      assert.equal(await modelForm.locator('select[name="device_class_id"]').inputValue(), "");
+      await capture("beta4-standalone-model-preselection");
+      await modelForm.getByRole("link", {name: "Cancel", exact: true}).click();
+      await frame.getByRole("heading", {name: "Synthetic Manufacturer", exact: true}).waitFor();
+      await frame.getByRole("link", {name: "Back to catalogue", exact: true}).click();
+      await frame.getByRole("heading", {name: "Synthetic model", exact: true}).waitFor();
       return "legacy and staged preflight, active catalogue creation, aged guided save, isolated same-origin App writes and cross-App proof rejection, keyboard matrices, survivor, retirement, saved revision and atomic activation";
     }
     if (scheme === "https" && mode === "core-policy" && process.env.ASTV_BASELINE !== "1") {

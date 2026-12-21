@@ -22,10 +22,17 @@ class Node:
     discrepancy: bool = False
     discrepancy_reason: str = ""
     destination: str = ""
+    child_count: int = 0
+    via: str = ""
+
+    @property
+    def child_capable(self):
+        return self.kind not in {"Entity", "Expected Entity"}
 
     def mark_ancestors(self):
         for child in self.children:
             child.mark_ancestors()
+        self.child_count = len(self.children)
         self.discrepancy |= any(child.discrepancy for child in self.children)
 
 
@@ -59,7 +66,7 @@ def build_tree(workspace, *, filters=None, selected=""):
     def association(asset, **scope):
         return url_for("staged_workspace", origin="asset", value=asset, **scope)
 
-    def observed(item, asset):
+    def observed(item, asset, via):
         row = item.observation
         kind = "Device" if row.endpoint.kind == "ha_device" else "Entity"
         name, name_source = observed_name(workspace, row)
@@ -71,7 +78,8 @@ def build_tree(workspace, *, filters=None, selected=""):
         reason = " ".join(dict.fromkeys(result.reason for result in findings))
         node = Node(f"{row.endpoint.kind}-{row.endpoint.id}", kind,
                     name or ("Unnamed Device" if kind == "Device" else row.identifier), row.identifier,
-                    discrepancy=bool(reason), discrepancy_reason=reason)
+                    discrepancy=bool(reason), discrepancy_reason=reason, via=via)
+        node.destination = url_for("staged_assets", node=node.key, via=via)
         node.details.extend([
             ("Registry key", row.native_key), ("Integration", row.domain),
             ("Config entry", entry_names.get(row.entry_id) or row.entry_key),
@@ -115,7 +123,6 @@ def build_tree(workspace, *, filters=None, selected=""):
         if asset["status"] == "active":
             node.actions.extend([
                 ("Edit", url_for("asset_action", asset_id=identity, action="edit")),
-                ("Select Integrations", url_for("catalogue_active_intent", asset=identity)),
                 ("Review associations", association(identity)),
             ])
         for integration in inspection.for_asset(reference):
@@ -131,10 +138,10 @@ def build_tree(workspace, *, filters=None, selected=""):
                 child.actions.append(("Associate existing Device or Entity",
                                       association(identity, domain=domain, entry=entry.key or "", entry_id=entry.identity or "", direct=1)))
                 for device in entry.devices:
-                    branch = observed(device.endpoint, identity)
-                    branch.children.extend(observed(entity, identity) for entity in device.entities)
+                    branch = observed(device.endpoint, identity, child.key)
+                    branch.children.extend(observed(entity, identity, child.key) for entity in device.entities)
                     child.children.append(branch)
-                child.children.extend(observed(entity, identity) for entity in entry.entities)
+                child.children.extend(observed(entity, identity, child.key) for entity in entry.entities)
                 node.children.append(child)
         expected = Node(f"expected-coverage-{identity}", "Expected coverage", "Expected-only")
         for item in inspection.expected_only(reference):
@@ -157,39 +164,72 @@ def build_tree(workspace, *, filters=None, selected=""):
             node.children.append(expected)
         return node
 
-    roots = []
+    model_groups = defaultdict(lambda: defaultdict(list))
     for record in db.execute(
         "SELECT id,display_name,generated_identifier,device_class_id,manufacturer_id FROM models "
         "ORDER BY coalesce(nullif(display_name,''),generated_identifier) COLLATE NOCASE,id"
     ):
         identity = record["id"]
-        if identity != selected_model and any(
-            filters.get(field) and record[column] != filters[field]
-            for field, column in (("model_id", "id"), ("device_class_id", "device_class_id"),
-                                  ("manufacturer_id", "manufacturer_id"))
-        ):
-            continue
         identifier = record["generated_identifier"]
         node = Node(f"model-{identity}", "Model", record["display_name"] or identifier, identifier,
                     destination=url_for("model_detail", model_id=identity))
         node.actions.extend([
             ("Edit", url_for("model_edit", model_id=identity)),
             ("Add Physical Asset", url_for("asset_new", model_id=identity)),
-            ("Edit applicability and definitions", url_for("catalogue_active_intent", model=identity)),
         ])
         node.children.extend(asset_node(asset) for asset in sorted(
             assets_by_model[identity], key=lambda row: ((row["display_name"] or row["generated_identifier"]).casefold(),
                                                         row["id"])))
         node.mark_ancestors()
-        roots.append(node)
+        model_groups[record["device_class_id"]][record["manufacturer_id"]].append(node)
+
+    manufacturers = {row["id"]: row for row in db.execute(
+        "SELECT id,display_name,code FROM manufacturers ORDER BY display_name COLLATE NOCASE,id"
+    )}
+    roots = []
+    for owner in db.execute("SELECT id,display_name,code FROM device_classes ORDER BY display_name COLLATE NOCASE,id"):
+        class_id = owner["id"]
+        node = Node(f"device_class-{class_id}", "Device Class", owner["display_name"], owner["code"],
+                    destination=url_for("reference_detail", name="device_classes", record_id=class_id, catalogue=1,
+                                        node=f"device_class-{class_id}"))
+        node.actions.extend([
+            ("Edit", url_for("reference_editor", name="device_classes", record_id=class_id, catalogue=1, node=node.key)),
+            ("Add Model", url_for("model_new", device_class_id=class_id, node=node.key)),
+        ])
+        groups = model_groups[class_id]
+        node.child_count = len(groups)
+        for manufacturer_id, manufacturer in manufacturers.items():
+            models = groups.get(manufacturer_id)
+            if not models:
+                continue
+            key = f"manufacturer-{manufacturer_id}-{class_id}"
+            child = Node(key, "Manufacturer", manufacturer["display_name"], manufacturer["code"],
+                         destination=url_for("reference_detail", name="manufacturers", record_id=manufacturer_id, catalogue=1, node=key),
+                         child_count=len(models), discrepancy=any(model.discrepancy for model in models))
+            child.actions.extend([
+                ("Edit", url_for("reference_editor", name="manufacturers", record_id=manufacturer_id, catalogue=1, node=key)),
+                ("Add Model", url_for("model_new", device_class_id=class_id, manufacturer_id=manufacturer_id, node=key)),
+            ])
+            child.children = [
+                model for model in models if model.key == f"model-{selected_model}" or all(
+                    not filters.get(field) or filters[field] == value for field, value in
+                    (("model_id", model.key.removeprefix("model-")), ("device_class_id", class_id),
+                     ("manufacturer_id", manufacturer_id))
+                )
+            ]
+            if child.children or key == selected:
+                node.children.append(child)
+        node.discrepancy = any(model.discrepancy for models in groups.values() for model in models)
+        if node.children or node.key == selected or not filters:
+            roots.append(node)
     return roots
 
 
-def selected_branch(nodes, key):
+def selected_branch(nodes, key, via=""):
     for node in nodes:
-        if node.key == key:
+        if node.key == key and (not via or node.via == via):
             return [node]
-        branch = selected_branch(node.children, key)
+        branch = selected_branch(node.children, key, via)
         if branch:
             return [node, *branch]
     return []

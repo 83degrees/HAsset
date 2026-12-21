@@ -8,7 +8,7 @@
   const empty = nav.querySelector("[data-catalogue-empty]");
   const rows = Array.from(tree.querySelectorAll("[data-node]"));
   const selected = tree.querySelector("[aria-current='page']");
-  const key = location.pathname.split(/\/(?:models|assets|catalogue)(?:\/|$)/)[0] + "/hasset/catalogue";
+  const key = location.pathname.split(/\/(?:models|assets|catalogue|settings)(?:\/|$)/)[0] + "/hasset/catalogue";
   let saved = {};
   try {
     saved = JSON.parse(sessionStorage.getItem(key)) || {};
@@ -72,7 +72,23 @@
     persist();
   });
 
+  document.querySelectorAll("[data-applicability]").forEach(form => {
+    const options = [...form.querySelectorAll('input[name="applicable"]')];
+    const columns = form.querySelectorAll("[data-integration-column]");
+    function syncColumns() {
+      const selected = new Set(options.filter(input => input.checked).map(input => input.value));
+      for (const cell of columns) {
+        cell.hidden = !selected.has(cell.dataset.integrationColumn);
+        const checkbox = cell.querySelector("input");
+        if (checkbox) checkbox.disabled = cell.hidden;
+      }
+    }
+    for (const input of options) input.addEventListener("change", syncColumns);
+    syncColumns();
+  });
+
   let dirty = false;
+  detail.querySelector("[data-discard-edit]")?.addEventListener("click", () => { dirty = false; });
   detail.addEventListener("input", event => {
     if (event.target.closest("form")?.method === "post") dirty = true;
   });

@@ -52,14 +52,14 @@
     {% if catalogue_tree is defined %}
     {% include "catalogue_navigation.html" %}
     <section class="catalogue-detail" aria-label="Selected record" data-catalogue-detail>
-      <a class="catalogue-back" href="{{ url_for('staged_assets') }}" data-catalogue-back>Back to catalogue</a>
+      <a class="catalogue-back{% if catalogue_reference_return %} catalogue-origin-back{% endif %}" href="{{ catalogue_reference_return or url_for('staged_assets') }}" data-catalogue-back>Back to catalogue</a>
     {% endif %}
-    {% if catalogue_node and (view == 'detail' or request.endpoint == 'staged_assets') %}
+    {% if catalogue_node and (view in ('detail', 'reference_detail') or request.endpoint == 'staged_assets') %}
     <nav class="catalogue-breadcrumb" aria-label="Record breadcrumb">
       <ol>
-        {% for crumb in catalogue_branch if crumb.kind != 'Expected coverage' and (crumb.kind != 'Device' or crumb == catalogue_node) %}
-        <li>{% if crumb == catalogue_node %}<span aria-current="page">{{ crumb.name }}</span>
-          {% else %}<a href="{{ crumb.destination or url_for('staged_assets', node=crumb.key) }}">{{ crumb.name }}</a>{% endif %}</li>
+        {% for crumb in catalogue_branch if crumb.kind != 'Expected coverage' %}
+        <li>{% if crumb == catalogue_node %}<span aria-current="page"><small>{{ crumb.kind }}</small>{{ crumb.name }}</span>
+          {% else %}<a href="{{ crumb.destination or url_for('staged_assets', node=crumb.key) }}"><small>{{ crumb.kind }}</small>{{ crumb.name }}</a>{% endif %}</li>
         {% endfor %}
       </ol>
     </nav>
