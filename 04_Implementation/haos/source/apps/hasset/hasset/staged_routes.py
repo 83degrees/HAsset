@@ -5,6 +5,7 @@ from dataclasses import asdict
 from flask import abort, redirect, render_template, request, session
 from itsdangerous import BadSignature, URLSafeTimedSerializer
 
+from .asset_entity_rows import entity_groups, replacement_options
 from .assets import AssetCatalogue
 from .catalogue import ValidationError
 from .database import connect, read_snapshot
@@ -62,7 +63,7 @@ def _origin(args):
         except ValueError:
             abort(400, description="Choose an Expected Entity from an Asset.")
     return dict(name=name, value=_text(args, "value"), finding=_text(args, "finding", 64),
-                expected_entity=expected_entity,
+                expected_entity=expected_entity, expected_tab=name == "asset" and args.get("expected_tab") == "1",
                 disposition=_text(args, "disposition"), category=_text(args, "category"),
                 page=_number(args, "page"), display=_text(args, "display"), observed=_text(args, "observed"), asset=_text(args, "asset", 36),
                 domain=_text(args, "domain") if "domain" in args else None, entry=_text(args, "entry"),
@@ -71,6 +72,8 @@ def _origin(args):
 
 def _return_to(origin, *, confirmed=False):
     if origin["name"] == "asset":
+        if origin.get("expected_tab"):
+            return url_for("asset_detail", asset_id=origin["value"], tab="entities")
         if origin.get("expected_entity") and not confirmed:
             return url_for("staged_assets", node=f"expected-{origin['expected_entity']}")
         return url_for("staged_asset", asset=origin["value"])
@@ -100,7 +103,9 @@ class Context:
     def actual(self, row):
         if self.expected_entity:
             target = self.workspace.expected.get(self.expected_ref)
+            pinned = self.origin.get("observed") if self.origin.get("expected_tab") else None
             return (self.expected(self.expected_ref) and row.endpoint.kind == "ha_entity"
+                    and (not pinned or pinned == f"ha_entity-{row.endpoint.id}")
                     and _same_domain(target.identifier, row.identifier))
         if self.wide:
             return True
@@ -329,7 +334,8 @@ def register_staged_routes(app, path, page_context, completed, load_confirmation
                     picked_observed=picked_observed, picked_target=picked_target, manual_feedback=manual_feedback,
                     selected={tuple(pair) for pair in state["pairs"]},
                     selected_items={item["pair"]: item for item in result["items"]},
-                    draft=bound(signer, state), can_widen=state["origin"]["name"] != "bulk" and not context.expected_entity)
+                    draft=bound(signer, state), can_widen=state["origin"]["name"] != "bulk"
+                    and not (context.expected_entity or state["origin"].get("expected_tab")))
 
     @app.route(prefix + "/associations", methods=("GET", "POST"))
     def staged_workspace():
@@ -347,7 +353,8 @@ def register_staged_routes(app, path, page_context, completed, load_confirmation
                     if not context.expected(context.expected_ref):
                         abort(409, description="This Expected Entity is unavailable or already linked.")
                     state.update(kind="entity", target=context.expected_entity)
-                    return render_workspace(workspace, state, workspace.inspect([]))
+                    if not context.origin.get("expected_tab"):
+                        return render_workspace(workspace, state, workspace.inspect([]))
                 reference_kind, _, identity = state["origin"]["observed"].partition("-")
                 endpoint = workspace.observed.get(Reference(reference_kind, identity))
                 if endpoint and Context(workspace, state).actual(endpoint):
@@ -457,6 +464,75 @@ def register_staged_routes(app, path, page_context, completed, load_confirmation
                 abort(409, description=str(error))
             return completed("staged_findings", "Comparison review saved.")
 
+        @app.route(prefix + "/assets/<uuid:asset_id>/entities/<line_key>/<action>", methods=("GET", "POST"))
+        def asset_entity_review(asset_id, line_key, action):
+            if action not in {"association", "reconciliation", "change"}:
+                abort(404)
+            asset_id = str(asset_id)
+            back = url_for("asset_detail", asset_id=asset_id, tab="entities")
+            with read_snapshot(path) as db:
+                workspace = Workspace(db)
+                if asset_id not in workspace.assets:
+                    abort(404)
+                line = next((row for _, rows in entity_groups(workspace, asset_id, actions=False)
+                             for row in rows if row.key == line_key), None)
+                if line is None or (action != "reconciliation" and not line.association_id):
+                    abort(404)
+                options = replacement_options(workspace, asset_id, line) if action == "change" else ((), ())
+                observed_at = workspace.projection.evidence.captured_at
+                generation = workspace.projection.evidence.generation
+                freshness = workspace.projection.evidence.freshness
+            if action == "change" and not any(options):
+                abort(409, description="No eligible replacement is currently available.")
+            proof = None
+            impact = None
+            if request.method == "POST":
+                if action != "change":
+                    abort(405)
+                if request.form.get("preview"):
+                    reviewed, expired = load(unlink_signer)
+                    if expired or reviewed.get("asset_entity_review") != [asset_id, line_key, line.association_id]:
+                        abort(409, description="The reviewed association changed or expired. Review the change again.")
+                    try:
+                        commit_association(reviewed, path)
+                    except ValidationError as error:
+                        abort(409, description=str(error))
+                    return completed("asset_detail", "Association changed.", asset_id=asset_id, tab="entities")
+
+                choice_kind, _, identity = request.form.get("replacement", "").partition(":")
+                observed, expected = line.actual.endpoint.id, line.expected.endpoint.id
+                if choice_kind == "actual" and identity in {key for _, key in options[0]}:
+                    observed = identity
+                elif choice_kind == "expected" and identity in {key for _, key in options[1]}:
+                    expected = identity
+                else:
+                    abort(400, description="Choose an eligible replacement from this Asset's review.")
+                command = dict(kind="entities", action="reassign", observation_id=observed,
+                               target_kind="entity", target_id=expected)
+                try:
+                    preview = preview_association(command, path)
+                except ValidationError as error:
+                    abort(409, description=str(error))
+                impact = preview["impact"]
+                observed_at = preview["evidence"]["captured_at"]
+                generation = preview["evidence"]["generation"]
+                freshness = preview["evidence"]["freshness"]
+                if ([row["id"] for row in impact["removed"]] != [line.association_id]
+                        or preview["evidence"]["freshness"] != "current"):
+                    abort(409, description="The association or observation changed. Review the current links.")
+                proof = bound(unlink_signer, dict(
+                    command=preview["command"], digest=preview["digest"], freshness=preview["evidence"]["freshness"],
+                    asset_entity_review=[asset_id, line_key, line.association_id],
+                ))
+
+            title = {"association": "Association details", "reconciliation": "Reconciliation details",
+                     "change": "Change association"}[action]
+            return render_template("asset_entity_review.html", **page_context(
+                title, active="assets", selection=f"asset-{asset_id}", line=line,
+                action=action, options=options, impact=impact, proof=proof, back=back,
+                observed_at=observed_at, generation=generation, freshness=freshness,
+            ))
+
         @app.route(prefix + "/associations/remove", methods=("GET", "POST"))
         def active_remove_association():
             if request.method == "GET":
@@ -472,23 +548,37 @@ def register_staged_routes(app, path, page_context, completed, load_confirmation
                     origin_asset = uuid_text(request.args["asset"]) if request.args.get("asset") else None
                 except ValueError:
                     abort(400, description="Choose a valid Asset.")
+                expected_tab = request.args.get("expected_tab") == "1"
+                if expected_tab:
+                    link, = preview["impact"]["removed"]
+                    if kind != "entities" or link["id"] != request.args.get("link") or link["target_kind"] != "entity":
+                        abort(409, description="The selected Entity association changed.")
+                    with read_snapshot(path) as db:
+                        owner = db.execute("SELECT asset_id FROM expected_entity_identities WHERE id=?",
+                                           (link["target_id"],)).fetchone()
+                    if not owner or owner["asset_id"] != origin_asset:
+                        abort(409, description="This Entity association belongs to another Asset.")
                 proof = bound(unlink_signer, {"command": preview["command"], "digest": preview["digest"],
                                              "freshness": preview["evidence"]["freshness"] if preview["evidence"] else None,
-                                             "asset": origin_asset})
+                                             "asset": origin_asset, "expected_tab": expected_tab})
                 return render_template("active_comparison_action.html", **page_context(
                     "Confirm association removal", active="reconciliation", association=preview["impact"], proof=proof,
                     selection=_text(request.args, "node", 150) if origin_asset else None,
-                    back=url_for("asset_detail", asset_id=origin_asset) if origin_asset else url_for("staged_bulk"),
+                    back=url_for("asset_detail", asset_id=origin_asset, tab="entities" if expected_tab else None)
+                    if origin_asset else url_for("staged_bulk"),
                 ))
             proof, expired = load(unlink_signer)
             if expired:
                 abort(409, description="The association review expired. Open it again.")
+            if proof.get("command", {}).get("action") != "remove":
+                abort(409, description="Review this removal again.")
             try:
                 commit_association(proof, path)
             except ValidationError as error:
                 abort(409, description=str(error))
             if proof.get("asset"):
-                return completed("asset_detail", "Association removed.", asset_id=proof["asset"])
+                return completed("asset_detail", "Association removed.", asset_id=proof["asset"],
+                                 tab="entities" if proof.get("expected_tab") else None)
             return completed("staged_bulk", "Association removed.")
 
 
@@ -511,8 +601,9 @@ def _edit_selection(workspace, state, action):
     form = request.form
     command, _, value = action.partition(":")
     expected_entity = state["origin"].get("expected_entity")
-    if expected_entity and (command in {"widen", "narrow"} or (command == "target" and value != expected_entity)
-                            or (command == "search" and form.get("kind") != "entity")):
+    if ((expected_entity or state["origin"].get("expected_tab"))
+            and (command in {"widen", "narrow"} or (expected_entity and command == "target" and value != expected_entity)
+                 or (command == "search" and form.get("kind") != "entity"))):
         raise ValidationError("This review is scoped to the selected Expected Entity.")
     if command in ("widen", "narrow"):
         state.update(wide=command == "widen", page=1, actual_page=1, expected_page=1)

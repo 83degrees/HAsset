@@ -54,6 +54,16 @@
     <section class="catalogue-detail" aria-label="Selected record" data-catalogue-detail>
       <a class="catalogue-back" href="{{ url_for('staged_assets') }}" data-catalogue-back>Back to catalogue</a>
     {% endif %}
+    {% if catalogue_node and (view == 'detail' or request.endpoint == 'staged_assets') %}
+    <nav class="catalogue-breadcrumb" aria-label="Record breadcrumb">
+      <ol>
+        {% for crumb in catalogue_branch if crumb.kind != 'Expected coverage' and (crumb.kind != 'Device' or crumb == catalogue_node) %}
+        <li>{% if crumb == catalogue_node %}<span aria-current="page">{{ crumb.name }}</span>
+          {% else %}<a href="{{ crumb.destination or url_for('staged_assets', node=crumb.key) }}">{{ crumb.name }}</a>{% endif %}</li>
+        {% endfor %}
+      </ol>
+    </nav>
+    {% endif %}
     {% block page_heading %}<div class="page-heading"><h1>{{ title }}</h1>{% block title_actions %}{% endblock %}</div>{% endblock %}
     {% block content %}
     <p class="placeholder">This section is reserved for a future update.</p>

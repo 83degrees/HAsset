@@ -28,7 +28,8 @@ _RECORD_PATHS = {
 }
 _CATALOGUE_FILTERS = {"model_id", "device_class_id", "manufacturer_id"}
 _CATALOGUE_PATHS = {"staged_assets", "staged_asset", "staged_workspace", "staged_confirm",
-                    "catalogue_active_intent", "catalogue_active_intent_confirm", "active_remove_association"}
+                    "catalogue_active_intent", "catalogue_active_intent_confirm", "active_remove_association",
+                    "asset_entity_review"}
 _DYNAMIC_FILTER = re.compile(r"filter_[0-9a-f-]{36}_(?:exact|min|max)")
 _HA_KINDS = ("integrations", "devices", "entities")
 

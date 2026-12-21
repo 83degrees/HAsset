@@ -16,6 +16,7 @@ from hasset.assets import AssetCatalogue
 from hasset.catalogue import ValidationError
 from hasset.catalogue_tree import build_tree, selected_branch
 from hasset.ha_associations import commit_association, preview_association
+from hasset.ha_refresh import begin_refresh, fail_refresh
 from hasset.ha_registers import edit_scope
 from hasset.database import connect, read_snapshot
 from hasset.excel_analysis_v2 import export_active_analysis
@@ -252,6 +253,77 @@ class TargetRuntimeTests(TestCase):
             identity = self.fixture.row("entities", "e1")["id"]
             branch = selected_branch(build_tree(Workspace(db)), f"ha_entity-{identity}")
             self.assertFalse(branch[-1].discrepancy)
+
+    def test_asset_entity_lines_and_reviewed_replacement(self):
+        self.activate()
+        asset = self.expected["asset_id"]
+        registry = self.fixture.core.rows["config/entity_registry/list"]
+        registry.append(_entity("replacement", "light.synthetic_replacement", "lights", entry="lighting"))
+        self.fixture.publish()
+        replacement = self.fixture.row("entities", "replacement")["id"]
+        app = create_app({"version": "synthetic"}, database_path=self.path)
+        client = app.test_client()
+        ingress = dict(headers={"X-Ingress-Path": "/api/hassio_ingress/synthetic", "X-Remote-User-ID": "synthetic"},
+                       environ_overrides={"REMOTE_ADDR": "172.30.32.2"})
+        base = f"/catalogue/assets/{asset}/entities/expected-{self.legacy_id}"
+        with read_snapshot(self.path) as db:
+            original = db.execute("SELECT id FROM ha_entity_associations WHERE expected_entity_id=?",
+                                  (self.legacy_id,)).fetchone()[0]
+        detail = client.get(f"/assets/{asset}?tab=entities", **ingress)
+        self.assertEqual(detail.status_code, 200)
+        self.assertIn('data-record-default="Expected Entities"', detail.text)
+        self.assertIn("entity-match-difference", detail.text)
+        self.assertNotIn(f"<code>{original}</code>", detail.text)
+        association = client.get(base + "/association", **ingress)
+        self.assertIn(original, association.text)
+        self.assertEqual(client.get(base.replace(asset, str(uuid4())) + "/association", **ingress).status_code, 404)
+
+        with read_snapshot(self.path) as db:
+            naming = next(row for row in Workspace(db).projection.results if row.key.kind == "naming")
+        _, accepted = acceptance_preview(self.path, result_identity(naming.key), "accept")
+        confirm_acceptance(self.path, accepted, note="Synthetic accepted ID", actor="synthetic")
+        self.assertIn("Accepted difference.", client.get(f"/assets/{asset}?tab=entities", **ingress).text)
+        fail_refresh(begin_refresh(self.path), "timeout", None, self.path)
+        stale = client.get(f"/assets/{asset}?tab=entities", **ingress)
+        self.assertIn("Acceptance suspended.", stale.text)
+        self.assertNotIn("Change association</a>", stale.text)
+        source = next(row for row in registry if row["id"] == "e1")
+        source["entity_id"] = self.expected["identifier"]
+        self.fixture.publish()
+        detail = client.get(f"/assets/{asset}?tab=entities", **ingress)
+        self.assertIn("entity-match-match", detail.text)
+        self.assertIn(original, client.get(base + "/association", **ingress).text)
+
+        def fields(response):
+            return dict(re.findall(r'name="(_csrf|preview)" value="([^"]+)"', response.text))
+
+        change = base + "/change"
+        choosing = client.get(change, **ingress)
+        self.assertEqual(choosing.status_code, 200)
+        self.assertEqual(client.post(change, data={**fields(choosing), "replacement": f"actual:{uuid4()}"},
+                                     **ingress).status_code, 400)
+        review = client.post(change, data={**fields(choosing), "replacement": f"actual:{replacement}"}, **ingress)
+        self.assertIn("Confirm change", review.text)
+        self.assertIn(original, client.get(base + "/association", **ingress).text)
+        committed = client.post(change, data=fields(review), **ingress)
+        self.assertEqual(committed.status_code, 303)
+        self.assertTrue(committed.location.endswith(f"/assets/{asset}?tab=entities"))
+        with read_snapshot(self.path) as db:
+            link, observed = db.execute("SELECT id,entity_id FROM ha_entity_associations WHERE expected_entity_id=?",
+                                        (self.legacy_id,)).fetchone()
+            self.assertEqual(observed, replacement)
+            self.assertNotEqual(link, original)
+        remove = f"/catalogue/associations/remove?kind=entities&id={replacement}&asset={asset}&expected_tab=1&link="
+        self.assertEqual(client.get(remove + original, **ingress).status_code, 409)
+        confirmed = client.get(remove + link, **ingress)
+        self.assertIn("Remove association", confirmed.text)
+        removed = client.post("/catalogue/associations/remove", data=fields(confirmed), **ingress)
+        self.assertEqual(removed.status_code, 303)
+        self.assertTrue(removed.location.endswith(f"/assets/{asset}?tab=entities"))
+        detail = client.get(f"/assets/{asset}?tab=entities", **ingress)
+        self.assertIn("Suggested exact Entity ID", detail.text)
+        self.assertIn("Create association", detail.text)
+        self.assertNotIn("View association details", detail.text)
 
     def test_activated_workbook_roundtrip_and_mode(self):
         self.activate()
