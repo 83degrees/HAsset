@@ -93,12 +93,20 @@
 <div class="record-content" data-record-tabs>
 <section data-record-panel="Details">
 
+{% macro detail_tick(checked, label) -%}
+<input type="checkbox" class="model-detail-tick" disabled aria-label="{{ label }}"{% if checked %} checked{% endif %}>
+{%- endmacro %}
 {% call panel('Model information','model-information') %}
 <dl class="record-fields">
   <dt>Model number</dt><dd>{{ model.model_number }}</dd>
   <dt>Description</dt><dd>{{ model.description or '—' }}</dd>
+  {% if catalogue_active %}
+  <dt>Manufacturer</dt><dd><a href="{{ url_for('reference_detail',name='manufacturers',record_id=model.manufacturer_id) }}">{{ model.manufacturer_name }}</a></dd>
+  <dt>Device class</dt><dd><a href="{{ url_for('reference_detail',name='device_classes',record_id=model.device_class_id) }}">{{ model.device_class_name }}</a></dd>
+  {% endif %}
 </dl>
 {% endcall %}
+{% if not catalogue_active %}
 {% call panel('Related records','model-relationships') %}
 <dl class="record-fields">
   <dt>Manufacturer</dt><dd><a href="{{ url_for('reference_detail',name='manufacturers',record_id=model.manufacturer_id) }}">{{ model.manufacturer_name }}</a></dd>
@@ -106,23 +114,35 @@
   <dt>Physical Assets</dt><dd><a href="{{ url_for('asset_index',model_id=model.id,status='all',q=none,page=none) }}">View associated Physical Assets</a></dd>
 </dl>
 {% endcall %}
+{% endif %}
 {% call panel('Attributes','model-attributes') %}
-<dl>{% for definition in definitions %}{% set value=stored.get(definition.id) %}<dt>{{ definition.display_name }}</dt><dd>{% if not value %}—{% elif value.text_value is not none %}{{ value.text_value }}{% elif value.number_value is not none %}{{ value.number_value }}{% elif value.boolean_value is not none %}{{ 'True' if value.boolean_value else 'False' }}{% else %}{% for choice in choices.get(definition.id,[]) %}{% if choice.id==value.choice_id %}{{ choice.display_label }}{% endif %}{% endfor %}{% endif %}</dd>{% endfor %}</dl>
-
-
-
+<dl class="record-fields">
+  {% for definition in definitions %}
+  {% set value = stored.get(definition.id) %}
+  <dt>{{ definition.display_name }}</dt>
+  <dd>
+    {%- if not value -%}Not set
+    {%- elif value.text_value is not none -%}{{ value.text_value }}
+    {%- elif value.number_value is not none -%}{{ value.number_value }}
+    {%- elif value.boolean_value is not none -%}{{ detail_tick(value.boolean_value, definition.display_name) }}
+    {%- else -%}
+      {%- for choice in choices.get(definition.id,[]) if choice.id == value.choice_id -%}{{ choice.display_label }}{%- endfor -%}
+    {%- endif -%}
+  </dd>
+  {% endfor %}
+</dl>
 {% endcall %}
 {% if catalogue_active %}
 <section aria-labelledby="model-applicability">
   <h2 id="model-applicability">Integration applicability</h2>
   <p>{{ 'Concurrent' if concurrent is sameas true else 'Exclusive' if concurrent is sameas false else 'Concurrency has not been set.' }}</p>
   {% if matrix_integrations %}
-  <div class="table-wrap" role="region" tabindex="0" aria-label="Definition applicability matrix">
+  <div class="table-wrap model-applicability-matrix" role="region" tabindex="0" aria-label="Definition applicability matrix">
     <table>
       <thead><tr><th scope="col">Definition</th>{% for item in matrix_integrations %}<th scope="col">{{ item.name }}</th>{% endfor %}</tr></thead>
       <tbody>{% for definition in entity_definitions %}
         <tr><th scope="row">{{ definition.name }}</th>
-        {% for item in matrix_integrations %}<td>{{ 'Applies' if item.id in matrix_cells[definition.id] else '—' }}</td>{% endfor %}</tr>
+        {% for item in matrix_integrations %}<td>{{ detail_tick(item.id in matrix_cells[definition.id], definition.name ~ " — " ~ item.name) }}</td>{% endfor %}</tr>
       {% else %}<tr><th scope="row" colspan="{{ (matrix_integrations|length) + 1 }}">No Definitions</th></tr>{% endfor %}</tbody>
     </table>
   </div>

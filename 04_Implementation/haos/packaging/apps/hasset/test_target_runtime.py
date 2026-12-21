@@ -16,6 +16,7 @@ from hasset.assets import AssetCatalogue
 from hasset.catalogue import ValidationError
 from hasset.catalogue_tree import build_tree, selected_branch
 from hasset.ha_associations import commit_association, preview_association
+from hasset.ha_registers import edit_scope
 from hasset.database import connect, read_snapshot
 from hasset.excel_analysis_v2 import export_active_analysis
 from hasset.excel_catalogue_export import export_active_catalogue
@@ -187,7 +188,7 @@ class TargetRuntimeTests(TestCase):
             self.assertEqual(branch[-1].actions, [])
             self.assertIn(("Association", "No eligible observed Entity in the same domain."), branch[-1].details)
         self.fixture.core.rows["config/entity_registry/list"].append(
-            _entity("catalogue-direct", "light.synthetic_direct", "lights", entry="lighting")
+            dict(_entity("catalogue-direct", "light.synthetic_direct", "lights", entry="lighting"), original_name=None)
         )
         self.fixture.publish()
         direct = self.fixture.row("entities", "catalogue-direct")["id"]
@@ -199,6 +200,58 @@ class TargetRuntimeTests(TestCase):
             branch = selected_branch(build_tree(Workspace(db)), "ha_entity-" + direct)
             self.assertEqual([node.kind for node in branch], ["Model", "Physical Asset", "Integration", "Entity"])
             self.assertFalse(any(label == "Attached Device" for label, value in branch[-1].details))
+            self.assertEqual(branch[-1].name, "light.synthetic_direct")
+
+    def test_tree_labels_and_markers_use_comparable_observation_evidence(self):
+        self.activate()
+        self.fixture.include("bridge")
+        asset = self.expected["asset_id"]
+        device = self.fixture.row("devices", "child")["id"]
+        commit_association(preview_association({
+            "kind": "devices", "observation_id": device, "action": "create",
+            "target_kind": "asset", "target_id": asset,
+        }, self.path), self.path)
+        registry = self.fixture.core.rows["config/entity_registry/list"]
+        registry.extend([
+            dict(_entity("main", "light.main_fixture", "bridge", device="child", entry="bridge"),
+                 original_name=None),
+            dict(_entity("explicit", "light.explicit_fixture", "bridge", device="child", entry="bridge"),
+                 original_name="Explicit fixture name"),
+            _entity("disabled", "light.disabled_fixture", "bridge", device="child", entry="bridge", disabled="user"),
+        ])
+        self.fixture.publish()
+        excluded = self.fixture.row("entities", "disabled")
+        edit_scope("entities", [(excluded["id"], excluded["flag_revision"])], 1, self.path)
+        app = create_app({"version": "synthetic"}, database_path=self.path)
+        with app.test_request_context(), read_snapshot(self.path) as db:
+            workspace = Workspace(db)
+            tree = build_tree(workspace)
+            def node(native):
+                identity = next(row.endpoint.id for row in workspace.observed.values()
+                                if row.endpoint.kind == "ha_entity" and row.native_key == native)
+                return selected_branch(tree, f"ha_entity-{identity}")
+
+            main = node("main")
+            self.assertEqual(main[-1].name, "Child")
+            self.assertIn(("Name source", "Observed Device"), main[-1].details)
+            self.assertIn("Entity has no confirmed association", main[-1].discrepancy_reason)
+            self.assertTrue(all(item.discrepancy for item in main))
+            self.assertEqual(node("explicit")[-1].name, "Explicit fixture name")
+            self.assertFalse(node("disabled")[-1].discrepancy)
+            self.assertTrue(node("e1")[-1].discrepancy)
+            self.assertNotEqual(node("e1")[-1].discrepancy_reason, main[-1].discrepancy_reason)
+            expected_identifier = dict(node("e1")[-1].details)["Expected ID"]
+            stale = replace(workspace.projection.evidence, freshness="stale")
+            workspace.projection = replace(workspace.projection, evidence=stale)
+            self.assertFalse(selected_branch(build_tree(workspace), main[-1].key)[-1].discrepancy)
+
+        matched = next(row for row in registry if row["id"] == "e1")
+        matched["entity_id"] = expected_identifier
+        self.fixture.publish()
+        with app.test_request_context(), read_snapshot(self.path) as db:
+            identity = self.fixture.row("entities", "e1")["id"]
+            branch = selected_branch(build_tree(Workspace(db)), f"ha_entity-{identity}")
+            self.assertFalse(branch[-1].discrepancy)
 
     def test_activated_workbook_roundtrip_and_mode(self):
         self.activate()
