@@ -15,7 +15,7 @@
 {% block page_heading %}
 {% if view == 'reference_detail' %}
 {% call record_header({'manufacturers':'Manufacturer','device_classes':'Device Class','group_classes':'Group Class','controllers':'Controller','domains':'Domain'}[register], record.display_name, record.code, none, url_for('register',name=register), 'Back to register') %}
-<a class="title-action" href="{{ url_for('reference_editor',name=register,record_id=record.id,catalogue=request.args.get('catalogue'),node=request.args.get('node')) }}">Edit</a>
+<a class="title-action" href="{{ url_for('reference_editor',name=register,record_id=record.id,catalogue=request.args.get('catalogue'),node=request.args.get('node'),return_node=request.args.get('return_node'),return_via=request.args.get('return_via')) }}">Edit</a>
 {{ actions_open("Record actions") }}
 <form method="post" action="{{ url_for('delete_register',name=register) }}">
   <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
@@ -129,7 +129,7 @@
 {% endcall %}
 
 {% elif view=='reference_editor' %}
-<h2>{{ 'Edit' if record else 'Add' }} record</h2><form id="form" class="editor" method="post" action="{{ url_for('save_register',name=register,catalogue=request.args.get('catalogue'),node=request.args.get('node')) }}"><input type="hidden" name="_csrf" value="{{ csrf_token() }}">{% if record %}{{ edit_identity(record.id, values, error, url_for('register', name=register, edit=record.id)) }}{% endif %}<label id="code">Code <span>{{ 'Up to 64 lowercase letters, digits and single internal underscores.' if register == 'domains' else 'Lowercase letters and numbers.' }}</span><input name="code" required{% if register == 'domains' %} maxlength="64" pattern="[a-z0-9]+(?:_[a-z0-9]+)*"{% else %} pattern="[a-z0-9]+"{% endif %} value="{{ values.get('code','') }}"></label>
+<h2>{{ 'Edit' if record else 'Add' }} record</h2><form id="form" class="editor" method="post" action="{{ url_for('save_register',name=register,catalogue=request.args.get('catalogue'),node=request.args.get('node'),return_node=request.args.get('return_node'),return_via=request.args.get('return_via')) }}"><input type="hidden" name="_csrf" value="{{ csrf_token() }}">{% if record %}{{ edit_identity(record.id, values, error, url_for('register', name=register, edit=record.id)) }}{% endif %}<label id="code">Code <span>{{ 'Up to 64 lowercase letters, digits and single internal underscores.' if register == 'domains' else 'Lowercase letters and numbers.' }}</span><input name="code" required{% if register == 'domains' %} maxlength="64" pattern="[a-z0-9]+(?:_[a-z0-9]+)*"{% else %} pattern="[a-z0-9]+"{% endif %} value="{{ values.get('code','') }}"></label>
 <label id="display_name">Display name <input name="display_name" required value="{{ values.get('display_name','') }}"></label>
 <label id="description">Description <textarea name="description">{{ values.get('description','') or '' }}</textarea></label>
 {% if register=='manufacturers' %}<label id="model_number_min">Model number minimum <input type="number" name="model_number_min" required value="{{ values.get('model_number_min','') }}"></label>

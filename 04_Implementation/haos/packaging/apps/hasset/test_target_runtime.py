@@ -489,6 +489,69 @@ class TargetRuntimeTests(TestCase):
             if register == "manufacturers":
                 self.assertNotIn(f'data-search="{values["display_name"]}', record.text)
 
+        first_class = original["device_class_id"]
+        base = "/api/hassio_ingress/synthetic"
+
+        def crumb(response):
+            return re.search(r'<nav class="catalogue-breadcrumb".*?</nav>', response.text, re.S).group()
+
+        for owner in (first_class, second_class):
+            node = f"manufacturer-{shared}-{owner}"
+            url = f"/settings/manufacturers/{shared}?catalogue=1&node={node}"
+            reference = client.get(url, **ingress)
+            self.assertIn(f"/settings/device_classes/{owner}", crumb(reference))
+            self.assertIn('<span aria-current="page"><small>Manufacturer</small>Manufacturer</span>', crumb(reference))
+            self.assertIn(f'data-node="{node}"', reference.text)
+            other_owner = second_class if owner == first_class else first_class
+            other_link = f"/settings/device_classes/{other_owner}"
+            self.assertNotIn(other_link, crumb(reference))
+            edit = client.get(url.replace("?catalogue=", "/edit?catalogue="), **ingress)
+            self.assertIn(f'/settings/manufacturers/{shared}?catalogue=1&amp;node={node}', edit.text)
+
+        class_reference = client.get(f"/settings/device_classes/{second_class}?catalogue=1", **ingress)
+        self.assertIn('<span aria-current="page"><small>Device Class</small>Other class</span>', crumb(class_reference))
+
+        no_origin = client.get(f"/settings/manufacturers/{shared}?catalogue=1", **ingress)
+        self.assertEqual(crumb(no_origin).count("<li>"), 1)
+        self.assertNotRegex(no_origin.text, r'class="catalogue-record"[^>]+aria-current')
+
+        origin = f"model-{model}"
+        returned = client.get(f"/settings/manufacturers/new?catalogue=1&return_node={origin}", **ingress)
+        csrf = re.search(r'name="_csrf" value="([^"]+)"', returned.text).group(1)
+        result = client.post(f"/settings/manufacturers/save?catalogue=1&return_node={origin}", data={
+            "_csrf": csrf, "code": "owncontext", "display_name": "Standalone manufacturer",
+            "model_number_min": "10011", "model_number_max": "10020",
+        }, **ingress)
+        self.assertEqual(result.status_code, 303)
+        reference = client.get(result.location.removeprefix(base), **ingress)
+        new_id = result.location.split("?")[0].rsplit("/", 1)[1]
+        self.assertIn("Standalone manufacturer</span>", crumb(reference))
+        self.assertEqual(crumb(reference).count("<li>"), 1)
+        self.assertNotRegex(reference.text, r'class="catalogue-record"[^>]+aria-current')
+        self.assertIn(f'href="{base}/models/{model}" data-catalogue-back', reference.text)
+
+        add_model = f"/models/new?node=manufacturer-{new_id}&manufacturer_id={new_id}&return_node={origin}"
+        self.assertIn(add_model.replace("&", "&amp;"), reference.text)
+        model_form = client.get(add_model, **ingress)
+        self.assertIn(f'value="{new_id}" selected', model_form.text)
+        self.assertNotIn(f'value="{shared}" selected', model_form.text)
+        self.assertNotIn(f'value="{second_class}" selected', model_form.text)
+        self.assertIn(f'/settings/manufacturers/{new_id}?catalogue=1&amp;return_node={origin}', model_form.text)
+        mismatched = client.get(f"/settings/manufacturers/{new_id}?catalogue=1&node=manufacturer-{shared}-{second_class}", **ingress)
+        self.assertEqual(crumb(mismatched).count("<li>"), 1)
+        self.assertIn("Standalone manufacturer</span>", crumb(mismatched))
+
+        selected = f"manufacturer-{shared}-{second_class}"
+        form = client.get(f"/settings/manufacturers/{shared}/edit?catalogue=1&node={selected}", **ingress)
+        fields = dict(re.findall(r'name="(_csrf|revision|code|model_number_min|model_number_max)"[^>]*? value="([^"]+)"',
+                                 form.text))
+        saved = client.post(f"/settings/manufacturers/save?catalogue=1&node={selected}",
+                            data={**fields, "id": shared, "display_name": "Updated manufacturer"}, **ingress)
+        self.assertEqual(saved.status_code, 303)
+        updated = client.get(saved.location.removeprefix(base), **ingress)
+        self.assertIn(f"/settings/device_classes/{second_class}", crumb(updated))
+        self.assertIn("Updated manufacturer</span>", crumb(updated))
+
     def test_record_integration_edits_review_identity_and_reject_old_drafts(self):
         self.activate()
         model, asset, definition = (self.expected[key] for key in ("model_id", "asset_id", "definition_id"))

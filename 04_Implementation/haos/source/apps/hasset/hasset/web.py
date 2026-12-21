@@ -258,7 +258,7 @@ def create_app(build=None, *, database_path: Path = DATABASE_PATH, staged_fixtur
         }
 
     from .asset_entity_rows import entity_groups
-    from .catalogue_tree import build_tree, selected_branch
+    from .catalogue_tree import Node, build_tree, selected_branch
     from .excel_target_intent import stored_intent
     from .staged_association import Workspace
 
@@ -287,10 +287,26 @@ def create_app(build=None, *, database_path: Path = DATABASE_PATH, staged_fixtur
         )
         asset_id = args.get("asset_id") or request.args.get("asset") or (asset["id"] if asset else None)
         key = extra.get("selection") or request.args.get("node", "")[:300] or request.form.get("catalogue_node", "")[:300]
+        via = request.args.get("via", "")[:300]
+        return_node = request.args.get("return_node", "")[:300]
+        return_via = request.args.get("return_via", "")[:300]
+        reference = extra.get("record") if args.get("name") in {"device_classes", "manufacturers"} else None
+        if reference:
+            if args["name"] == "device_classes":
+                key = f"device_class-{reference['id']}"
+            else:
+                # A Manufacturer can appear under several Device Classes. Only
+                # a reference to this Manufacturer can supply its context.
+                current_key = f"manufacturer-{reference['id']}"
+                key = key if key.startswith(current_key + "-") else current_key
+            via = ""
+        elif return_node and args.get("name") in {"device_classes", "manufacturers"}:
+            key, via = return_node, return_via
         if (asset_id or model_id) and not extra.get("selection"):
             key = f"asset-{asset_id}" if asset_id else f"model-{model_id}"
         filters = catalogue_filters()
         intent_context = {}
+        standalone = None
         with read_snapshot(database_path) as db:
             if request.endpoint in {"model_detail", "asset_detail"}:
                 integrations, concurrency, edges = stored_intent(db)
@@ -308,19 +324,38 @@ def create_app(build=None, *, database_path: Path = DATABASE_PATH, staged_fixtur
                     }
             workspace = Workspace(db)
             roots = build_tree(workspace, filters=filters, selected=key)
+            if request.endpoint in {"model_new", "model_preview", "model_confirm"} and key.startswith("manufacturer-"):
+                standalone = db.execute("SELECT id,display_name,code FROM manufacturers WHERE id=?",
+                                        (key.removeprefix("manufacturer-"),)).fetchone()
             if request.endpoint == "asset_detail":
                 intent_context["asset_entity_groups"] = entity_groups(workspace, asset_id)
-        branch = selected_branch(roots, key, request.args.get("via", "")[:300])
+        branch = selected_branch(roots, key, via)
+        origin = selected_branch(roots, return_node, return_via) if return_node else []
+        origin_node = origin[-1] if origin else None
+        return_url = (origin_node.destination or record_url("staged_assets", node=origin_node.key,
+                                                            via=origin_node.via or None)) if origin_node else None
+        standalone_reference = bool(reference and not branch)
+        record = reference or standalone
+        if record and not branch:
+            name = args.get("name", "manufacturers")
+            manufacturer = name == "manufacturers"
+            kind = "Manufacturer" if manufacturer else "Device Class"
+            key = f"{'manufacturer' if manufacturer else 'device_class'}-{record['id']}"
+            branch = [Node(key, kind, record["display_name"], record["code"], destination=record_url(
+                "reference_detail", name=name, record_id=record["id"], catalogue=1,
+                return_node=return_node or None, return_via=return_via or None,
+            ))]
         node = branch[-1] if branch else None
-        back_url = (node and node.destination) or record_url("staged_assets", node=node.key if node else None)
+        back_url = (node and node.destination) or return_url or record_url(
+            "staged_assets", node=node.key if node else None, via=via or None,
+        )
         if request.endpoint in {"entity_definition", "entity_confirm"} and model_id:
             back_url = record_url("model_detail", model_id=model_id, tab="entities")
         parents = {item.kind: item.key.split("-", 1)[1][:36] for item in branch
                    if item.kind in {"Device Class", "Manufacturer", "Model"}}
-        if args.get("name") == "manufacturers" and extra.get("record"):
-            parents.setdefault("Manufacturer", extra["record"]["id"])
         return {"catalogue_tree": roots, "catalogue_branch": branch, "catalogue_node": node,
                 "catalogue_back_url": back_url,
+                "catalogue_reference_return": return_url if standalone_reference and request.endpoint == "reference_detail" else None,
                 "catalogue_detail": bool(branch or request.endpoint != "staged_assets"),
                 "catalogue_filters": filters,
                 "creation_parents": parents, **intent_context}
@@ -713,8 +748,12 @@ def create_app(build=None, *, database_path: Path = DATABASE_PATH, staged_fixtur
         except ValidationError as error:
             return render_register(name, error=error, values=request.form, status=400)
         if request.args.get("catalogue") == "1" and name in {"device_classes", "manufacturers"} and active_catalogue():
-            key = f"device_class-{identity}" if name == "device_classes" else request.args.get("node")
-            return completed("reference_detail", "Saved successfully.", name=name, record_id=identity, catalogue=1, node=key)
+            editing = bool(request.form.get("id"))
+            key = (f"device_class-{identity}" if name == "device_classes"
+                   else request.args.get("node") if editing else None)
+            origin = request.args.get("return_node") or (request.args.get("node") if not editing else None)
+            return completed("reference_detail", "Saved successfully.", name=name, record_id=identity, catalogue=1,
+                             node=key, return_node=origin, return_via=request.args.get("return_via"))
         return completed("register", "Saved successfully.", name=name)
 
     def reference_preview(kind, owner):

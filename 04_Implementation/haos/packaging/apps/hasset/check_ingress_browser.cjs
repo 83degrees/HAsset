@@ -828,7 +828,31 @@ async function exercise(browser, mode, scheme, host, scenario = "legacy") {
       await frame.getByRole("link", {name: "Cancel", exact: true}).click();
       assert(await assetIntegrations.getByRole("checkbox", {name: "Synthetic bridge"}).isChecked());
 
+      const referenceCrumb = frame.getByRole("navigation", {name: "Record breadcrumb"});
+      const originModel = catalogueTree.getByRole("link", {name: /^Synthetic model/});
+      await originModel.click();
+      await frame.getByRole("heading", {name: "Synthetic model", exact: true}).waitFor();
+      await referenceCrumb.getByRole("link", {name: /Synthetic manufacturer$/}).click();
+      await referenceCrumb.locator('[aria-current="page"]').filter({hasText: "Synthetic manufacturer"}).waitFor();
+      await catalogueTree.locator('[aria-current="page"]').filter({hasText: "Synthetic manufacturer"}).waitFor();
+      await capture("beta4-contextual-manufacturer", referenceCrumb);
+      await page.setViewportSize({width: 390, height: 850});
+      await fitFixtureFrame();
+      assert(await referenceCrumb.evaluate(nav => nav.scrollWidth <= nav.clientWidth));
+      await capture("beta4-contextual-manufacturer-narrow", referenceCrumb);
+      await page.setViewportSize({width: 1280, height: 900});
+      await fitFixtureFrame();
+      await referenceCrumb.getByRole("link", {name: /Synthetic sensor$/}).click();
+      await referenceCrumb.locator('[aria-current="page"]').filter({hasText: "Synthetic sensor"}).waitFor();
+      await catalogueTree.locator('[aria-current="page"]').filter({hasText: "Synthetic sensor"}).waitFor();
+      assert.equal(await referenceCrumb.getByRole("listitem").count(), 1);
+      await capture("beta4-contextual-device-class", referenceCrumb);
+
       for (const record of ["Device Class", "Manufacturer"]) {
+        if (record === "Manufacturer") {
+          await originModel.click();
+          await frame.getByRole("heading", {name: "Synthetic model", exact: true}).waitFor();
+        }
         await addRecord(record);
         const editor = frame.locator("form#form");
         const code = record === "Device Class" ? "empty" : "spare";
@@ -843,6 +867,26 @@ async function exercise(browser, mode, scheme, host, scenario = "legacy") {
       }
       await catalogueTree.getByRole("link", {name: /^Synthetic Device Class.*\(0\)/}).waitFor();
       assert.equal(await catalogueTree.getByRole("link", {name: /^Synthetic Manufacturer/}).count(), 0);
+      assert.equal(await catalogueTree.locator('[aria-current="page"]').count(), 0);
+      await referenceCrumb.locator('[aria-current="page"]').filter({hasText: "Synthetic Manufacturer"}).waitFor();
+      assert.equal(await referenceCrumb.getByRole("listitem").count(), 1);
+      const manufacturerUrl = await referenceCrumb.evaluate(nav => nav.ownerDocument.URL);
+      const manufacturer = new URL(manufacturerUrl).pathname.split("/").at(-1);
+      await page.setViewportSize({width: 390, height: 850});
+      await fitFixtureFrame();
+      assert(await referenceCrumb.evaluate(nav => nav.scrollWidth <= nav.clientWidth));
+      await capture("beta4-standalone-manufacturer-narrow", referenceCrumb);
+      await page.setViewportSize({width: 1280, height: 900});
+      await fitFixtureFrame();
+      await addRecord("Model");
+      const modelForm = frame.locator("form#form");
+      assert.equal(await modelForm.locator('select[name="manufacturer_id"]').inputValue(), manufacturer);
+      assert.equal(await modelForm.locator('select[name="device_class_id"]').inputValue(), "");
+      await capture("beta4-standalone-model-preselection");
+      await modelForm.getByRole("link", {name: "Cancel", exact: true}).click();
+      await frame.getByRole("heading", {name: "Synthetic Manufacturer", exact: true}).waitFor();
+      await frame.getByRole("link", {name: "Back to catalogue", exact: true}).click();
+      await frame.getByRole("heading", {name: "Synthetic model", exact: true}).waitFor();
       return "legacy and staged preflight, active catalogue creation, aged guided save, isolated same-origin App writes and cross-App proof rejection, keyboard matrices, survivor, retirement, saved revision and atomic activation";
     }
     if (scheme === "https" && mode === "core-policy" && process.env.ASTV_BASELINE !== "1") {

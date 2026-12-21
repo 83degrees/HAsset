@@ -282,6 +282,7 @@ main.catalogue-layout {
 .entity-match-review { color: light-dark(#8b4d00, #ffbb67); }
 
 .catalogue-back { display: none; }
+.catalogue-origin-back { display: inline-block; margin-bottom: .75rem; }
 .catalogue-detail .page-heading { margin-top: 0; }
 
 @media (orientation: portrait), (max-width: 52rem) {
