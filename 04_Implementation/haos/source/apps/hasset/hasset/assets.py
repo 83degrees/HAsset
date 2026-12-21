@@ -142,11 +142,12 @@ class AssetCatalogue:
             ).fetchall()
             attributes = db.execute(
                 """SELECT d.display_name, d.numeric_unit, c.display_label,
-                          v.text_value, v.number_value, v.boolean_value
-                   FROM model_attribute_values v
-                   JOIN device_class_attribute_definitions d ON d.id=v.attribute_definition_id
+                          v.text_value, v.number_value, v.boolean_value, v.attribute_definition_id AS stored
+                   FROM device_class_attribute_definitions d
+                   LEFT JOIN model_attribute_values v ON v.attribute_definition_id=d.id AND v.model_id=?
                    LEFT JOIN device_class_attribute_choices c ON c.id=v.choice_id
-                   WHERE v.model_id=? ORDER BY d.display_order""", (row["model_id"],),
+                   WHERE d.device_class_id=(SELECT device_class_id FROM models WHERE id=?)
+                   ORDER BY d.display_order,d.id""", (row["model_id"], row["model_id"]),
             ).fetchall()
         return dict(row, history=history, events=events, attributes=attributes)
 

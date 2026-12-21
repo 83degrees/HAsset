@@ -179,7 +179,7 @@
       {{ selection_paging('page', state.page, more, 'proposal') }}
     </details>
     <details open id="manual-pairing"><summary>Find and pair</summary>
-      <label for="pair-type">Pair type</label><select id="pair-type" name="kind">{% for key, name in [('asset','Device to Asset'),('entity','Asset Entity'),('group','Group Entity')] if not state.origin.expected_entity or key == 'entity' %}<option value="{{ key }}"{% if state.kind == key %} selected{% endif %}>{{ name }}</option>{% endfor %}</select>
+      <label for="pair-type">Pair type</label><select id="pair-type" name="kind">{% for key, name in [('asset','Device to Asset'),('entity','Asset Entity'),('group','Group Entity')] if not (state.origin.expected_entity or state.origin.expected_tab) or key == 'entity' %}<option value="{{ key }}"{% if state.kind == key %} selected{% endif %}>{{ name }}</option>{% endfor %}</select>
       <section aria-label="Manual pair in progress" class="staged-manual-summary">
         <h2>Manual pair in progress</h2>
         <div class="staged-pair">

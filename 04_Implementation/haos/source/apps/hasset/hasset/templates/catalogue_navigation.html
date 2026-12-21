@@ -20,9 +20,9 @@
       </a>
     </div>
     {% if node.actions %}
-    <details class="catalogue-actions">
+    <details class="catalogue-actions" data-overlay>
       <summary aria-label="Actions for {{ node.name }}">⋯</summary>
-      <div class="nav-panel">
+      <div class="nav-panel surface-panel" popover="manual">
         <p class="catalogue-menu-heading">{{ node.kind }}</p>
         <ul>
           {% for label, url in node.actions %}<li><a href="{{ url }}">{{ label }}</a></li>{% endfor %}

@@ -88,7 +88,7 @@
 {% endif %}
 
 {% elif view == "detail" %}
-<div class="record-content" data-record-tabs>
+<div class="record-content" data-record-tabs{% if catalogue_active and request.args.get('tab') == 'entities' %} data-record-default="Expected Entities"{% endif %}>
 <section data-record-panel="Details">
 
 {% call panel('Asset information','asset-information') %}
@@ -100,12 +100,25 @@
   {% if not catalogue_active %}<dt>Location</dt><dd>{{ asset.location or '—' }}</dd>{% endif %}
   <dt>Notes</dt><dd>{{ asset.notes or '—' }}</dd>
 </dl>
+{% if catalogue_active and asset.attributes %}
+<h3>Model Attributes</h3>
+<dl class="record-fields">
+  {% for value in asset.attributes %}
+  <dt>{{ value.display_name }}</dt>
+  <dd>{%- if value.boolean_value is not none -%}
+    <input type="checkbox" class="model-detail-tick" disabled aria-label="{{ value.display_name }}"{% if value.boolean_value %} checked{% endif %}>
+    {%- elif value.number_value is not none -%}{{ value.number_value }}{% if value.numeric_unit %} {{ value.numeric_unit }}{% endif %}
+    {%- else -%}{{ value.display_label or value.text_value or 'Not set' }}{%- endif -%}</dd>
+  {% endfor %}
+</dl>
+{% endif %}
 {% endcall %}
 {% if catalogue_active %}
 {% call panel('Selected Integrations','asset-integrations') %}
 <ul>{% for integration in selected_integrations %}<li>{{ integration.name }}</li>{% else %}<li>No selected Integrations.</li>{% endfor %}</ul>
 {% endcall %}
 {% endif %}
+{% if not catalogue_active %}
 {% call panel('Related records','asset-relationships') %}
 <dl class="record-fields">
   <dt>Model</dt><dd><a href="{{ url_for('model_detail',model_id=asset.model_id) }}">{{ asset.model_identifier }} · {{ asset.model_name }}</a></dd>
@@ -116,14 +129,18 @@
 {% endcall %}
 {% if asset.attributes %}
 <h2>Model attributes</h2>
-<dl>{% for value in asset.attributes %}
+<dl>{% for value in asset.attributes if value.stored %}
   <dt>{{ value.display_name }}</dt>
   <dd>{% if value.boolean_value is not none %}{{ 'True' if value.boolean_value else 'False' }}{% else %}{{ value.display_label or value.text_value or value.number_value }}{% endif %}{% if value.numeric_unit %} {{ value.numeric_unit }}{% endif %}</dd>
 {% endfor %}</dl>
 {% endif %}
 
 
+{% endif %}
 </section>
+{% if catalogue_active %}
+<section data-record-panel="Expected Entities">{% include "asset_entity_table.html" %}</section>
+{% endif %}
 {% if asset.history or asset.events %}
 <section data-record-panel="History">
 <h2>Identifier history</h2>

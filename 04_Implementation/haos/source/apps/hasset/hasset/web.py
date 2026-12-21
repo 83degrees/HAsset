@@ -254,6 +254,7 @@ def create_app(build=None, *, database_path: Path = DATABASE_PATH, staged_fixtur
             **extra,
         }
 
+    from .asset_entity_rows import entity_groups
     from .catalogue_tree import build_tree, selected_branch
     from .excel_target_intent import stored_intent
     from .staged_association import Workspace
@@ -261,7 +262,7 @@ def create_app(build=None, *, database_path: Path = DATABASE_PATH, staged_fixtur
     CATALOGUE_PAGES = {
         "staged_assets", "model_detail", "model_edit", "model_new", "model_preview", "model_confirm",
         "asset_detail", "asset_new", "asset_action", "asset_save", "asset_preview", "asset_confirm",
-        "staged_workspace", "staged_confirm", "active_remove_association",
+        "staged_workspace", "staged_confirm", "active_remove_association", "asset_entity_review",
         "catalogue_active_intent", "catalogue_active_intent_confirm",
     }
 
@@ -290,7 +291,10 @@ def create_app(build=None, *, database_path: Path = DATABASE_PATH, staged_fixtur
                                       "matrix_cells": edges["Definition Integrations"], "concurrent": concurrency.get(model_id)}
                 elif asset_id:
                     intent_context = {"selected_integrations": [integrations[i] for i in sorted(edges["Asset Integrations"][asset_id])]}
-            roots = build_tree(Workspace(db), filters=filters, selected=key)
+            workspace = Workspace(db)
+            roots = build_tree(workspace, filters=filters, selected=key)
+            if request.endpoint == "asset_detail":
+                intent_context["asset_entity_groups"] = entity_groups(workspace, asset_id)
         branch = selected_branch(roots, key)
         node = branch[-1] if branch else None
         back_url = (node and node.destination) or record_url("staged_assets", node=node.key if node else None)

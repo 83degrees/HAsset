@@ -6,7 +6,7 @@ from urllib.parse import urlencode
 
 from .register_ui import contextual_url_for as url_for
 
-from .staged_inspection import Inspection
+from .staged_inspection import Inspection, observed_name
 from .staged_reconciliation_results import Reference
 
 
@@ -62,16 +62,7 @@ def build_tree(workspace, *, filters=None, selected=""):
     def observed(item, asset):
         row = item.observation
         kind = "Device" if row.endpoint.kind == "ha_device" else "Entity"
-        name = row.display_name if row.display_name != row.identifier else None
-        name_source = None
-        entity = workspace.comparison.entities.get(row.endpoint.id) if kind == "Entity" else None
-        if entity is not None and (entity["name"] or entity["original_name"]):
-            name = row.display_name
-        if kind == "Entity" and not name and row.device:
-            device = inspection.observed.get(row.device)
-            if device and device.display_name and device.display_name != device.identifier:
-                name = device.display_name
-                name_source = "Observed Device"
+        name, name_source = observed_name(workspace, row)
         findings = [inspection.results[key] for key in row.results if key in evidence]
         if kind == "Entity" and workspace.projection.evidence.freshness == "current" and row.state == "comparable":
             findings.extend(result for key in row.results

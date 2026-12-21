@@ -72,26 +72,6 @@
     persist();
   });
 
-  const closeMenus = except => {
-    for (const menu of tree.querySelectorAll(".catalogue-actions[open]")) {
-      if (menu !== except) menu.open = false;
-    }
-  };
-  document.addEventListener("click", event => closeMenus(event.target.closest(".catalogue-actions")));
-  tree.addEventListener("toggle", event => {
-    const menu = event.target;
-    if (menu.matches(".catalogue-actions[open]")) {
-      menu.querySelector(".nav-panel").scrollIntoView({block: "nearest", inline: "nearest"});
-    }
-  }, true);
-  tree.addEventListener("keydown", event => {
-    const menu = event.target.closest(".catalogue-actions[open]");
-    if (menu && event.key === "Escape") {
-      menu.open = false;
-      menu.querySelector("summary").focus();
-    }
-  });
-
   let dirty = false;
   detail.addEventListener("input", event => {
     if (event.target.closest("form")?.method === "post") dirty = true;
