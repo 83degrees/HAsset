@@ -75,7 +75,7 @@
 {% call panel('Related records','entity-relationships') %}
 <dl class="record-fields">
   <dt>Asset</dt><dd><a href="{{ url_for('asset_detail',asset_id=entity.asset_id) }}">{{ entity.asset_identifier }}</a></dd>
-  <dt>Definition-owning Model</dt><dd><a href="{{ url_for('model_detail',model_id=entity.model_id,_anchor='expected-definitions') }}">{{ entity.model_identifier }}</a></dd>
+  <dt>Definition-owning Model</dt><dd><a href="{{ url_for('model_detail',model_id=entity.model_id,tab='entities',_anchor='expected-definitions') }}">{{ entity.model_identifier }}</a></dd>
 </dl>
 {% include "ha_catalogue_links.html" %}
 <p><a href="{{ url_for('reconciliation_index', expected_kind='entity', expected_id=entity.id, status='all') }}">Reconciliation findings for this Entity</a></p>
@@ -116,7 +116,7 @@
   <p id="suffix-help">Optional. Use lowercase letters, digits and underscores. End with a letter or digit.</p>
   <label for="description">Description <textarea id="description" name="description">{{ values.get('description') or '' }}</textarea></label>
   {% endif %}
-  <div class="editor-actions"><a href="{{ url_for('model_detail',model_id=model.id,_anchor='expected-definitions') }}">Cancel</a>
+  <div class="editor-actions"><a href="{{ url_for('model_detail',model_id=model.id,tab='entities',_anchor='expected-definitions') }}">Cancel</a>
   <button>{{ 'Save or review changes' if action == 'edit' else 'Review change' }}</button></div>
 </form>
 

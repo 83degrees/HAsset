@@ -243,7 +243,10 @@ def create_app(build=None, *, database_path: Path = DATABASE_PATH, staged_fixtur
 
     def page_context(title, active="settings", **extra):
         activated = active_catalogue()
-        tree = catalogue_context(extra) if activated and request.endpoint in CATALOGUE_PAGES else {}
+        reference_in_catalogue = (request.endpoint in {"reference_detail", "reference_editor", "save_register"}
+                                  and (request.view_args or {}).get("name") in {"device_classes", "manufacturers"}
+                                  and request.args.get("catalogue") == "1")
+        tree = catalogue_context(extra) if activated and (request.endpoint in CATALOGUE_PAGES or reference_in_catalogue) else {}
         return {
             **tree,
             "sections": SECTIONS,
@@ -263,10 +266,13 @@ def create_app(build=None, *, database_path: Path = DATABASE_PATH, staged_fixtur
         "staged_assets", "model_detail", "model_edit", "model_new", "model_preview", "model_confirm",
         "asset_detail", "asset_new", "asset_action", "asset_save", "asset_preview", "asset_confirm",
         "staged_workspace", "staged_confirm", "active_remove_association", "asset_entity_review",
-        "catalogue_active_intent", "catalogue_active_intent_confirm",
+        "catalogue_active_intent", "catalogue_active_intent_confirm", "catalogue_record_integrations",
+        "entity_definition", "entity_confirm",
     }
 
     def catalogue_context(extra):
+        if (request.endpoint == "entity_confirm" and not (extra.get("command", {}).get("model_id") or extra.get("model"))):
+            return {}
         if extra.get("format_change") or (request.endpoint in {
             "staged_workspace", "staged_confirm", "active_remove_association"
         } and not extra.get("selection")):
@@ -274,7 +280,9 @@ def create_app(build=None, *, database_path: Path = DATABASE_PATH, staged_fixtur
         args = request.view_args or {}
         asset = extra.get("asset")
         values = extra.get("values", {})
-        model_id = args.get("model_id") or request.args.get("model") or (
+        model = extra.get("model") or {}
+        command = extra.get("command") or {}
+        model_id = args.get("model_id") or request.args.get("model") or (model["id"] if model else None) or command.get("model_id") or (
             values.get("model_id") if request.endpoint == "asset_new" else None
         )
         asset_id = args.get("asset_id") or request.args.get("asset") or (asset["id"] if asset else None)
@@ -288,20 +296,34 @@ def create_app(build=None, *, database_path: Path = DATABASE_PATH, staged_fixtur
                 integrations, concurrency, edges = stored_intent(db)
                 if model_id:
                     intent_context = {"matrix_integrations": [integrations[i] for i in sorted(edges["Model Integrations"][model_id])],
-                                      "matrix_cells": edges["Definition Integrations"], "concurrent": concurrency.get(model_id)}
+                                      "matrix_cells": edges["Definition Integrations"], "concurrent": concurrency.get(model_id),
+                                      "integration_options": [row for row in integrations.values() if row.active]}
                 elif asset_id:
-                    intent_context = {"selected_integrations": [integrations[i] for i in sorted(edges["Asset Integrations"][asset_id])]}
+                    owning_model = db.execute("SELECT model_id FROM physical_assets WHERE id=?", (asset_id,)).fetchone()[0]
+                    intent_context = {
+                        "selected_integrations": [integrations[i] for i in sorted(edges["Asset Integrations"][asset_id])],
+                        "integration_options": [integrations[i] for i in sorted(edges["Model Integrations"][owning_model])
+                                                if integrations[i].active],
+                        "concurrent": concurrency.get(owning_model),
+                    }
             workspace = Workspace(db)
             roots = build_tree(workspace, filters=filters, selected=key)
             if request.endpoint == "asset_detail":
                 intent_context["asset_entity_groups"] = entity_groups(workspace, asset_id)
-        branch = selected_branch(roots, key)
+        branch = selected_branch(roots, key, request.args.get("via", "")[:300])
         node = branch[-1] if branch else None
         back_url = (node and node.destination) or record_url("staged_assets", node=node.key if node else None)
+        if request.endpoint in {"entity_definition", "entity_confirm"} and model_id:
+            back_url = record_url("model_detail", model_id=model_id, tab="entities")
+        parents = {item.kind: item.key.split("-", 1)[1][:36] for item in branch
+                   if item.kind in {"Device Class", "Manufacturer", "Model"}}
+        if args.get("name") == "manufacturers" and extra.get("record"):
+            parents.setdefault("Manufacturer", extra["record"]["id"])
         return {"catalogue_tree": roots, "catalogue_branch": branch, "catalogue_node": node,
                 "catalogue_back_url": back_url,
                 "catalogue_detail": bool(branch or request.endpoint != "staged_assets"),
-                "catalogue_filters": filters, **intent_context}
+                "catalogue_filters": filters,
+                "creation_parents": parents, **intent_context}
 
     record_url, catalogue_filters = configure_register_ui(app, REGISTER_LABELS)
 
@@ -687,9 +709,12 @@ def create_app(build=None, *, database_path: Path = DATABASE_PATH, staged_fixtur
                     response = preview_group_reference(name, current["id"], request.form)
                     if response:
                         return response
-            store.save_register(name, request.form, request.form.get("id") or None)
+            identity = store.save_register(name, request.form, request.form.get("id") or None)
         except ValidationError as error:
             return render_register(name, error=error, values=request.form, status=400)
+        if request.args.get("catalogue") == "1" and name in {"device_classes", "manufacturers"} and active_catalogue():
+            key = f"device_class-{identity}" if name == "device_classes" else request.args.get("node")
+            return completed("reference_detail", "Saved successfully.", name=name, record_id=identity, catalogue=1, node=key)
         return completed("register", "Saved successfully.", name=name)
 
     def reference_preview(kind, owner):
@@ -866,7 +891,8 @@ def create_app(build=None, *, database_path: Path = DATABASE_PATH, staged_fixtur
 
     @app.get("/models/new")
     def model_new():
-        return render_model_form()
+        return render_model_form(values={"attributes": {}, "device_class_id": request.args.get("device_class_id", ""),
+                                         "manufacturer_id": request.args.get("manufacturer_id", "")})
 
     @app.get("/models/<model_id>")
     def model_detail(model_id):

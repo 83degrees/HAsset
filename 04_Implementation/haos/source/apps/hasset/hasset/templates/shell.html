@@ -57,9 +57,9 @@
     {% if catalogue_node and (view == 'detail' or request.endpoint == 'staged_assets') %}
     <nav class="catalogue-breadcrumb" aria-label="Record breadcrumb">
       <ol>
-        {% for crumb in catalogue_branch if crumb.kind != 'Expected coverage' and (crumb.kind != 'Device' or crumb == catalogue_node) %}
-        <li>{% if crumb == catalogue_node %}<span aria-current="page">{{ crumb.name }}</span>
-          {% else %}<a href="{{ crumb.destination or url_for('staged_assets', node=crumb.key) }}">{{ crumb.name }}</a>{% endif %}</li>
+        {% for crumb in catalogue_branch if crumb.kind != 'Expected coverage' %}
+        <li>{% if crumb == catalogue_node %}<span aria-current="page"><small>{{ crumb.kind }}</small>{{ crumb.name }}</span>
+          {% else %}<a href="{{ crumb.destination or url_for('staged_assets', node=crumb.key) }}"><small>{{ crumb.kind }}</small>{{ crumb.name }}</a>{% endif %}</li>
         {% endfor %}
       </ol>
     </nav>

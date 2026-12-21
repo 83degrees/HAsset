@@ -88,7 +88,7 @@ def register_entity_routes(app, path, page_context, completed, bind_preview, loa
             return editor(model_id, action, definition_id, values=values, error=error)
         if preview is not None:
             return review(preview)
-        return completed("model_detail", "Expected Entity Definition saved.", model_id=model_id)
+        return completed("model_detail", "Expected Entity Definition saved.", model_id=model_id, tab="entities")
 
     def review(preview, *, error=None):
         command = preview["command"]
@@ -138,7 +138,7 @@ def register_entity_routes(app, path, page_context, completed, bind_preview, loa
             return review(refreshed, error=error)
         if command["kind"] == "domain":
             return completed("register", catalogue_result("Domain saved.", preview.get("observation_evidence")), name="domains", edit=command["domain_id"])
-        return completed("model_detail", catalogue_result("Expected Entity Definition saved.", preview.get("observation_evidence")), model_id=command["model_id"])
+        return completed("model_detail", catalogue_result("Expected Entity Definition saved.", preview.get("observation_evidence")), model_id=command["model_id"], tab="entities")
 
     def preview_domain(domain_id, values):
         preview = catalogue.preview({"kind": "domain", "domain_id": domain_id, "values": values})

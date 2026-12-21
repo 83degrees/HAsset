@@ -1,11 +1,11 @@
 {% macro tree(nodes) %}
 <ul class="catalogue-tree">
   {% for node in nodes %}
-  <li data-node="{{ node.key }}" data-search="{{ node.name }} {{ node.identifier }}{% if node.kind in ('Device', 'Entity') %} {{ node.details[0][1] }}{% endif %}">
+  <li data-node="{{ node.key }}{% if node.via %}/{{ node.via }}{% endif %}" data-search="{{ node.name }} {{ node.identifier }}{% if node.kind in ('Device', 'Entity') %} {{ node.details[0][1] }}{% endif %}">
     <div class="catalogue-row{% if node.actions %} catalogue-row-actions{% endif %}">
       {% if node.children %}
       <button type="button" class="catalogue-disclosure" aria-label="Toggle {{ node.name }}"
-              aria-controls="children-{{ node.key }}" aria-expanded="{{ 'true' if node in catalogue_branch else 'false' }}" data-disclosure>
+              aria-controls="children-{{ node.key }}{% if node.via %}/{{ node.via }}{% endif %}" aria-expanded="{{ 'true' if node in catalogue_branch else 'false' }}" data-disclosure>
         <span aria-hidden="true">▸</span>
       </button>
       {% else %}<span class="catalogue-spacer"></span>{% endif %}
@@ -13,7 +13,7 @@
          aria-description="{{ node.kind }}"{% if node == catalogue_node %} aria-current="page"{% endif %}>
         <span class="catalogue-icon catalogue-icon-{{ node.kind|lower|replace(' ', '-') }}" aria-hidden="true"></span>
         <span class="catalogue-label">
-          {{ node.name }}
+          {{ node.name }}{% if node.child_capable %} <span class="catalogue-count">({{ node.child_count }})</span>{% endif %}
           {% if node.discrepancy %}<span class="catalogue-discrepancy" role="img" aria-label="Outstanding discrepancy{% if node.discrepancy_reason %}: {{ node.discrepancy_reason }}{% endif %}"></span>{% endif %}
           {% if node.kind in ('Physical Asset', 'Entity', 'Expected Entity') and node.identifier and node.identifier != node.name %}<small>{{ node.identifier }}</small>{% endif %}
         </span>
@@ -31,7 +31,7 @@
     </details>
     {% endif %}
     {% if node.children %}
-    <div id="children-{{ node.key }}" data-children{% if node not in catalogue_branch %} hidden{% endif %}>
+    <div id="children-{{ node.key }}{% if node.via %}/{{ node.via }}{% endif %}" data-children{% if node not in catalogue_branch %} hidden{% endif %}>
       {{ tree(node.children) }}
     </div>
     {% endif %}
@@ -44,7 +44,18 @@
   {% if request.endpoint == "staged_assets" and notice %}<p role="status" data-command-notice>{{ notice }}</p>{% endif %}
   <div class="catalogue-toolbar">
     <h2 id="catalogue-heading">Catalogue</h2>
-    <a class="title-action" href="{{ url_for('model_new', node=catalogue_node.key if catalogue_node else none) }}">Add Model</a>
+    {% set context_node = catalogue_node.key if catalogue_node else none %}
+    <details class="catalogue-actions catalogue-add" data-overlay>
+      <summary class="title-action" aria-label="Add catalogue record">+ Add</summary>
+      <div class="nav-panel surface-panel" popover="manual">
+        <ul>
+          <li><a href="{{ url_for('reference_editor', name='device_classes', catalogue=1, node=context_node) }}">Device Class</a></li>
+          <li><a href="{{ url_for('reference_editor', name='manufacturers', catalogue=1, node=context_node) }}">Manufacturer</a></li>
+          <li><a href="{{ url_for('model_new', node=context_node, device_class_id=creation_parents.get('Device Class'), manufacturer_id=creation_parents.get('Manufacturer')) }}">Model</a></li>
+          <li><a href="{{ url_for('asset_new', node=context_node, model_id=creation_parents.get('Model')) }}">Physical Asset</a></li>
+        </ul>
+      </div>
+    </details>
   </div>
   <label>Search catalogue <input type="search" value="{{ request.args.get('search') or request.args.get('q') or '' }}" data-catalogue-search disabled></label>
   {% if catalogue_filters %}

@@ -14,6 +14,7 @@ from openpyxl import load_workbook
 from hasset.active_acceptance import acceptance_preview, confirm_acceptance, result_identity
 from hasset.assets import AssetCatalogue
 from hasset.catalogue import ValidationError
+from hasset.models import ModelCatalogue
 from hasset.catalogue_tree import build_tree, selected_branch
 from hasset.ha_associations import commit_association, preview_association
 from hasset.ha_refresh import begin_refresh, fail_refresh
@@ -154,11 +155,11 @@ class TargetRuntimeTests(TestCase):
             tree = build_tree(Workspace(db))
             device_path = selected_branch(tree, "ha_device-" + device)
             entity_path = selected_branch(tree, "ha_entity-" + entity)
-            self.assertEqual([node.kind for node in device_path], ["Model", "Physical Asset", "Integration", "Device"])
-            self.assertEqual([node.kind for node in entity_path], ["Model", "Physical Asset", "Integration", "Entity"])
+            self.assertEqual([node.kind for node in device_path], ["Device Class", "Manufacturer", "Model", "Physical Asset", "Integration", "Device"])
+            self.assertEqual([node.kind for node in entity_path], ["Device Class", "Manufacturer", "Model", "Physical Asset", "Integration", "Entity"])
             self.assertFalse(any(row.key == entity_path[-1].key for row in device_path[-1].children))
             self.assertIn(("Attached Device", device_path[-1].name), entity_path[-1].details)
-            self.assertEqual(entity_path[1].key, "asset-" + asset)
+            self.assertEqual(entity_path[3].key, "asset-" + asset)
             self.assertTrue(dict(entity_path[-1].details)["Expected name"])
         commit_association(preview_association({
             "kind": "entities", "observation_id": entity, "action": "remove",
@@ -167,9 +168,9 @@ class TargetRuntimeTests(TestCase):
         with client.test_request_context(), read_snapshot(self.path) as db:
             tree = build_tree(Workspace(db))
             branch = selected_branch(tree, "expected-" + self.legacy_id)
-            self.assertEqual([node.kind for node in branch], ["Model", "Physical Asset", "Expected coverage", "Expected Entity"])
+            self.assertEqual([node.kind for node in branch], ["Device Class", "Manufacturer", "Model", "Physical Asset", "Expected coverage", "Expected Entity"])
             self.assertTrue(all(node.discrepancy for node in branch))
-            self.assertEqual(branch[2].key, "expected-coverage-" + asset)
+            self.assertEqual(branch[4].key, "expected-coverage-" + asset)
             self.assertNotEqual(branch[-1].name, branch[-1].identifier)
             self.assertEqual(branch[-1].actions, [("Review association", scope)])
         response = http.get(scope, **ingress)
@@ -199,7 +200,7 @@ class TargetRuntimeTests(TestCase):
         }, self.path), self.path)
         with client.test_request_context(), read_snapshot(self.path) as db:
             branch = selected_branch(build_tree(Workspace(db)), "ha_entity-" + direct)
-            self.assertEqual([node.kind for node in branch], ["Model", "Physical Asset", "Integration", "Entity"])
+            self.assertEqual([node.kind for node in branch], ["Device Class", "Manufacturer", "Model", "Physical Asset", "Integration", "Entity"])
             self.assertFalse(any(label == "Attached Device" for label, value in branch[-1].details))
             self.assertEqual(branch[-1].name, "light.synthetic_direct")
 
@@ -271,7 +272,7 @@ class TargetRuntimeTests(TestCase):
                                   (self.legacy_id,)).fetchone()[0]
         detail = client.get(f"/assets/{asset}?tab=entities", **ingress)
         self.assertEqual(detail.status_code, 200)
-        self.assertIn('data-record-default="Expected Entities"', detail.text)
+        self.assertIn('data-record-default="Entities"', detail.text)
         self.assertIn("entity-match-difference", detail.text)
         self.assertNotIn(f"<code>{original}</code>", detail.text)
         association = client.get(base + "/association", **ingress)
@@ -434,6 +435,108 @@ class TargetRuntimeTests(TestCase):
         with read_snapshot(self.path) as db:
             links = db.execute("SELECT expected_entity_id, entity_id FROM ha_entity_associations").fetchall()
             self.assertEqual([tuple(row) for row in links], [(self.legacy_id, pinned)])
+
+    def test_contextual_tree_counts_and_unified_creation(self):
+        self.activate()
+        models = ModelCatalogue(self.path)
+        catalogue = self.fixture.fixture.catalogue
+        with read_snapshot(self.path) as db:
+            original = db.execute("SELECT * FROM models WHERE id=?", (self.expected["model_id"],)).fetchone()
+        shared = original["manufacturer_id"]
+        second_class = catalogue.save_register("device_classes", {"code": "other", "display_name": "Other class"})
+        empty = catalogue.save_register("device_classes", {"code": "empty", "display_name": "Empty class"})
+        models.save_mask(second_class, [{"component_kind": field} for field in
+                                         ("device_class_code", "manufacturer_code", "model_number")])
+        model = models.commit_preview(models.preview({"manufacturer_id": shared, "device_class_id": second_class,
+                                                      "model_number": 2, "display_name": "Zero Assets"}))
+        app = create_app({"version": "synthetic"}, database_path=self.path)
+        with app.test_request_context(), read_snapshot(self.path) as db:
+            roots = build_tree(Workspace(db))
+            self.assertEqual(len(roots), 3)
+            first = selected_branch(roots, "model-" + original["id"])
+            second = selected_branch(roots, "model-" + model)
+            self.assertEqual((first[1].name, first[1].child_count), (second[1].name, 1))
+            self.assertNotEqual(first[1].key, second[1].key)
+            self.assertEqual(second[-1].child_count, 0)
+            self.assertEqual(selected_branch(roots, "device_class-" + empty)[0].child_count, 0)
+            self.assertEqual(first[-1].child_count, 1)
+            self.assertTrue(first[0].discrepancy)
+            self.assertFalse(second[0].discrepancy)
+        client = app.test_client()
+        ingress = dict(headers={"X-Ingress-Path": "/api/hassio_ingress/synthetic", "X-Remote-User-ID": "synthetic"},
+                       environ_overrides={"REMOTE_ADDR": "172.30.32.2"})
+        page = client.get(f"/models/{model}", **ingress)
+        self.assertEqual(page.status_code, 200)
+        self.assertIn('aria-label="Add catalogue record"', page.text)
+        self.assertIn('class="catalogue-count">(0)', page.text)
+        detail = client.get(f"/models/new?device_class_id={second_class}&manufacturer_id={shared}", **ingress)
+        for identity in (second_class, shared):
+            self.assertIn(f'value="{identity}" selected', detail.text)
+
+        for register, values in (
+            ("device_classes", {"code": "newclass", "display_name": "New class"}),
+            ("manufacturers", {"code": "newmaker", "display_name": "New manufacturer",
+                               "model_number_min": "10001", "model_number_max": "10010"}),
+        ):
+            form = client.get(f"/settings/{register}/new?catalogue=1", **ingress)
+            self.assertIn("data-catalogue-detail", form.text)
+            csrf = re.search(r'name="_csrf" value="([^"]+)"', form.text).group(1)
+            result = client.post(f"/settings/{register}/save?catalogue=1", data={**values, "_csrf": csrf}, **ingress)
+            self.assertEqual(result.status_code, 303, re.findall(r'role="alert".*?</div>', result.text, re.S))
+            self.assertIn("/" + register + "/", result.location)
+            record = client.get(result.location.removeprefix("/api/hassio_ingress/synthetic"), **ingress)
+            self.assertIn(values["display_name"], record.text)
+            if register == "manufacturers":
+                self.assertNotIn(f'data-search="{values["display_name"]}', record.text)
+
+    def test_record_integration_edits_review_identity_and_reject_old_drafts(self):
+        self.activate()
+        model, asset, definition = (self.expected[key] for key in ("model_id", "asset_id", "definition_id"))
+        app = create_app({"version": "synthetic"}, database_path=self.path)
+        client = app.test_client()
+        ingress = dict(headers={"X-Ingress-Path": "/api/hassio_ingress/synthetic", "X-Remote-User-ID": "synthetic"},
+                       environ_overrides={"REMOTE_ADDR": "172.30.32.2"})
+        model_url = f"/catalogue/model/{model}/integrations"
+        asset_url = f"/catalogue/asset/{asset}/integrations"
+
+        def fields(response):
+            return dict(re.findall(r'name="(_csrf|draft|preview)" value="([^"]+)"', response.text))
+
+        asset_edit = client.get(asset_url, **ingress)
+        self.assertEqual(asset_edit.status_code, 200)
+        self.assertIn(f'type="radio" name="selected" value="{self.integration}" checked', asset_edit.text)
+        refused = client.post(asset_url, data={**fields(asset_edit), "action": "save", "selected": str(uuid4())}, **ingress)
+        self.assertEqual(refused.status_code, 422)
+        unchanged = client.post(asset_url, data={**fields(asset_edit), "action": "save",
+                                                  "selected": self.integration}, **ingress)
+        self.assertEqual(unchanged.status_code, 303)
+        self.assertTrue(unchanged.location.endswith(f"/assets/{asset}?tab=integrations"))
+
+        edit = client.get(model_url, **ingress)
+        self.assertEqual(edit.status_code, 200)
+        self.assertIn("Definition applicability matrix", edit.text)
+        self.assertNotIn("Apply to draft", edit.text)
+        choose = client.post(model_url, data={**fields(edit), "action": "save", "concurrent": "yes",
+                                             "applicable": self.integration,
+                                             "cell": f"{definition}:{self.integration}"}, **ingress)
+        self.assertIn("Keep existing Entity identities", choose.text)
+        key = f"{asset}:{definition}"
+        review = client.post(model_url, data={**fields(choose), "action": "choose_survivors",
+                                             f"survivor:{key}": f"{self.legacy_id}:{self.integration}",
+                                             f"reason:{key}": "Keep the existing synthetic identity"}, **ingress)
+        self.assertIn("Review Integration changes", review.text)
+        stale = client.get(asset_url, **ingress)
+        confirmed = client.post(model_url, data={**fields(review), "action": "confirm"}, **ingress)
+        self.assertEqual(confirmed.status_code, 303)
+        self.assertTrue(confirmed.location.endswith(f"/models/{model}?tab=integrations"))
+        expired = client.post(asset_url, data={**fields(stale), "action": "save",
+                                                "selected": self.integration}, **ingress)
+        self.assertEqual(expired.status_code, 409)
+        asset_edit = client.get(asset_url, **ingress)
+        self.assertIn(f'type="checkbox" name="selected" value="{self.integration}" checked', asset_edit.text)
+        with read_snapshot(self.path) as db:
+            self.assertEqual(db.execute("SELECT expected_entity_id FROM ha_entity_associations").fetchone()[0],
+                             self.legacy_id)
 
     def test_activated_workbook_roundtrip_and_mode(self):
         self.activate()

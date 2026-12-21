@@ -1,0 +1,80 @@
+{% extends "shell.html" %}
+{% from "intent_consequences.html" import consequences %}
+{% from "presentation.html" import record_header with context %}
+{% block document_policy %}<meta name="referrer" content="same-origin">{% endblock %}
+{% block page_heading %}
+{% call record_header('Model' if kind == 'model' else 'Physical Asset', record.display_name or record.generated_identifier, record.generated_identifier if record.display_name else none, none, none, none) %}
+<a class="title-action" href="{{ destination }}" data-discard-edit>Cancel</a>
+{% endcall %}
+{% endblock %}
+{% block content %}
+<h2>Integrations</h2>
+{% if error %}<p class="errors" role="alert">{{ error }}</p>{% endif %}
+{% if review is not none %}
+<h3>Review Integration changes</h3>
+{{ consequences(review) }}
+{% endif %}
+<form class="editor" method="post" action="{{ url_for('catalogue_record_integrations', kind=kind, identity=identity) }}"{% if kind == 'model' and not conflicts and not transitions and review is none %} data-applicability{% endif %}>
+  <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+  <input type="hidden" name="draft" value="{{ draft }}">
+  {% if review is not none %}
+    <input type="hidden" name="preview" value="{{ proof }}">
+    <div class="editor-actions"><button name="action" value="edit">Back to edit</button><button class="primary" name="action" value="confirm">Confirm changes</button></div>
+  {% elif conflicts %}
+    <h3>Review affected Asset selections</h3>
+    {% for asset in conflicts %}
+    <fieldset><legend>{{ editor.assets[asset].display_name or editor.assets[asset].generated_identifier }}</legend>
+      {% for key in editor.matrix.integrations %}
+        <label class="check"><input type="{{ 'checkbox' if editor.matrix.concurrent else 'radio' }}" name="select:{{ asset }}" value="{{ key }}"{% if editor.matrix.concurrent and key in editor.selections.get(asset, ()) %} checked{% endif %}>{{ editor.options[key].name }}</label>
+      {% endfor %}
+    </fieldset>
+    {% endfor %}
+    <div class="editor-actions"><button formnovalidate name="action" value="edit">Back to edit</button><button class="primary" name="action" value="choose_assets">Review changes</button></div>
+  {% elif transitions %}
+    <h3>Keep existing Entity identities</h3>
+    {% for key, transition in transitions.items() %}
+    <fieldset><legend>{{ editor.assets[transition.asset].generated_identifier }} · {{ editor.definitions[transition.definition].name }}</legend>
+      <label>Surviving representation
+        <select name="survivor:{{ key }}" required>
+          <option value="">Choose</option>
+          {% for choice in transition.choices %}
+          <option value="{{ choice.entity }}:{{ choice.integration }}">{{ editor.registered[choice.integration].name }} · {{ choice.entity }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label>Reason <input name="reason:{{ key }}" maxlength="500" required></label>
+    </fieldset>
+    {% endfor %}
+    <div class="editor-actions"><button formnovalidate name="action" value="edit">Back to edit</button><button class="primary" name="action" value="choose_survivors">Review changes</button></div>
+  {% elif kind == 'model' %}
+    <label class="check"><input type="checkbox" name="concurrent" value="yes"{% if editor.matrix.concurrent %} checked{% endif %}>Allow concurrent integrations</label>
+    <fieldset><legend>Supported Integrations</legend>
+      {% for key, item in editor.options.items() if item.active %}
+      <label class="check"><input type="checkbox" name="applicable" value="{{ key }}"{% if key in editor.matrix.integrations %} checked{% endif %}>{{ item.name }}</label>
+      {% else %}<p>No active Intended Integrations.</p>{% endfor %}
+    </fieldset>
+    <div class="table-wrap model-applicability-matrix" tabindex="0" role="region" aria-label="Definition applicability matrix">
+      <table>
+        <thead><tr><th scope="col">Definition</th>{% for key, item in editor.options.items() if item.active %}<th scope="col" data-integration-column="{{ key }}">{{ item.name }}</th>{% endfor %}</tr></thead>
+        <tbody>{% for id, definition in editor.definitions.items() if definition.model_id == identity %}
+        <tr><th scope="row">{{ definition.name }}</th>
+          {% for key, item in editor.options.items() if item.active %}
+          <td data-integration-column="{{ key }}"><input type="checkbox" name="cell" value="{{ id }}:{{ key }}" aria-label="{{ definition.name }} — {{ item.name }}"{% if (id,key) in editor.cells %} checked{% endif %}></td>
+          {% endfor %}
+        </tr>
+        {% else %}<tr><td>No definitions</td></tr>{% endfor %}</tbody>
+      </table>
+    </div>
+    <button class="primary" name="action" value="save">Save</button>
+  {% else %}
+    <p>{{ 'Concurrent' if editor.matrix.concurrent else 'Exclusive' }} selections follow the Model.</p>
+    <fieldset><legend>Selected Integrations</legend>
+      {% if not editor.matrix.concurrent %}<label class="check"><input type="radio" name="selected" value=""{% if not editor.selected %} checked{% endif %}>None</label>{% endif %}
+      {% for key, item in editor.selectable.items() %}
+      <label class="check"><input type="{{ 'checkbox' if editor.matrix.concurrent else 'radio' }}" name="selected" value="{{ key }}"{% if key in editor.selected %} checked{% endif %}>{{ item.name }}</label>
+      {% else %}<p>No active Integrations are supported by this Model.</p>{% endfor %}
+    </fieldset>
+    <button class="primary" name="action" value="save">Save</button>
+  {% endif %}
+</form>
+{% endblock %}
