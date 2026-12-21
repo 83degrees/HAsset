@@ -747,6 +747,26 @@ async function exercise(browser, mode, scheme, host, scenario = "legacy") {
       await frame.getByRole("heading", {name: "Reconciliation details"}).waitFor();
       await frame.getByRole("link", {name: "Back to Expected Entities"}).click();
       await matches.waitFor();
+      const assetLabel = await breadcrumb.locator('[aria-current="page"]').textContent();
+      await actualOnly.evaluate(row => {
+        const url = new URL(row.ownerDocument.URL);
+        const asset = url.pathname.split("/").pop();
+        const identity = row.dataset.entityLine.slice("actual-".length);
+        url.pathname = url.pathname.replace(/\/assets\/[^/]+$/, "/catalogue/associations");
+        url.search = new URLSearchParams({origin: "asset", value: asset, expected_tab: "1", observed: "ha_entity-" + identity});
+        row.ownerDocument.defaultView.location.assign(url);
+      });
+      await frame.getByText("No eligible proposals in this scope.", {exact: true}).waitFor();
+      const workspace = frame.locator("#manual-pairing");
+      assert.deepEqual(await workspace.locator('select[name="kind"] option').allTextContents(), ["Asset Entity"]);
+      assert.equal(await workspace.locator('button[value^="actual:"]').count(), 1);
+      assert.equal(await workspace.locator('button[value^="actual:"]').getAttribute("aria-pressed"), "true");
+      assert.equal(await workspace.locator('button[value^="target:"]').count(), 0);
+      await capture("beta3-actual-only-scoped-workspace", workspace);
+      await frame.getByRole("link", {name: "Return to Asset", exact: true}).click();
+      await matches.waitFor();
+      assert.equal(await breadcrumb.locator('[aria-current="page"]').textContent(), assetLabel);
+
       await search.fill("");
       await catalogueTree.getByRole("link", {name: /^Concurrent model/}).click();
       await frame.getByRole("link", {name: "Edit Integration applicability"}).click();

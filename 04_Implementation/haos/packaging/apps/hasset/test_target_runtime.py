@@ -325,6 +325,116 @@ class TargetRuntimeTests(TestCase):
         self.assertIn("Create association", detail.text)
         self.assertNotIn("View association details", detail.text)
 
+    def test_actual_only_create_keeps_the_asset_and_observed_endpoint_pinned(self):
+        self.activate()
+        asset = self.expected["asset_id"]
+        observed = self.fixture.row("entities", "e1")["id"]
+        commit_association(preview_association({
+            "kind": "entities", "observation_id": observed, "action": "remove",
+            "target_kind": None, "target_id": None,
+        }, self.path), self.path)
+        _, stage = self.make_stage([
+            self.row("Physical Assets", "Create", **{
+                "Model": f"uuid:{self.expected['model_id']}", "Workbook Reference": "other",
+                "Display Name": "Other Asset",
+            }),
+            self.row("Asset Integrations", "Add", **{
+                "Asset": "@other", "Intended Integration": f"uuid:{self.integration}",
+            }),
+        ])
+        commit_stage(self.path, stage, lambda: None)
+        with read_snapshot(self.path) as db:
+            other = next(row for row in Workspace(db).expected.values() if row.owner.id != asset)
+        self.fixture.include("bridge")
+        device = self.fixture.row("devices", "child")["id"]
+        commit_association(preview_association({
+            "kind": "devices", "observation_id": device, "action": "create",
+            "target_kind": "asset", "target_id": asset,
+        }, self.path), self.path)
+        registry = self.fixture.core.rows["config/entity_registry/list"]
+        registry[0]["entity_id"] = self.expected["identifier"]
+        registry.extend([
+            _entity("pinned", "light.synthetic_pinned", "bridge", device="child", entry="bridge"),
+            _entity("other", other.identifier, "lights", entry="lighting"),
+        ])
+        self.fixture.publish()
+        pinned = self.fixture.row("entities", "pinned")["id"]
+        other_actual = self.fixture.row("entities", "other")["id"]
+        own_exact = f"exact,entity,{self.legacy_id},{observed}"
+        other_exact = f"exact,entity,{other.endpoint.id},{other_actual}"
+        app = create_app({"version": "synthetic"}, database_path=self.path)
+        client = app.test_client()
+        prefix = "/api/hassio_ingress/synthetic"
+        ingress = dict(headers={"X-Ingress-Path": prefix, "X-Remote-User-ID": "synthetic"},
+                       environ_overrides={"REMOTE_ADDR": "172.30.32.2"})
+        workspace = "/catalogue/associations"
+        asset_tab = f"/assets/{asset}?tab=entities"
+        scope = f"{workspace}?origin=asset&value={asset}&expected_tab=1"
+        actual_scope = (f"{workspace}?observed=ha_entity-{pinned}&origin=asset"
+                        f"&value={asset}&expected_tab=1")
+        detail = client.get(asset_tab, **ingress)
+        self.assertIn(prefix + actual_scope.replace("&", "&amp;"), detail.text)
+
+        def fields(response):
+            return dict(re.findall(r'name="(_csrf|preview)" value="([^"]+)"', response.text))
+
+        def select(response, action, **values):
+            return client.post(workspace, data={**fields(response), "action": action, **values}, **ingress)
+
+        for url in (workspace, f"{workspace}?origin=bulk"):
+            bulk = client.get(url, **ingress)
+            self.assertIn(own_exact, bulk.text)
+            self.assertIn(other_exact, bulk.text)
+            self.assertIn('value="asset"', bulk.text)
+            selected = select(bulk, "select_page")
+            self.assertIn("Confirm all selected", select(selected, "review").text)
+
+        expected_only = client.get(f"{scope}&expected_entity={self.legacy_id}", **ingress)
+        self.assertIn(own_exact, expected_only.text)
+        self.assertNotIn(other_exact, expected_only.text)
+        self.assertIn(f'value="actual:{pinned}"', expected_only.text)
+        suggested = client.get(f"{scope}&expected_entity={self.legacy_id}&observed=ha_entity-{observed}", **ingress)
+        self.assertIn(own_exact, suggested.text)
+        self.assertNotIn(f'value="actual:{pinned}"', suggested.text)
+        self.assertIn("Confirm all selected", select(select(suggested, "select_page"), "review").text)
+
+        scoped = client.get(actual_scope, **ingress)
+        self.assertEqual(scoped.status_code, 200)
+        self.assertIn("No eligible proposals in this scope.", scoped.text)
+        self.assertNotIn('value="asset"', scoped.text)
+        self.assertNotIn('value="group"', scoped.text)
+        self.assertIn(f'value="actual:{pinned}" aria-pressed="true"', scoped.text)
+        self.assertIn(f'value="target:{self.legacy_id}"', scoped.text)
+        self.assertNotIn(f'value="actual:{observed}"', scoped.text)
+        self.assertNotIn(f'value="target:{other.endpoint.id}"', scoped.text)
+        for pair in (own_exact, other_exact):
+            refused = select(scoped, "apply_page", proposal=pair)
+            self.assertIn("The displayed proposals changed", refused.text)
+            self.assertNotIn("Confirm all selected", select(refused, "review").text)
+        for action in (f"actual:{observed}", f"target:{other.endpoint.id}"):
+            refused = select(scoped, action)
+            self.assertIn("Choose an eligible endpoint for the selected Asset match line.", refused.text)
+            self.assertNotIn("Confirm all selected", select(select(refused, "manual"), "review").text)
+
+        # A review issued under the previous proposal scope still needs validation at commit.
+        with patch("hasset.staged_routes.Context.proposal", return_value=True):
+            old_selection = select(scoped, "apply_page", proposal=own_exact)
+            old_review = select(old_selection, "review")
+        self.assertIn("Confirm all selected", old_review.text)
+        refused = client.post(f"{workspace}/confirm", data=fields(old_review), **ingress)
+        self.assertEqual(refused.status_code, 409)
+        self.assertIn("Review only Entity pairs for the selected Asset match line.", refused.text)
+
+        chosen = select(scoped, f"target:{self.legacy_id}")
+        review = select(select(chosen, "manual"), "review")
+        self.assertIn("Confirm all selected", review.text)
+        completed = client.post(f"{workspace}/confirm", data=fields(review), **ingress)
+        self.assertEqual(completed.status_code, 303)
+        self.assertEqual(completed.location, prefix + asset_tab)
+        with read_snapshot(self.path) as db:
+            links = db.execute("SELECT expected_entity_id, entity_id FROM ha_entity_associations").fetchall()
+            self.assertEqual([tuple(row) for row in links], [(self.legacy_id, pinned)])
+
     def test_activated_workbook_roundtrip_and_mode(self):
         self.activate()
         with export_active_catalogue(self.path) as stream:

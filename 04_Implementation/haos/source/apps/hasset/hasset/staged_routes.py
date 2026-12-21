@@ -95,18 +95,21 @@ class Context:
         self.origin = state["origin"]
         self.wide = state["wide"] or self.origin["name"] == "bulk"
         self.reference = Reference("asset", self.origin["value"])
+        self.expected_tab = self.origin.get("expected_tab", False)
         self.expected_entity = self.origin.get("expected_entity") or ""
         self.expected_ref = Reference(KINDS["entity"], self.expected_entity)
         self.finding = next((row for row in workspace.projection.results
                              if self.origin["finding"] and _finding_key(row) == self.origin["finding"]), None)
 
     def actual(self, row):
-        if self.expected_entity:
-            target = self.workspace.expected.get(self.expected_ref)
-            pinned = self.origin.get("observed") if self.origin.get("expected_tab") else None
-            return (self.expected(self.expected_ref) and row.endpoint.kind == "ha_entity"
-                    and (not pinned or pinned == f"ha_entity-{row.endpoint.id}")
-                    and _same_domain(target.identifier, row.identifier))
+        if self.expected_tab or self.expected_entity:
+            pinned = self.origin.get("observed") if self.expected_tab else None
+            if row.endpoint.kind != "ha_entity" or (pinned and pinned != f"ha_entity-{row.endpoint.id}"):
+                return False
+            if not self.expected_entity:
+                return bool(pinned)
+            return (self.expected(self.expected_ref) and _same_domain(
+                self.workspace.expected[self.expected_ref].identifier, row.identifier))
         if self.wide:
             return True
         if self.origin["name"] == "integration":
@@ -129,6 +132,19 @@ class Context:
                 or expected is not None and expected.owner == self.reference)
 
     def expected(self, reference):
+        if self.expected_tab:
+            row = self.workspace.expected.get(reference)
+            pinned = self.origin["observed"]
+            if (reference.kind != KINDS["entity"] or row is None or row.owner != self.reference
+                    or row.state != "active" or reference in self.workspace.occupied
+                    or (self.expected_entity and reference != self.expected_ref)):
+                return False
+            if not pinned:
+                return bool(self.expected_entity)
+            kind, _, identity = pinned.partition("-")
+            actual = self.workspace.observed.get(Reference(kind, identity))
+            return (kind == "ha_entity" and actual is not None and actual.state == "comparable"
+                    and actual.linked_target is None and _same_domain(row.identifier, actual.identifier))
         if self.expected_entity:
             row = self.workspace.expected.get(reference)
             return (reference == self.expected_ref and row is not None and row.owner == self.reference
@@ -148,11 +164,15 @@ class Context:
     def proposal(self, item):
         _, kind, target, _ = item["pair"]
         reference = Reference(KINDS[kind], target)
-        if self.expected_entity:
+        if self.expected_tab or self.expected_entity:
             return self.expected(reference) and self.actual(item["actual"])
         if self.origin["name"] == "integration" and (kind == "asset" or self.origin["observed"]):
             return self.actual(item["actual"])
         return self.actual(item["actual"]) or self.expected(reference)
+
+    def check_review(self, items):
+        if self.expected_tab and not all(self.proposal(item) for item in items):
+            raise ValidationError("Review only Entity pairs for the selected Asset match line.")
 
 
 def register_staged_routes(app, path, page_context, completed, load_confirmation, sign_context, *, fixture=True):
@@ -349,6 +369,8 @@ def register_staged_routes(app, path, page_context, completed, load_confirmation
                              actual_query="", expected_query="", actual_page=1, expected_page=1,
                              actual="", target="")
                 context = Context(workspace, state)
+                if context.expected_tab:
+                    state["kind"] = "entity"
                 if context.expected_entity:
                     if not context.expected(context.expected_ref):
                         abort(409, description="This Expected Entity is unavailable or already linked.")
@@ -379,6 +401,10 @@ def register_staged_routes(app, path, page_context, completed, load_confirmation
                 state["pairs"] = [pair for pair in state["pairs"] if tuple(pair) not in result["removed"]]
                 error = error or "A derived Device selection was cleared. Review the selection again."
             if action == "review" and not error and not result["errors"] and result["items"]:
+                try:
+                    Context(workspace, state).check_review(result["items"])
+                except ValidationError as problem:
+                    return render_workspace(workspace, state, result, str(problem))
                 proof, effects = workspace.review(result, with_effects=True)
                 return page("Confirm staged associations", "review", workspace, state=state, result=result,
                             back=_return_to(state["origin"]), draft=bound(signer, state), effects=effects,
@@ -393,7 +419,10 @@ def register_staged_routes(app, path, page_context, completed, load_confirmation
         state = reviewed["state"]
         if not expired:
             try:
-                _, links = confirm(path, reviewed["command"])
+                def check_scope(workspace, items):
+                    Context(workspace, state).check_review(items)
+
+                _, links = confirm(path, reviewed["command"], check_scope=check_scope)
             except ValidationError as error:
                 problem = str(error)
             else:
@@ -586,7 +615,8 @@ def _check_manual(workspace, state, pair):
     item = workspace._consider(pair)
     context = Context(workspace, state)
     if not (context.actual(item["actual"]) and context.expected(Reference(KINDS[pair[1]], pair[2]))):
-        raise ValidationError("Widen the scope before adding this pair.")
+        raise ValidationError("Review only Entity pairs for the selected Asset match line." if context.expected_tab
+                              else "Widen the scope before adding this pair.")
     for selected in state["pairs"]:
         if tuple(selected[1:]) == pair[1:] and selected[0] != "derived":
             raise ValidationError("This pair is already selected.")
@@ -601,10 +631,12 @@ def _edit_selection(workspace, state, action):
     form = request.form
     command, _, value = action.partition(":")
     expected_entity = state["origin"].get("expected_entity")
-    if ((expected_entity or state["origin"].get("expected_tab"))
+    expected_tab = state["origin"].get("expected_tab")
+    if ((expected_entity or expected_tab)
             and (command in {"widen", "narrow"} or (expected_entity and command == "target" and value != expected_entity)
                  or (command == "search" and form.get("kind") != "entity"))):
-        raise ValidationError("This review is scoped to the selected Expected Entity.")
+        raise ValidationError("This review is scoped to the selected Asset match line." if expected_tab
+                              else "This review is scoped to the selected Expected Entity.")
     if command in ("widen", "narrow"):
         state.update(wide=command == "widen", page=1, actual_page=1, expected_page=1)
     elif command == "search":
@@ -618,7 +650,18 @@ def _edit_selection(workspace, state, action):
     elif command in ("page", "actual_page", "expected_page"):
         state[command] = min(100000, max(1, int(value)))
     elif command in ("actual", "target"):
-        state[command] = uuid_text(value)
+        identity = uuid_text(value)
+        if expected_tab:
+            context = Context(workspace, state)
+            if command == "actual":
+                row = workspace.observed.get(Reference("ha_entity", identity))
+                eligible = (row is not None and row.state == "comparable" and row.linked_target is None
+                            and context.actual(row))
+            else:
+                eligible = context.expected(Reference(KINDS["entity"], identity))
+            if not eligible:
+                raise ValidationError("Choose an eligible endpoint for the selected Asset match line.")
+        state[command] = identity
     elif command in ("apply_page", "select_page"):
         page, _ = _proposal_page(workspace, state, workspace.inspect(state["pairs"]))
         visible = {item["pair"] for item in page}

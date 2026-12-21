@@ -215,7 +215,7 @@ class Workspace:
         return (proof, effects) if with_effects else proof
 
 
-def confirm(path, proof):
+def confirm(path, proof, *, check_scope=None):
     if not isinstance(proof, dict) or set(proof) != {"operation", "batch", "pairs", "digest"}:
         raise ValidationError("Invalid staged association review.")
     pairs = proof["pairs"]
@@ -254,6 +254,8 @@ def confirm(path, proof):
         result = workspace.inspect(pairs)
         if result["errors"] or result["removed"]:
             raise ValidationError("The reviewed links or observation evidence changed. Review the current selection.")
+        if check_scope is not None:
+            check_scope(workspace, result["items"])
         final, effects = workspace.prospective(result["items"], batch)
         if workspace.review_digest(result["items"], effects) != digest:
             raise ValidationError("The reviewed links or observation evidence changed. Review the current selection.")
