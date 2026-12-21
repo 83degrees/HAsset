@@ -103,6 +103,20 @@ def seed_migration_decisions(path):
     commit_action(proof, note="Synthetic legacy naming acceptance", path=path)
 
     models = ModelCatalogue(path)
+    flags = {}
+    for index, (code, label, value) in enumerate((
+        ("enabled", "Supports dimming", "1"), ("battery", "Battery powered", "0"), ("portable", "Portable", ""),
+    )):
+        field = catalogue.save_definition(model["device_class_id"], dict(
+            code=code, display_name=label, display_order=str(index),
+            value_type="boolean", classification="descriptive",
+        ))
+        flags[field] = value
+    models.commit_preview(models.preview(dict(
+        manufacturer_id=model["manufacturer_id"], device_class_id=model["device_class_id"],
+        model_number=str(model["model_number"]), display_name=model["display_name"],
+        revision=str(model["revision"]), attributes=flags,
+    ), model_id=model["id"]))
     concurrent = models.commit_preview(models.preview(dict(manufacturer_id=model["manufacturer_id"],
         device_class_id=model["device_class_id"], model_number="2", display_name="Concurrent model", revision=None)))
     entities = EntityCatalogue(path)
@@ -127,7 +141,7 @@ def main(mode, scheme, cert, key, browser_host="127.0.0.1"):
         if staged or migration or os.environ.get("ASTV_BULK_PAGE_CASE") == "1":
             from bulk_page_fixture import seed_bulk_page_fixture
 
-            seed_bulk_page_fixture(db, staged=staged)
+            seed_bulk_page_fixture(db, staged=staged, catalogue_details=migration)
         elif os.environ.get("ASTV_BASELINE") != "1":
             from hasset.catalogue import Catalogue
             from hasset import ha_refresh

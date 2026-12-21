@@ -20,6 +20,7 @@ class Node:
     actions: list = field(default_factory=list)
     children: list = field(default_factory=list)
     discrepancy: bool = False
+    discrepancy_reason: str = ""
     destination: str = ""
 
     def mark_ancestors(self):
@@ -61,13 +62,34 @@ def build_tree(workspace, *, filters=None, selected=""):
     def observed(item, asset):
         row = item.observation
         kind = "Device" if row.endpoint.kind == "ha_device" else "Entity"
-        node = Node(f"{row.endpoint.kind}-{row.endpoint.id}", kind, row.display_name or row.identifier,
-                    row.identifier, discrepancy=bool(evidence.intersection(row.results)))
+        name = row.display_name if row.display_name != row.identifier else None
+        name_source = None
+        entity = workspace.comparison.entities.get(row.endpoint.id) if kind == "Entity" else None
+        if entity is not None and (entity["name"] or entity["original_name"]):
+            name = row.display_name
+        if kind == "Entity" and not name and row.device:
+            device = inspection.observed.get(row.device)
+            if device and device.display_name and device.display_name != device.identifier:
+                name = device.display_name
+                name_source = "Observed Device"
+        findings = [inspection.results[key] for key in row.results if key in evidence]
+        if kind == "Entity" and workspace.projection.evidence.freshness == "current" and row.state == "comparable":
+            findings.extend(result for key in row.results
+                            if (result := inspection.results[key]).key.kind == "unassociated"
+                            and result.disposition == "outstanding" and row.endpoint in result.key.endpoints)
+        reason = " ".join(dict.fromkeys(result.reason for result in findings))
+        node = Node(f"{row.endpoint.kind}-{row.endpoint.id}", kind,
+                    name or ("Unnamed Device" if kind == "Device" else row.identifier), row.identifier,
+                    discrepancy=bool(reason), discrepancy_reason=reason)
         node.details.extend([
             ("Registry key", row.native_key), ("Integration", row.domain),
             ("Config entry", entry_names.get(row.entry_id) or row.entry_key),
             ("Observation", row.reason or row.state),
         ])
+        if name_source:
+            node.details.append(("Name source", name_source))
+        if reason:
+            node.details.append(("Outstanding finding", reason))
         if item.expected:
             node.details.extend([("Expected name", expected_names.get(item.expected.endpoint.id)),
                                  ("Expected ID", item.expected.identifier)])

@@ -42,26 +42,113 @@ main.catalogue-layout {
   padding: 0;
 }
 
-.catalogue-tree .catalogue-tree {
-  padding-inline-start: .65rem;
-  border-inline-start: 1px solid var(--border);
-  margin-inline-start: .65rem;
+.catalogue-tree {
+  --tree-indent: 1.75rem;
+  --tree-trunk: .75rem;
+  --row-anchor: 1.125rem;
+  --row-control: 2rem;
 }
 
-.catalogue-row { min-height: 2.5rem; border-bottom: 1px solid var(--border); }
+.catalogue-tree > li { position: relative; }
+.catalogue-tree .catalogue-tree { padding-inline-start: var(--tree-indent); }
+
+.catalogue-tree .catalogue-tree > li::before,
+.catalogue-tree .catalogue-tree > li::after {
+  content: "";
+  position: absolute;
+  inset-inline-start: calc(var(--tree-trunk) - var(--tree-indent));
+  pointer-events: none;
+}
+
+.catalogue-tree .catalogue-tree > li::before {
+  inset-block: 0;
+  border-inline-start: 1px solid var(--muted);
+  opacity: .55;
+}
+
+.catalogue-tree .catalogue-tree > li:not(:has(~ li:not([hidden])))::before {
+  inset-block-end: auto;
+  block-size: var(--row-anchor);
+}
+
+.catalogue-tree .catalogue-tree > li::after {
+  inset-block-start: var(--row-anchor);
+  inline-size: calc(var(--tree-indent) - var(--tree-trunk));
+  border-block-start: 1px solid var(--muted);
+  opacity: .55;
+}
+
+.catalogue-tree .catalogue-tree > li:has(> .catalogue-row > .catalogue-spacer)::after {
+  inline-size: calc(var(--tree-indent) - var(--tree-trunk) + var(--row-control));
+}
+
+.catalogue-row { min-height: 2.5rem; align-items: start; }
+.catalogue-row-actions { padding-inline-end: var(--row-control); }
 .catalogue-row:hover { background: var(--canvas); }
 
 .catalogue-disclosure, .catalogue-spacer, .catalogue-actions summary {
   flex: none;
-  width: 2rem;
-  min-height: 2rem;
+  width: var(--row-control);
+  min-height: var(--row-control);
   padding: 0;
   display: grid;
   place-items: center;
 }
 
 .catalogue-disclosure[aria-expanded="true"] span { transform: rotate(90deg); }
-.catalogue-record { flex: 1; min-width: 0; padding: .35rem .25rem; text-decoration: none; overflow-wrap: anywhere; }
+.catalogue-record {
+  display: flex;
+  gap: .45rem;
+  flex: 1;
+  min-width: 0;
+  padding: .35rem .25rem;
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+
+.catalogue-icon {
+  flex: none;
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  width: 1rem;
+  height: 1.4rem;
+  color: var(--accent);
+}
+
+.catalogue-icon::before, .catalogue-icon::after { content: ""; box-sizing: border-box; }
+.catalogue-icon-model::before {
+  width: .64rem;
+  height: .64rem;
+  border: 1px solid;
+  box-shadow: .14rem -.14rem 0 -.06rem var(--surface), .14rem -.14rem 0 0 currentColor;
+}
+.catalogue-icon-physical-asset::before {
+  width: .8rem;
+  height: .68rem;
+  border: 1px solid;
+  border-block-start-width: 3px;
+  border-radius: .12rem;
+}
+.catalogue-icon-integration::before, .catalogue-icon-integration::after {
+  position: absolute;
+  width: .62rem;
+  height: .34rem;
+  border: 1px solid;
+  border-radius: .2rem;
+  transform: rotate(-40deg);
+}
+.catalogue-icon-integration::before { translate: -.13rem .11rem; }
+.catalogue-icon-integration::after { translate: .13rem -.11rem; }
+.catalogue-icon-device::before { width: .7rem; height: .82rem; border: 1px solid; border-radius: .12rem; }
+.catalogue-icon-device::after { position: absolute; bottom: .43rem; width: .32rem; border-block-start: 1px solid; }
+.catalogue-icon-entity::before, .catalogue-icon-expected-entity::before {
+  width: .64rem;
+  height: .64rem;
+  border: 1px solid;
+  border-radius: 50%;
+  background: radial-gradient(circle, currentColor 0 .11rem, transparent .12rem);
+}
 .catalogue-record[aria-current] { color: var(--accent); font-weight: 700; background: var(--selection); }
 .catalogue-record small { display: block; color: var(--muted); font-weight: 400; }
 .catalogue-discrepancy {
@@ -74,22 +161,73 @@ main.catalogue-layout {
   vertical-align: middle;
 }
 
-.catalogue-actions { position: relative; }
-.catalogue-actions summary { cursor: pointer; font-size: 1.25rem; }
-.catalogue-actions summary::-webkit-details-marker { display: none; }
-.catalogue-actions ul {
+.catalogue-actions summary {
   position: absolute;
+  inset-block-start: 0;
   inset-inline-end: 0;
-  top: 100%;
-  z-index: 2;
-  min-width: 11rem;
-  max-width: calc(100vw - 4rem);
-  padding: .25rem;
-  border: 1px solid var(--border);
-  border-radius: .35rem;
-  background: var(--surface);
+  cursor: pointer;
+  font-size: 1.25rem;
+  border-radius: .25rem;
 }
-.catalogue-actions li a { display: block; padding: .5rem; }
+.catalogue-actions summary::-webkit-details-marker { display: none; }
+.catalogue-actions .nav-panel {
+  position: static;
+  min-width: 0;
+  width: max-content;
+  max-width: 100%;
+  margin: .2rem 0 .5rem auto;
+}
+.catalogue-menu-heading {
+  margin: 0;
+  padding: .4rem .65rem;
+  border-block-end: 1px solid var(--border);
+  color: var(--muted);
+  font-size: .875rem;
+  font-weight: 650;
+}
+
+.catalogue-actions li a {
+  display: block;
+  padding: .45rem .65rem;
+  border-radius: .25rem;
+  font-size: .9375rem;
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+
+.catalogue-actions li a:is(:hover, :focus-visible),
+.catalogue-actions summary:is(:hover, :focus-visible),
+.catalogue-actions[open] summary {
+  color: var(--accent);
+  background: var(--selection);
+}
+
+.model-detail-tick {
+  appearance: none;
+  display: inline-grid;
+  place-content: center;
+  width: 1rem;
+  height: 1rem;
+  margin: 0;
+  vertical-align: -.15em;
+  border: 1px solid var(--muted);
+  border-radius: .15rem;
+  color: var(--accent);
+  opacity: 1;
+}
+
+.model-detail-tick:checked::before {
+  content: "";
+  width: .52rem;
+  height: .28rem;
+  border-inline-start: 2px solid;
+  border-block-end: 2px solid;
+  transform: translateY(-.06rem) rotate(-45deg);
+}
+
+.model-applicability-matrix table { width: max-content; max-width: 100%; }
+.model-applicability-matrix th { max-width: 16rem; }
+.model-applicability-matrix td { text-align: center; }
 .catalogue-back { display: none; }
 .catalogue-detail .page-heading { margin-top: 0; }
 
@@ -99,5 +237,5 @@ main.catalogue-layout {
   .catalogue-layout:not(.catalogue-show-detail) .catalogue-detail,
   .catalogue-show-detail .catalogue-navigation { display: none; }
   .catalogue-back { display: inline-block; margin-bottom: .75rem; }
-  .catalogue-disclosure, .catalogue-actions summary { width: 2.75rem; min-height: 2.75rem; }
+  .catalogue-tree { --row-control: 2.5rem; --tree-indent: 1rem; --tree-trunk: .45rem; }
 }
