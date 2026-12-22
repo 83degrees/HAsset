@@ -176,15 +176,19 @@ def create_app(build=None, *, database_path: Path = DATABASE_PATH, staged_fixtur
 
     @app.before_request
     def route_catalogue_mode():
+        migration_root = "/settings/catalogue-migration"
+        if (request.path == migration_root or request.path.startswith(migration_root + "/")) and active_catalogue():
+            return redirect(url_for("staged_assets"), code=303)
         if request.path.startswith("/catalogue/"):
             if not active_catalogue():
                 abort(404)
             return
-        if request.path in {"/reconciliation", "/assets", "/home-assistant/bulk-association"}:
+        if request.path in {"/reconciliation", "/assets", "/models", "/home-assistant/bulk-association"}:
             if request.method == "GET" and active_catalogue():
-                endpoint = {"/reconciliation": "staged_findings", "/assets": "staged_assets"}.get(request.path, "staged_bulk")
+                endpoint = {"/reconciliation": "staged_findings", "/assets": "staged_assets",
+                            "/models": "staged_assets"}.get(request.path, "staged_bulk")
                 filters = {key: request.args[key] for key in ("q", "search", "model_id", "category", "disposition",
-                                                              "page", "display") if key in request.args}
+                                                              "page", "display", "device_class_id", "manufacturer_id") if key in request.args}
                 return redirect(url_for(endpoint, **filters), code=303)
         if request.method == "POST" and (
             request.path.startswith("/reconciliation/")
@@ -238,18 +242,137 @@ def create_app(build=None, *, database_path: Path = DATABASE_PATH, staged_fixtur
         return moment.astimezone(UTC).strftime("%d %b %Y, %H:%M UTC")
 
     def page_context(title, active="settings", **extra):
+        activated = active_catalogue()
+        reference_in_catalogue = (request.endpoint in {"reference_detail", "reference_editor", "save_register"}
+                                  and (request.view_args or {}).get("name") in {"device_classes", "manufacturers"}
+                                  and request.args.get("catalogue") == "1")
+        tree = catalogue_context(extra) if activated and (request.endpoint in CATALOGUE_PAGES or reference_in_catalogue) else {}
         return {
+            **tree,
             "sections": SECTIONS,
             "active": active,
             "title": title,
-            "catalogue_active": active_catalogue(),
+            "catalogue_active": activated,
             "notice": session.pop("_status", None),
             **extra,
         }
 
-    record_url = configure_register_ui(app, REGISTER_LABELS)
+    from .asset_entity_rows import entity_groups
+    from .catalogue_tree import Node, build_tree, selected_branch
+    from .excel_target_intent import stored_intent
+    from .staged_association import Workspace
+
+    CATALOGUE_PAGES = {
+        "staged_assets", "model_detail", "model_edit", "model_new", "model_preview", "model_confirm",
+        "asset_detail", "asset_new", "asset_action", "asset_save", "asset_preview", "asset_confirm",
+        "staged_workspace", "staged_confirm", "active_remove_association", "asset_entity_review",
+        "catalogue_active_intent", "catalogue_active_intent_confirm", "catalogue_record_integrations",
+        "entity_definition", "entity_confirm",
+    }
+
+    def catalogue_context(extra):
+        if (request.endpoint == "entity_confirm" and not (extra.get("command", {}).get("model_id") or extra.get("model"))):
+            return {}
+        if extra.get("format_change") or (request.endpoint in {
+            "staged_workspace", "staged_confirm", "active_remove_association"
+        } and not extra.get("selection")):
+            return {}
+        args = request.view_args or {}
+        asset = extra.get("asset")
+        values = extra.get("values", {})
+        model = extra.get("model") or {}
+        command = extra.get("command") or {}
+        model_id = args.get("model_id") or request.args.get("model") or (model["id"] if model else None) or command.get("model_id") or (
+            values.get("model_id") if request.endpoint == "asset_new" else None
+        )
+        asset_id = args.get("asset_id") or request.args.get("asset") or (asset["id"] if asset else None)
+        key = extra.get("selection") or request.args.get("node", "")[:300] or request.form.get("catalogue_node", "")[:300]
+        via = request.args.get("via", "")[:300]
+        return_node = request.args.get("return_node", "")[:300]
+        return_via = request.args.get("return_via", "")[:300]
+        reference = extra.get("record") if args.get("name") in {"device_classes", "manufacturers"} else None
+        if reference:
+            if args["name"] == "device_classes":
+                key = f"device_class-{reference['id']}"
+            else:
+                # A Manufacturer can appear under several Device Classes. Only
+                # a reference to this Manufacturer can supply its context.
+                current_key = f"manufacturer-{reference['id']}"
+                key = key if key.startswith(current_key + "-") else current_key
+            via = ""
+        elif return_node and args.get("name") in {"device_classes", "manufacturers"}:
+            key, via = return_node, return_via
+        if (asset_id or model_id) and not extra.get("selection"):
+            key = f"asset-{asset_id}" if asset_id else f"model-{model_id}"
+        filters = catalogue_filters()
+        intent_context = {}
+        standalone = None
+        with read_snapshot(database_path) as db:
+            if request.endpoint in {"model_detail", "asset_detail"}:
+                integrations, concurrency, edges = stored_intent(db)
+                if model_id:
+                    intent_context = {"matrix_integrations": [integrations[i] for i in sorted(edges["Model Integrations"][model_id])],
+                                      "matrix_cells": edges["Definition Integrations"], "concurrent": concurrency.get(model_id),
+                                      "integration_options": [row for row in integrations.values() if row.active]}
+                elif asset_id:
+                    owning_model = db.execute("SELECT model_id FROM physical_assets WHERE id=?", (asset_id,)).fetchone()[0]
+                    intent_context = {
+                        "selected_integrations": [integrations[i] for i in sorted(edges["Asset Integrations"][asset_id])],
+                        "integration_options": [integrations[i] for i in sorted(edges["Model Integrations"][owning_model])
+                                                if integrations[i].active],
+                        "concurrent": concurrency.get(owning_model),
+                    }
+            workspace = Workspace(db)
+            roots = build_tree(workspace, filters=filters, selected=key)
+            if request.endpoint in {"model_new", "model_preview", "model_confirm"} and key.startswith("manufacturer-"):
+                standalone = db.execute("SELECT id,display_name,code FROM manufacturers WHERE id=?",
+                                        (key.removeprefix("manufacturer-"),)).fetchone()
+            if request.endpoint == "asset_detail":
+                intent_context["asset_entity_groups"] = entity_groups(workspace, asset_id)
+        branch = selected_branch(roots, key, via)
+        origin = selected_branch(roots, return_node, return_via) if return_node else []
+        origin_node = origin[-1] if origin else None
+        return_url = (origin_node.destination or record_url("staged_assets", node=origin_node.key,
+                                                            via=origin_node.via or None)) if origin_node else None
+        standalone_reference = bool(reference and not branch)
+        record = reference or standalone
+        if record and not branch:
+            name = args.get("name", "manufacturers")
+            manufacturer = name == "manufacturers"
+            kind = "Manufacturer" if manufacturer else "Device Class"
+            key = f"{'manufacturer' if manufacturer else 'device_class'}-{record['id']}"
+            branch = [Node(key, kind, record["display_name"], record["code"], destination=record_url(
+                "reference_detail", name=name, record_id=record["id"], catalogue=1,
+                return_node=return_node or None, return_via=return_via or None,
+            ))]
+        node = branch[-1] if branch else None
+        back_url = (node and node.destination) or return_url or record_url(
+            "staged_assets", node=node.key if node else None, via=via or None,
+        )
+        if request.endpoint in {"entity_definition", "entity_confirm"} and model_id:
+            back_url = record_url("model_detail", model_id=model_id, tab="entities")
+        parents = {item.kind: item.key.split("-", 1)[1][:36] for item in branch
+                   if item.kind in {"Device Class", "Manufacturer", "Model"}}
+        return {"catalogue_tree": roots, "catalogue_branch": branch, "catalogue_node": node,
+                "catalogue_back_url": back_url,
+                "catalogue_reference_return": return_url if standalone_reference and request.endpoint == "reference_detail" else None,
+                "catalogue_detail": bool(branch or request.endpoint != "staged_assets"),
+                "catalogue_filters": filters,
+                "creation_parents": parents, **intent_context}
+
+    record_url, catalogue_filters = configure_register_ui(app, REGISTER_LABELS)
 
     def completed(endpoint, message, **params):
+        if isinstance(message, CatalogueResult) and active_catalogue() and endpoint in {"model_detail", "asset_detail"}:
+            if not message.evidence and request.form.get("catalogue_node") is not None:
+                session["_status"] = message.message
+                return redirect(record_url(endpoint, **params), code=303)
+            key = "model-" + params["model_id"] if endpoint == "model_detail" else "asset-" + params["asset_id"]
+            return render_template(
+                "ha_catalogue_result.html",
+                **page_context("Catalogue change saved", message=message, destination=record_url(endpoint, **params),
+                               selection=key),
+            )
         if isinstance(message, CatalogueResult):
             return render_template(
                 "ha_catalogue_result.html",
@@ -621,9 +744,16 @@ def create_app(build=None, *, database_path: Path = DATABASE_PATH, staged_fixtur
                     response = preview_group_reference(name, current["id"], request.form)
                     if response:
                         return response
-            store.save_register(name, request.form, request.form.get("id") or None)
+            identity = store.save_register(name, request.form, request.form.get("id") or None)
         except ValidationError as error:
             return render_register(name, error=error, values=request.form, status=400)
+        if request.args.get("catalogue") == "1" and name in {"device_classes", "manufacturers"} and active_catalogue():
+            editing = bool(request.form.get("id"))
+            key = (f"device_class-{identity}" if name == "device_classes"
+                   else request.args.get("node") if editing else None)
+            origin = request.args.get("return_node") or (request.args.get("node") if not editing else None)
+            return completed("reference_detail", "Saved successfully.", name=name, record_id=identity, catalogue=1,
+                             node=key, return_node=origin, return_via=request.args.get("return_via"))
         return completed("register", "Saved successfully.", name=name)
 
     def reference_preview(kind, owner):
@@ -800,7 +930,8 @@ def create_app(build=None, *, database_path: Path = DATABASE_PATH, staged_fixtur
 
     @app.get("/models/new")
     def model_new():
-        return render_model_form()
+        return render_model_form(values={"attributes": {}, "device_class_id": request.args.get("device_class_id", ""),
+                                         "manufacturer_id": request.args.get("manufacturer_id", "")})
 
     @app.get("/models/<model_id>")
     def model_detail(model_id):

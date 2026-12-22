@@ -8,9 +8,9 @@
 {% from 'presentation.html' import record_header, panel, timestamp with context %}
 {% block page_heading %}
 {% if view == 'detail' %}
-{% call record_header('Model', model.generated_identifier, model.display_name, none, url_for('model_index'), 'Models') %}
-<a class="title-action" href="{{ url_for('model_edit',model_id=model.id) }}">Edit model</a>
-{% if catalogue_active %}<a class="title-action" href="{{ url_for('catalogue_active_intent',model=model.id) }}">Edit Integration applicability</a>{% endif %}
+{% call record_header('Model', (model.display_name or model.generated_identifier) if catalogue_active else model.generated_identifier, model.generated_identifier if catalogue_active and model.display_name else (model.display_name if not catalogue_active else none), none, url_for('model_index') if not catalogue_active else none, 'Models') %}
+{% set details_edit = url_for('model_edit',model_id=model.id) %}
+<a class="title-action" href="{{ url_for('catalogue_record_integrations',kind='model',identity=model.id) if catalogue_active and request.args.get('tab') == 'integrations' else details_edit }}"{% if catalogue_active %} data-details-edit="{{ details_edit }}" data-integration-edit="{{ url_for('catalogue_record_integrations',kind='model',identity=model.id) }}"{% endif %}>{{ 'Edit' if catalogue_active else 'Edit model' }}</a>
 {{ actions_open("Model actions") }}
 <form class="inline" method="post" action="{{ url_for('model_delete',model_id=model.id) }}"><input type="hidden" name="_csrf" value="{{ csrf_token() }}"><input type="hidden" name="revision" value="{{ model.revision }}"><button class="danger">Delete model</button></form>
 {{ actions_close() }}
@@ -61,7 +61,7 @@
 {% if page*page_size < total %}<a href="{{ url_for('model_index',page=page+1,**pagination) }}">Next</a>{% endif %}
 
 {% elif view == 'form' %}
-<form id="form" class="editor" method="post" action="{{ url_for('model_preview') }}"
+<form id="form" class="editor" method="post" action="{{ url_for('model_preview',node=request.args.get('node'),return_node=request.args.get('return_node'),return_via=request.args.get('return_via')) }}"
   data-model-schema="{{ url_for('model_editor_schema') }}" data-live-preview="{{ url_for('model_editor_identifier') }}">
   <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
   {% if model %}<input type="hidden" name="id" value="{{ model.id }}"><input type="hidden" name="revision" value="{{ values.get('revision','') }}">{% endif %}
@@ -74,8 +74,8 @@
   <div data-model-fields>{% include "model_fields.html" %}</div>
   <p data-editor-preview role="status"></p>
   <div class="editor-actions">
-    <a href="{{ url_for('model_detail',model_id=model.id) if model else url_for('model_index') }}">Cancel</a>
-    <button>Review generated identifier</button>
+    <a href="{{ url_for('model_detail',model_id=model.id) if model else catalogue_back_url if catalogue_active else url_for('model_index') }}">Cancel</a>
+    <button>{{ "Save" if catalogue_active and model else "Review generated identifier" }}</button>
   </div>
 </form>
 {% if not definitions and values.get('device_class_id') %}<p>No attributes are defined for this class.</p>{% endif %}
@@ -85,20 +85,28 @@
 <div class="table-wrap"><table><thead><tr><th>Current</th><th>Proposed</th></tr></thead><tbody>{% for change in preview.changes %}<tr><td>{{ change.old or 'New model' }}</td><td>{{ change.new }}</td></tr>{% endfor %}</tbody></table></div>
 {{ asset_impact(preview.asset_changes) }}
 {{ entity_impact(preview.entity_plan|default(none)) }}
-<form id="form" method="post" action="{{ url_for('model_confirm') }}"><input type="hidden" name="_csrf" value="{{ csrf_token() }}"><input type="hidden" name="preview" value="{{ token }}">
-<a href="{{ url_for('model_detail',model_id=preview.command.model_id) if preview.command.model_id else url_for('model_index') }}">Cancel</a>
+<form id="form" method="post" action="{{ url_for('model_confirm',node=request.args.get('node'),return_node=request.args.get('return_node'),return_via=request.args.get('return_via')) }}"><input type="hidden" name="_csrf" value="{{ csrf_token() }}"><input type="hidden" name="preview" value="{{ token }}">
+<a href="{{ url_for('model_detail',model_id=preview.command.model_id) if preview.command.model_id else catalogue_back_url if catalogue_active else url_for('model_index') }}">Cancel</a>
 <button class="primary">Confirm model</button></form>
 
 {% elif view == 'detail' %}
-<div class="record-content" data-record-tabs>
-<section data-record-panel="Details">
+<div class="record-content" data-record-tabs{% if catalogue_active and request.args.get('tab') in ('integrations', 'entities') %} data-record-default="{{ request.args.get('tab')|capitalize }}"{% endif %}>
+<section data-record-panel="{{ 'Model Information' if catalogue_active else 'Details' }}">
 
+{% macro detail_tick(checked, label) -%}
+<input type="checkbox" class="model-detail-tick" disabled aria-label="{{ label }}"{% if checked %} checked{% endif %}>
+{%- endmacro %}
 {% call panel('Model information','model-information') %}
 <dl class="record-fields">
   <dt>Model number</dt><dd>{{ model.model_number }}</dd>
   <dt>Description</dt><dd>{{ model.description or '—' }}</dd>
+  {% if catalogue_active %}
+  <dt>Manufacturer</dt><dd><a href="{{ url_for('reference_detail',name='manufacturers',record_id=model.manufacturer_id,catalogue=1,node='manufacturer-' ~ model.manufacturer_id ~ '-' ~ model.device_class_id) }}">{{ model.manufacturer_name }}</a></dd>
+  <dt>Device class</dt><dd><a href="{{ url_for('reference_detail',name='device_classes',record_id=model.device_class_id,catalogue=1,node='device_class-' ~ model.device_class_id) }}">{{ model.device_class_name }}</a></dd>
+  {% endif %}
 </dl>
 {% endcall %}
+{% if not catalogue_active %}
 {% call panel('Related records','model-relationships') %}
 <dl class="record-fields">
   <dt>Manufacturer</dt><dd><a href="{{ url_for('reference_detail',name='manufacturers',record_id=model.manufacturer_id) }}">{{ model.manufacturer_name }}</a></dd>
@@ -106,12 +114,49 @@
   <dt>Physical Assets</dt><dd><a href="{{ url_for('asset_index',model_id=model.id,status='all',q=none,page=none) }}">View associated Physical Assets</a></dd>
 </dl>
 {% endcall %}
+{% endif %}
 {% call panel('Attributes','model-attributes') %}
-<dl>{% for definition in definitions %}{% set value=stored.get(definition.id) %}<dt>{{ definition.display_name }}</dt><dd>{% if not value %}—{% elif value.text_value is not none %}{{ value.text_value }}{% elif value.number_value is not none %}{{ value.number_value }}{% elif value.boolean_value is not none %}{{ 'True' if value.boolean_value else 'False' }}{% else %}{% for choice in choices.get(definition.id,[]) %}{% if choice.id==value.choice_id %}{{ choice.display_label }}{% endif %}{% endfor %}{% endif %}</dd>{% endfor %}</dl>
-
-
-
+<dl class="record-fields">
+  {% for definition in definitions %}
+  {% set value = stored.get(definition.id) %}
+  <dt>{{ definition.display_name }}</dt>
+  <dd>
+    {%- if not value -%}Not set
+    {%- elif value.text_value is not none -%}{{ value.text_value }}
+    {%- elif value.number_value is not none -%}{{ value.number_value }}
+    {%- elif value.boolean_value is not none -%}{{ detail_tick(value.boolean_value, definition.display_name) }}
+    {%- else -%}
+      {%- for choice in choices.get(definition.id,[]) if choice.id == value.choice_id -%}{{ choice.display_label }}{%- endfor -%}
+    {%- endif -%}
+  </dd>
+  {% endfor %}
+</dl>
 {% endcall %}
+{% if catalogue_active %}
+{% if history %}
+<details><summary>Identifier history</summary><ul>{% for item in history %}<li>{{ item.prior_identifier }} — {{ timestamp(item.replaced_at) }}</li>{% endfor %}</ul></details>
+{% endif %}
+</section>
+<section data-record-panel="Integrations" aria-labelledby="model-applicability">
+  <h2 id="model-applicability">Integration applicability</h2>
+  <label class="check">{{ detail_tick(concurrent is sameas true, "Allow concurrent integrations") }} Allow concurrent integrations</label>
+  <fieldset><legend>Supported Integrations</legend>
+    {% for item in integration_options %}
+      <label class="check">{{ detail_tick(item in matrix_integrations, item.name) }} {{ item.name }}</label>
+    {% else %}<p>No active Intended Integrations.</p>{% endfor %}
+  </fieldset>
+  {% if matrix_integrations %}
+  <div class="table-wrap model-applicability-matrix" role="region" tabindex="0" aria-label="Definition applicability matrix">
+    <table><thead><tr><th scope="col">Definition</th>{% for item in matrix_integrations %}<th scope="col">{{ item.name }}</th>{% endfor %}</tr></thead>
+      <tbody>{% for definition in entity_definitions %}
+      <tr><th scope="row">{{ definition.name }}</th>{% for item in matrix_integrations %}<td>{{ detail_tick(item.id in matrix_cells[definition.id], definition.name ~ " — " ~ item.name) }}</td>{% endfor %}</tr>
+      {% else %}<tr><td colspan="{{ matrix_integrations|length + 1 }}">No definitions</td></tr>{% endfor %}</tbody>
+    </table>
+  </div>
+  {% else %}<p>No applicable Integrations.</p>{% endif %}
+</section>
+<section data-record-panel="Entities">
+{% endif %}
 {% if entity_definitions is defined %}
 <section aria-labelledby="expected-definitions">
 <h2 id="expected-definitions">Expected Entity Definitions</h2>
@@ -123,19 +168,20 @@
 <tbody>{% for definition in entity_definitions %}<tr>
 <td data-label="Name">{{ definition.name }}</td><td data-label="Domain">{{ definition.domain_code }}</td>
 <td data-label="Suffix">{{ definition.suffix or '—' }}</td><td data-label="Status">{{ definition.status|capitalize }}</td>
-<td data-label="Actions">{% if definition.status == 'active' %}
-<a href="{{ url_for('entity_definition',model_id=model.id,definition_id=definition.id,action='edit') }}">Edit</a> ·
-<a href="{{ url_for('entity_definition',model_id=model.id,definition_id=definition.id,action='retire') }}">Retire</a>
-{% else %}
-<a href="{{ url_for('entity_definition',model_id=model.id,definition_id=definition.id,action='restore') }}">Restore</a>
-{% endif %}</td></tr>{% endfor %}</tbody>
+<td data-label="Actions">
+{% if catalogue_active %}<details class="catalogue-actions catalogue-line-actions" data-overlay><summary aria-label="Actions for {{ definition.name }}">⋯</summary><div class="nav-panel surface-panel" popover="manual"><ul>{% endif %}
+{% for action in (('edit','retire') if definition.status == 'active' else ('restore',)) %}
+{% if catalogue_active %}<li>{% endif %}<a href="{{ url_for('entity_definition',model_id=model.id,definition_id=definition.id,action=action) }}">{{ action|capitalize }}</a>{% if catalogue_active %}</li>{% endif %}
+{% endfor %}
+{% if catalogue_active %}</ul></div></details>{% endif %}
+</td></tr>{% endfor %}</tbody>
 </table></div>
 {% else %}<p>This Model has no Expected Entity Definitions.</p>{% endif %}
 </section>
 {% endif %}
 
 </section>
-{% if history %}
+{% if history and not catalogue_active %}
 <section data-record-panel="History">
 <h2>Identifier history</h2><ul>{% for item in history %}<li>{{ item.prior_identifier }} — {{ timestamp(item.replaced_at) }}</li>{% else %}<li>No prior identifiers.</li>{% endfor %}</ul>
 </section>

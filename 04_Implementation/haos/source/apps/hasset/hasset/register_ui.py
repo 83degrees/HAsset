@@ -8,7 +8,7 @@ from itsdangerous import BadData, URLSafeSerializer
 
 _REGISTER_PATHS = {
     "model_index": (), "asset_index": (), "group_index": (), "entity_index": (),
-    "reconciliation_index": (), "ha_register": ("kind",), "register": ("name",),
+    "reconciliation_index": (), "ha_register": ("kind",), "register": ("name",), "staged_assets": (),
 }
 _ARGUMENTS = {
     "q", "sort", "direction", "page", "status", "scope", "preset", "category", "classification",
@@ -26,6 +26,10 @@ _RECORD_PATHS = {
     "reference_detail", "reference_editor", "save_register", "delete_register", "confirm_reference",
     "reconciliation_preview", "reconciliation_confirm", "attributes", "choices", "model_mask", "asset_suffix",
 }
+_CATALOGUE_FILTERS = {"model_id", "device_class_id", "manufacturer_id"}
+_CATALOGUE_PATHS = {"staged_assets", "staged_asset", "staged_workspace", "staged_confirm",
+                    "catalogue_active_intent", "catalogue_active_intent_confirm", "active_remove_association",
+                    "asset_entity_review", "catalogue_record_integrations"}
 _DYNAMIC_FILTER = re.compile(r"filter_[0-9a-f-]{36}_(?:exact|min|max)")
 _HA_KINDS = ("integrations", "devices", "entities")
 
@@ -69,6 +73,8 @@ def configure_register_ui(app, reference_names):
         path = register_route(request.endpoint, request.view_args or {})
         if path is not None and request.method == "GET":
             query = _filters(request.args)
+            if request.endpoint == "staged_assets":
+                query = {key: value for key, value in query.items() if key in _CATALOGUE_FILTERS}
             if query:
                 token = signer.dumps((request.endpoint, path, query))
                 if len(token) <= 4096:
@@ -77,7 +83,7 @@ def configure_register_ui(app, reference_names):
 
     def record_url(endpoint, **values):
         token, origin, path, query = source_context()
-        if token and endpoint in _RECORD_PATHS:
+        if token and (endpoint in _RECORD_PATHS or origin == "staged_assets" and endpoint in _CATALOGUE_PATHS):
             values.setdefault("return_context", token)
         elif token and endpoint == origin and all(values.get(key) == value for key, value in path.items()):
             overrides = {key: value for key, value in values.items() if key not in path}
@@ -85,6 +91,12 @@ def configure_register_ui(app, reference_names):
                 merged = query | overrides
                 return url_for(endpoint, **path, **{key: value for key, value in merged.items() if value is not None})
         return url_for(endpoint, **values)
+
+    def catalogue_filters():
+        _, origin, _, query = source_context()
+        if origin == "staged_assets":
+            return query
+        return {}
 
     def register_query(clear=False, **changes):
         path = register_route(request.endpoint, request.view_args or {})
@@ -101,7 +113,7 @@ def configure_register_ui(app, reference_names):
         return {"url_for": record_url, "register_query": register_query, "return_context": source_context()[0]}
 
     app.extensions['hasset_record_url'] = record_url
-    return record_url
+    return record_url, catalogue_filters
 
 
 

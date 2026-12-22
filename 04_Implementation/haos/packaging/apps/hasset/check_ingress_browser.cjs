@@ -560,37 +560,398 @@ async function exercise(browser, mode, scheme, host, scenario = "legacy") {
       await frame.getByText("Catalogue v2 is active.", {exact: true}).waitFor();
       assert.equal(await frame.getByText("Isolated fixture", {exact: false}).count(), 0);
       await reloadFixtureFrame();
-      await migrationStatus("active").waitFor();
-      await frame.getByText("Current database schema", {exact: true}).waitFor();
-      await frame.getByText(/^Historical migration preparation\. Prepared from schema\s+\d+ at\b/).waitFor();
-      await frame.getByText("Current database table inventory", {exact: true}).waitFor();
-      await frame.getByRole("heading", {name: "Current Expected Entity records", exact: true}).waitFor();
-      await frame.getByText("Evidence comes from currently retained Home Assistant observations.", {exact: false}).waitFor();
-      assert.equal(await frame.getByText("Source schema", {exact: true}).count(), 0);
-      assert.equal(await frame.getByText("Source inventory", {exact: true}).count(), 0);
-      assert.equal(await frame.getByRole("heading", {name: "Legacy expectations", exact: true}).count(), 0);
-      await frame.getByRole("link", {name: "Excel interchange and active Analysis v2"}).waitFor();
-      assert.equal(await button("Download staging Analysis v2").count(), 0);
-      assert.equal(await frame.getByRole("link", {name: "Review catalogue intent", exact: true}).count(), 0);
-      assert.equal(await button("Confirm catalogue activation").count(), 0);
-      await capture("migration-preflight-active-narrow");
+      const catalogueTree = frame.getByRole("navigation", {name: "Models and Assets"});
+      await catalogueTree.waitFor();
+      assert.equal(await frame.getByText("Historical migration preparation").count(), 0);
+      await openSection("Settings");
+      assert.equal(await frame.getByRole("link", {name: "Catalogue migration preflight"}).count(), 0);
+      await openSection("Models and Assets", "Catalogue");
+      const search = frame.getByRole("searchbox", {name: "Search catalogue"});
+      await search.fill("sensormaker2");
+      const existingModel = catalogueTree.getByRole("link", {name: /^Concurrent model/});
+      await existingModel.waitFor();
+      await existingModel.click();
+      await frame.locator(".catalogue-detail h1").waitFor();
+      assert.equal(await catalogueTree.isVisible(), false);
+      await capture("catalogue-portrait-detail");
+      await frame.getByRole("link", {name: "Back to catalogue", exact: true}).click();
+      await catalogueTree.waitFor();
+      await checkAddButton();
+      await capture("beta5-add-menu-narrow", frame.locator(".catalogue-add"));
+      await frame.locator(".catalogue-add a").first().press("Escape");
+      assert(await frame.locator(".catalogue-add summary").evaluate(button => button === button.ownerDocument.activeElement));
+      assert.equal(await search.inputValue(), "sensormaker2");
+      await search.fill("");
       await page.setViewportSize({width: 1280, height: 900});
       await fitFixtureFrame();
-      await capture("migration-preflight-active-desktop");
-      await frame.getByRole("link", {name: "View active catalogue Assets"}).click();
-      await frame.getByRole("heading", {name: "Assets", exact: true}).waitFor();
+      const edit = frame.locator(".catalogue-detail");
+      const readySearch = frame.locator("[data-catalogue-search]:enabled");
+      async function checkAddButton() {
+        const add = frame.locator(".catalogue-add summary");
+        const style = await add.evaluate(button => {
+          const view = button.ownerDocument.defaultView;
+          const css = view.getComputedStyle(button);
+          const heading = button.closest(".catalogue-toolbar").querySelector("h2").getBoundingClientRect();
+          const box = button.getBoundingClientRect();
+          return {size: parseFloat(css.fontSize), start: parseFloat(css.paddingInlineStart),
+                  end: parseFloat(css.paddingInlineEnd), height: box.height,
+                  aligned: Math.abs(heading.top + heading.height / 2 - box.top - box.height / 2) < 2,
+                  fits: box.right <= view.innerWidth && button.scrollWidth <= button.clientWidth};
+        });
+        assert(style.size < 18 && style.start >= 10 && style.start === style.end && style.height >= 38
+               && style.aligned && style.fits, JSON.stringify(style));
+        await add.press("Enter");
+        const choices = frame.locator(".catalogue-add .nav-panel");
+        await choices.waitFor();
+        assert.deepEqual(await choices.getByRole("link").allTextContents(), ["Device Class", "Manufacturer", "Model", "Physical Asset"]);
+      }
+      await checkAddButton();
+      await capture("beta5-add-menu-landscape", frame.locator(".catalogue-add"));
+      await frame.locator(".catalogue-add a").first().press("Escape");
+      async function addRecord(name) {
+        await frame.locator(".catalogue-add summary").press("Enter");
+        await frame.locator(".catalogue-add").getByRole("link", {name, exact: true}).click();
+      }
+      await capture("catalogue-landscape");
       await openSection("Reconciliation");
       await frame.getByRole("heading", {name: "Reconciliation", exact: true}).waitFor();
+      await openSection("Models and Assets", "Catalogue");
+      for (let index = 0; index < 3; index++) {
+        const title = ["Hall sensor", "Office sensor", "Utility sensor"][index];
+        const assetName = index === 2 ? "West entry unit" : title + " unit";
+        await addRecord("Model");
+        await edit.locator('[name="manufacturer_id"]').selectOption({label: "maker · Synthetic manufacturer (1–1000)"});
+        await edit.locator('[name="device_class_id"]').selectOption({label: "sensor · Synthetic sensor"});
+        const deviceClassId = await edit.locator('[name="device_class_id"]').inputValue();
+        const manufacturerId = await edit.locator('[name="manufacturer_id"]').inputValue();
+        await edit.locator('[name="model_number"]').fill(String(index + 3));
+        await edit.locator('[name="display_name"]').fill(title);
+        await submit(button("Review generated identifier"), "/models/preview");
+        const createdModel = await post("/models/confirm", () => button("Confirm model").press("Enter"));
+        assert([200, 303].includes(createdModel.status()), await createdModel.text());
+        const modelLink = catalogueTree.locator(".catalogue-record").filter({hasText: title});
+        await modelLink.waitFor();
+        if (index === 2) {
+          await modelLink.evaluate((link, filters) => {
+            const url = new URL(link.href);
+            const id = url.pathname.split("/").pop();
+            url.pathname = url.pathname.replace(/\/models\/[^/]+$/, "/catalogue/assets");
+            url.search = new URLSearchParams({model_id: id, ...filters});
+            link.ownerDocument.defaultView.location.assign(url);
+          }, {device_class_id: deviceClassId, manufacturer_id: manufacturerId});
+          await frame.getByRole("link", {name: "Clear catalogue filter"}).waitFor();
+          await search.fill(title);
+          await modelLink.click();
+          await catalogueTree.locator(".catalogue-record[aria-current=page]").filter({hasText: title}).waitFor();
+          assert.equal(await readySearch.inputValue(), title);
+        }
+        const modelRow = modelLink.locator("../..");
+        assert.equal(await modelRow.locator(":scope > [data-children]").count(), 0);
+        assert.match(await modelLink.textContent(), /\(0\)/);
+        await addRecord("Physical Asset");
+        assert.match(await edit.locator('select[name="model_id"] option:checked').textContent(), new RegExp(title));
+        await edit.locator('[name="sequence"]').fill("1");
+        await edit.locator('[name="display_name"]').fill(assetName);
+        await submit(button("Review change"), "/assets/preview");
+        const createdAsset = await post("/assets/confirm", () => button("Confirm change").press("Enter"));
+        assert([200, 303].includes(createdAsset.status()), await createdAsset.text());
+        const newAsset = modelRow.locator(".catalogue-record").filter({hasText: assetName});
+        await readySearch.waitFor();
+        await newAsset.waitFor();
+        assert.equal(await newAsset.getAttribute("aria-current"), "page");
+      }
+      await capture("catalogue-filtered-selection-landscape");
+      assert.equal(await readySearch.inputValue(), "Utility sensor");
+      assert.equal(await catalogueTree.locator(".catalogue-record").filter({hasText: "Hall sensor"}).count(), 0);
+      await edit.getByRole("link", {name: "Edit", exact: true}).click();
+      await edit.locator('[name="notes"]').fill("Synthetic review note");
+      await submit(button("Save"), "/save", 303);
+      await edit.getByText("Synthetic review note", {exact: true}).waitFor();
+      await edit.getByRole("link", {name: "Edit", exact: true}).click();
+      await edit.getByRole("link", {name: "Cancel", exact: true}).click();
+      await edit.getByRole("link", {name: "Edit", exact: true}).waitFor();
+      await edit.getByText("Synthetic review note", {exact: true}).waitFor();
+      assert.equal(await readySearch.inputValue(), "Utility sensor");
+      assert.equal(await catalogueTree.locator(".catalogue-record").filter({hasText: "Hall sensor"}).count(), 0);
+      assert.match(await catalogueTree.locator(".catalogue-record[aria-current=page]").textContent(), /West entry unit/);
+      await frame.getByRole("link", {name: "Clear catalogue filter"}).click();
+      await frame.getByRole("link", {name: "Clear catalogue filter"}).waitFor({state: "hidden"});
+      await search.fill("");
+      await capture("catalogue-three-assets-landscape");
+      const modelRecord = catalogueTree.getByRole("link", {name: /^Synthetic model/});
+      await modelRecord.click();
+      await frame.getByRole("region", {name: "Model information"}).getByRole("link", {name: "Synthetic manufacturer"}).waitFor();
+      await frame.getByRole("region", {name: "Model information"}).getByRole("link", {name: "Synthetic sensor"}).waitFor();
+      assert.equal(await frame.getByRole("region", {name: "Related records", exact: true}).count(), 0);
+      const attributes = frame.getByRole("region", {name: "Attributes", exact: true});
+      assert(await attributes.getByRole("checkbox", {name: "Supports dimming"}).isChecked());
+      assert(await attributes.getByRole("checkbox", {name: "Supports dimming"}).isDisabled());
+      assert.equal(await attributes.getByRole("checkbox", {name: "Battery powered"}).isChecked(), false);
+      assert(await attributes.getByRole("checkbox", {name: "Battery powered"}).isDisabled());
+      assert.equal(await attributes.getByRole("checkbox", {name: "Portable"}).count(), 0);
+      await attributes.getByText("Not set", {exact: true}).waitFor();
+      await frame.getByRole("tab", {name: "Entities", exact: true}).click();
+      await frame.getByRole("tabpanel", {name: "Entities"}).getByText("Synthetic entity", {exact: true}).waitFor();
+      await capture("beta4-model-definitions");
+      await frame.getByRole("tab", {name: "Integrations", exact: true}).click();
+      const matrix = frame.getByRole("region", {name: "Definition applicability matrix", exact: true});
+      const checked = matrix.getByRole("checkbox", {name: "Synthetic entity — Synthetic lights"});
+      const unchecked = matrix.getByRole("checkbox", {name: "Synthetic entity — Synthetic bridge"});
+      assert(await checked.isChecked());
+      assert(await checked.isDisabled());
+      assert.equal(await unchecked.isChecked(), false);
+      assert(await unchecked.isDisabled());
+      assert(await matrix.getByRole("table").evaluate(table => table.getBoundingClientRect().width < table.parentElement.clientWidth));
       await page.setViewportSize({width: 390, height: 850});
       await fitFixtureFrame();
-      await openSection("Models", "Catalogue");
-      await frame.getByRole("link", {name: "sensormaker2", exact: true}).click();
-      await frame.getByRole("link", {name: "Edit Integration applicability"}).click();
-      endpoint = "/catalogue/intent";
-      await check("Concurrent entity — Synthetic bridge").waitFor();
-      assert(await check("Concurrent entity — Synthetic bridge").isChecked());
-      await capture("active-matrix-narrow", frame.getByRole("region", {name: "Scrollable Definition applicability matrix"}));
-      return "legacy, staged and active preflight, aged guided save, isolated same-origin App writes and cross-App proof rejection, keyboard matrices, survivor, retirement, saved revision and atomic activation";
+      assert(await matrix.evaluate(region => region.getBoundingClientRect().right <= region.ownerDocument.documentElement.clientWidth));
+      await page.setViewportSize({width: 1280, height: 900});
+      await fitFixtureFrame();
+
+      const healthyModel = catalogueTree.getByRole("link", {name: /^Hall sensor \(1\)/});
+      const iconColor = link => link.locator(".catalogue-icon").evaluate(icon => icon.ownerDocument.defaultView.getComputedStyle(icon).color);
+      assert.equal(await catalogueTree.locator(".catalogue-discrepancy").count(), 0);
+      assert.equal(await modelRecord.getAttribute("aria-current"), "page");
+      await modelRecord.getByRole("img", {name: "Outstanding discrepancy"}).waitFor();
+      assert.equal(await healthyModel.locator(".catalogue-icon-discrepant").count(), 0);
+      assert.notEqual(await iconColor(modelRecord), await iconColor(healthyModel));
+      const iconContrast = link => link.locator(".catalogue-icon").evaluate(icon => {
+        const view = icon.ownerDocument.defaultView;
+        const luminance = color => color.match(/[\d.]+/g).slice(0, 3).reduce((total, channel, i) => {
+          const value = Number(channel) / 255;
+          return total + [.2126, .7152, .0722][i] * (value <= .04045 ? value / 12.92 : ((value + .055) / 1.055) ** 2.4);
+        }, 0);
+        let element = icon.parentElement;
+        let background = view.getComputedStyle(element).backgroundColor;
+        while (background === "rgba(0, 0, 0, 0)") {
+          element = element.parentElement;
+          background = view.getComputedStyle(element).backgroundColor;
+        }
+        const values = [luminance(view.getComputedStyle(icon).color), luminance(background)].sort((a, b) => b - a);
+        return (values[0] + .05) / (values[1] + .05);
+      });
+      assert(await iconContrast(modelRecord) >= 3);
+      assert(await iconContrast(healthyModel) >= 3);
+      assert.equal(await modelRecord.locator(".catalogue-count").textContent(), "(104)");
+      const assetRecord = catalogueTree.getByRole("link", {name: /Synthetic expected Device/});
+      await assetRecord.waitFor();
+      const rowFor = link => link.locator("../..");
+      async function expand(link) {
+        const disclosure = rowFor(link).locator(":scope > .catalogue-row > [data-disclosure]");
+        await disclosure.press("Enter");
+        assert.equal(await disclosure.getAttribute("aria-expanded"), "true");
+        assert.equal(await modelRecord.getAttribute("aria-current"), "page");
+      }
+      const assetDisclosure = rowFor(assetRecord).locator(":scope > .catalogue-row > [data-disclosure]");
+      assert.equal(await assetDisclosure.getAttribute("aria-expanded"), "false");
+      assert.equal(await iconColor(assetRecord), await iconColor(modelRecord));
+      assert(await iconContrast(assetRecord) >= 3);
+      await assetRecord.getByRole("img", {name: "Outstanding discrepancy"}).waitFor();
+      await capture("beta5-discrepancy-icons-and-counts", modelRecord);
+      await expand(assetRecord);
+      const deviceRow = frame.locator('.catalogue-record[aria-description="Device"]').filter({hasText: "Child"});
+      const bridgeBranch = rowFor(assetRecord).locator(":scope > [data-children] > ul > li").filter({has: deviceRow});
+      const bridgeRecord = bridgeBranch.locator(":scope > .catalogue-row > .catalogue-record");
+      await expand(bridgeRecord);
+      const device = bridgeBranch.locator('.catalogue-record[aria-description="Device"]').filter({hasText: "Child"});
+      await expand(device);
+      const mainEntity = rowFor(device).getByRole("link", {name: /Child.*light.browser_main/});
+      const extraEntity = rowFor(device).getByRole("link", {name: /Synthetic auxiliary output with a deliberately wrapped descriptive label/});
+      await mainEntity.waitFor();
+      await extraEntity.getByRole("img", {name: /Entity has no confirmed association/}).waitFor();
+      const connectorRatio = row => row.evaluate(element => {
+        const view = element.ownerDocument.defaultView;
+        return parseFloat(view.getComputedStyle(element, "::before").height) / element.offsetHeight;
+      });
+      assert(await connectorRatio(rowFor(extraEntity)) >= .95);
+      assert(await connectorRatio(rowFor(mainEntity)) < .95);
+      for (const link of [modelRecord, assetRecord, bridgeRecord, device, mainEntity]) {
+        assert.equal(await link.locator(".catalogue-icon").count(), 1);
+      }
+      for (const link of [modelRecord, bridgeRecord, device]) assert.equal(await link.locator("small").count(), 0);
+      assert.equal(await mainEntity.locator("small").textContent(), "light.browser_main");
+      await search.fill("browser");
+      await mainEntity.waitFor();
+      await page.setViewportSize({width: 1280, height: 1050});
+      await fitFixtureFrame();
+      await frame.locator(".topbar").scrollIntoViewIfNeeded();
+      await capture("beta2-expanded-tree-and-model");
+      const treePosition = await rowFor(mainEntity).boundingBox();
+      await rowFor(device).locator(":scope > .catalogue-actions > summary").press("Enter");
+      const actions = rowFor(device).locator(":scope > .catalogue-actions .nav-panel");
+      await actions.getByText("Device", {exact: true}).waitFor();
+      assert.deepEqual(await rowFor(mainEntity).boundingBox(), treePosition);
+      assert.equal(await actions.getByRole("link", {name: "Device", exact: true}).count(), 0);
+      await capture("beta2-catalogue-row-menu", actions);
+      await actions.getByRole("link").first().press("Escape");
+      await mainEntity.click();
+      await frame.getByText("Observed Device", {exact: true}).waitFor();
+      const breadcrumb = frame.getByRole("navigation", {name: "Record breadcrumb"});
+      await breadcrumb.getByRole("link", {name: /Synthetic model$/}).waitFor();
+      await breadcrumb.getByRole("link", {name: /Bridge$/}).waitFor();
+      await breadcrumb.getByRole("link", {name: "Child", exact: true}).waitFor();
+      assert.deepEqual(await breadcrumb.locator("small").allTextContents(),
+        ["Device Class", "Manufacturer", "Model", "Physical Asset", "Integration", "Device", "Entity"]);
+      assert(await breadcrumb.evaluate(nav => [...nav.querySelectorAll("small")].every(type =>
+        !type.closest("a,button") && type.ownerDocument.defaultView.getComputedStyle(type).textDecorationLine === "none")
+        && [...nav.querySelectorAll("a")].every(link => link.childElementCount === 0)
+        && nav.querySelector('[aria-current="page"]').tagName === "SPAN"));
+      assert.equal(await breadcrumb.getByRole("link", {name: "Device", exact: true}).count(), 0);
+      await capture("beta5-record-name-breadcrumbs", breadcrumb);
+      await page.setViewportSize({width: 390, height: 850});
+      await fitFixtureFrame();
+      assert(await breadcrumb.evaluate(nav => nav.scrollWidth <= nav.clientWidth));
+      await capture("beta5-record-name-breadcrumbs-narrow", breadcrumb);
+      await page.setViewportSize({width: 1280, height: 1050});
+      await fitFixtureFrame();
+      await breadcrumb.getByRole("link", {name: /Synthetic expected Device$/}).click();
+      const assetInformation = frame.getByRole("region", {name: "Asset information"});
+      await assetInformation.getByRole("heading", {name: "Model Attributes"}).waitFor();
+      assert(await assetInformation.getByRole("checkbox", {name: "Supports dimming"}).isChecked());
+      assert(await assetInformation.getByRole("checkbox", {name: "Battery powered"}).isDisabled());
+      await assetInformation.getByText("Not set", {exact: true}).waitFor();
+      assert.equal(await frame.getByRole("region", {name: "Related records", exact: true}).count(), 0);
+      await capture("beta3-asset-information");
+      await frame.getByRole("tab", {name: "Integrations", exact: true}).click();
+      await frame.getByRole("tabpanel", {name: "Integrations"}).getByRole("radio", {name: "Synthetic bridge"}).waitFor();
+      await capture("beta4-asset-integrations");
+      await frame.getByRole("tab", {name: "Entities", exact: true}).click();
+      const matches = frame.getByRole("tabpanel", {name: "Entities"});
+      const actualOnly = matches.getByRole("row").filter({hasText: "light.browser_main"});
+      await actualOnly.getByRole("img", {name: /Entity has no confirmed association/}).waitFor();
+      assert.equal(await actualOnly.getByRole("cell", {name: "—", exact: true}).count(), 1);
+      const rowPosition = await actualOnly.boundingBox();
+      await actualOnly.locator("summary").press("Enter");
+      const evidenceLink = actualOnly.getByRole("link", {name: "View reconciliation details"});
+      await evidenceLink.waitFor();
+      assert.deepEqual(await actualOnly.boundingBox(), rowPosition);
+      await capture("beta3-expected-entities-overlay");
+      await evidenceLink.click();
+      await frame.getByRole("heading", {name: "Reconciliation details"}).waitFor();
+      await frame.getByRole("link", {name: "Back to Expected Entities"}).click();
+      await matches.waitFor();
+      const assetLabel = await breadcrumb.locator('[aria-current="page"]').textContent();
+      await actualOnly.evaluate(row => {
+        const url = new URL(row.ownerDocument.URL);
+        const asset = url.pathname.split("/").pop();
+        const identity = row.dataset.entityLine.slice("actual-".length);
+        url.pathname = url.pathname.replace(/\/assets\/[^/]+$/, "/catalogue/associations");
+        url.search = new URLSearchParams({origin: "asset", value: asset, expected_tab: "1", observed: "ha_entity-" + identity});
+        row.ownerDocument.defaultView.location.assign(url);
+      });
+      await frame.getByText("No eligible proposals in this scope.", {exact: true}).waitFor();
+      const workspace = frame.locator("#manual-pairing");
+      assert.deepEqual(await workspace.locator('select[name="kind"] option').allTextContents(), ["Asset Entity"]);
+      assert.equal(await workspace.locator('button[value^="actual:"]').count(), 1);
+      assert.equal(await workspace.locator('button[value^="actual:"]').getAttribute("aria-pressed"), "true");
+      assert.equal(await workspace.locator('button[value^="target:"]').count(), 0);
+      await capture("beta3-actual-only-scoped-workspace", workspace);
+      await frame.getByRole("link", {name: "Return to Asset", exact: true}).click();
+      await matches.waitFor();
+      assert.equal(await breadcrumb.locator('[aria-current="page"]').textContent(), assetLabel);
+
+      await search.fill("");
+      await catalogueTree.getByRole("link", {name: /^Concurrent model/}).click();
+      await frame.getByRole("heading", {name: "Concurrent model", exact: true}).waitFor();
+      await frame.getByRole("tab", {name: "Integrations", exact: true}).click();
+      const integrationEdit = frame.getByRole("link", {name: "Edit", exact: true});
+      const editHref = await integrationEdit.getAttribute("href");
+      assert.match(editHref, /\/catalogue\/model\/[^/]+\/integrations/);
+      const [integrationResponse] = await Promise.all([
+        page.waitForResponse(response => response.url().endsWith(editHref) && response.request().isNavigationRequest()),
+        integrationEdit.click(),
+      ]);
+      assert.equal(integrationResponse.status(), 200);
+      await frame.locator("form[data-applicability]").waitFor();
+      const choice = check("Synthetic bridge");
+      const bridgeCell = check("Concurrent entity — Synthetic bridge");
+      assert(await bridgeCell.isChecked());
+      await choice.uncheck();
+      await bridgeCell.waitFor({state: "hidden"});
+      await choice.check();
+      await bridgeCell.waitFor({state: "visible"});
+      assert(await bridgeCell.isChecked());
+      await page.setViewportSize({width: 390, height: 850});
+      await fitFixtureFrame();
+      await capture("beta4-model-integrations-narrow", frame.getByRole("region", {name: "Definition applicability matrix"}));
+      await frame.getByRole("link", {name: "Cancel", exact: true}).click();
+      await frame.getByRole("tabpanel", {name: "Integrations"}).waitFor();
+      await page.setViewportSize({width: 1280, height: 900});
+      await fitFixtureFrame();
+
+      await catalogueTree.getByRole("link", {name: /^sensormaker2_001/}).click();
+      await frame.getByRole("heading", {name: "sensormaker2_001", exact: true}).waitFor();
+      await frame.getByRole("tab", {name: "Integrations", exact: true}).click();
+      const assetIntegrations = frame.getByRole("tabpanel", {name: "Integrations"});
+      assert(await assetIntegrations.getByRole("checkbox", {name: "Synthetic bridge"}).isChecked());
+      await frame.getByRole("link", {name: "Edit", exact: true}).click();
+      await check("Synthetic bridge").uncheck();
+      await frame.getByRole("button", {name: "Save", exact: true}).click();
+      await frame.getByRole("heading", {name: "Review Integration changes"}).waitFor();
+      await capture("beta4-asset-integration-review");
+      await frame.getByRole("link", {name: "Cancel", exact: true}).click();
+      assert(await assetIntegrations.getByRole("checkbox", {name: "Synthetic bridge"}).isChecked());
+
+      const referenceCrumb = frame.getByRole("navigation", {name: "Record breadcrumb"});
+      const originModel = catalogueTree.getByRole("link", {name: /^Synthetic model/});
+      await originModel.click();
+      await frame.getByRole("heading", {name: "Synthetic model", exact: true}).waitFor();
+      await referenceCrumb.getByRole("link", {name: /Synthetic manufacturer$/}).click();
+      await referenceCrumb.locator('[aria-current="page"]').filter({hasText: "Synthetic manufacturer"}).waitFor();
+      await catalogueTree.locator('[aria-current="page"]').filter({hasText: "Synthetic manufacturer"}).waitFor();
+      await capture("beta4-contextual-manufacturer", referenceCrumb);
+      await page.setViewportSize({width: 390, height: 850});
+      await fitFixtureFrame();
+      assert(await referenceCrumb.evaluate(nav => nav.scrollWidth <= nav.clientWidth));
+      await capture("beta4-contextual-manufacturer-narrow", referenceCrumb);
+      await page.setViewportSize({width: 1280, height: 900});
+      await fitFixtureFrame();
+      await referenceCrumb.getByRole("link", {name: /Synthetic sensor$/}).click();
+      await referenceCrumb.locator('[aria-current="page"]').filter({hasText: "Synthetic sensor"}).waitFor();
+      await catalogueTree.locator('[aria-current="page"]').filter({hasText: "Synthetic sensor"}).waitFor();
+      assert.equal(await referenceCrumb.getByRole("listitem").count(), 1);
+      await capture("beta4-contextual-device-class", referenceCrumb);
+
+      for (const record of ["Device Class", "Manufacturer"]) {
+        if (record === "Manufacturer") {
+          await originModel.click();
+          await frame.getByRole("heading", {name: "Synthetic model", exact: true}).waitFor();
+        }
+        await addRecord(record);
+        const editor = frame.locator("form#form");
+        const code = record === "Device Class" ? "empty" : "spare";
+        await editor.locator('[name="code"]').fill(code);
+        await editor.locator('[name="display_name"]').fill("Synthetic " + record);
+        if (record === "Manufacturer") {
+          await editor.locator('[name="model_number_min"]').fill("2001");
+          await editor.locator('[name="model_number_max"]').fill("2010");
+        }
+        await editor.getByRole("button", {name: "Save", exact: true}).click();
+        await frame.getByRole("heading", {name: "Synthetic " + record, exact: true}).waitFor();
+      }
+      await catalogueTree.getByRole("link", {name: /^Synthetic Device Class.*\(0\)/}).waitFor();
+      assert.equal(await catalogueTree.getByRole("link", {name: /^Synthetic Manufacturer/}).count(), 0);
+      assert.equal(await catalogueTree.locator('[aria-current="page"]').count(), 0);
+      await referenceCrumb.locator('[aria-current="page"]').filter({hasText: "Synthetic Manufacturer"}).waitFor();
+      assert.equal(await referenceCrumb.getByRole("listitem").count(), 1);
+      const manufacturerUrl = await referenceCrumb.evaluate(nav => nav.ownerDocument.URL);
+      const manufacturer = new URL(manufacturerUrl).pathname.split("/").at(-1);
+      await page.setViewportSize({width: 390, height: 850});
+      await fitFixtureFrame();
+      assert(await referenceCrumb.evaluate(nav => nav.scrollWidth <= nav.clientWidth));
+      await capture("beta4-standalone-manufacturer-narrow", referenceCrumb);
+      await page.setViewportSize({width: 1280, height: 900});
+      await fitFixtureFrame();
+      await addRecord("Model");
+      const modelForm = frame.locator("form#form");
+      assert.equal(await modelForm.locator('select[name="manufacturer_id"]').inputValue(), manufacturer);
+      assert.equal(await modelForm.locator('select[name="device_class_id"]').inputValue(), "");
+      await capture("beta4-standalone-model-preselection");
+      await modelForm.getByRole("link", {name: "Cancel", exact: true}).click();
+      await frame.getByRole("heading", {name: "Synthetic Manufacturer", exact: true}).waitFor();
+      await frame.getByRole("link", {name: "Back to catalogue", exact: true}).click();
+      await frame.getByRole("heading", {name: "Synthetic model", exact: true}).waitFor();
+      return "legacy and staged preflight, active catalogue creation, aged guided save, isolated same-origin App writes and cross-App proof rejection, keyboard matrices, survivor, retirement, saved revision and atomic activation";
     }
     if (scheme === "https" && mode === "core-policy" && process.env.ASTV_BASELINE !== "1") {
       const catalogue = nav.locator("summary").filter({ hasText: "Catalogue" });

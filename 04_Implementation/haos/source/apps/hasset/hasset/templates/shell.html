@@ -11,6 +11,10 @@
   <script src="{{ url_for('static', filename='editors.js') }}" defer></script>
   <script src="{{ url_for('static',filename='timestamps.js') }}" defer></script>
   <link rel="stylesheet" href="{{ url_for('static', filename='shell.css') }}">
+  {% if catalogue_tree is defined %}
+  <link rel="stylesheet" href="{{ url_for('static', filename='catalogue.css') }}">
+  <script src="{{ url_for('static', filename='catalogue.js') }}" defer></script>
+  {% endif %}
 </head>
 <body>
   <a class="skip" href="#content">Skip to content</a>
@@ -19,10 +23,12 @@
     <button type="button" class="nav-toggle" aria-expanded="false" aria-controls="sections" hidden>Navigation</button>
     <nav id="sections" aria-label="Sections">
       <a href="{{ url_for('page') }}"{% if active == 'overview' %} aria-current="page"{% endif %}>Overview</a>
-      {% set catalogue = [('models','Models'),('assets','Physical Assets'),('groups','Groups'),('entities','Expected Entities')] %}
-      <details{% if active in ('models','assets','groups','entities') %} class="active-section"{% endif %}>
+      {% set catalogue = [('groups','Groups'),('entities','Expected Entities')] %}
+      {% if not catalogue_active %}{% set catalogue = [('models','Models'),('assets','Physical Assets')] + catalogue %}{% endif %}
+      <details{% if active in ('catalogue','models','assets','groups','entities') %} class="active-section"{% endif %}>
         <summary>Catalogue</summary>
         <div class="nav-panel">
+          {% if catalogue_active %}<a href="{{ url_for('staged_assets') }}"{% if catalogue_tree is defined %} aria-current="page"{% endif %}>Models and Assets</a>{% endif %}
           {% for section, label in catalogue %}
           <a href="{{ url_for('page',section=section) }}"{% if section == active %} aria-current="page"{% endif %}>{{ label }}</a>
           {% endfor %}
@@ -42,11 +48,30 @@
       <a href="{{ url_for('page',section='settings') }}"{% if active == 'settings' %} aria-current="page"{% endif %}>Settings</a>
     </nav>
   </header>
-  <main id="content">
+  <main id="content"{% if catalogue_tree is defined %} class="catalogue-layout{% if catalogue_detail %} catalogue-show-detail{% endif %}" data-catalogue{% endif %}>
+    {% if catalogue_tree is defined %}
+    {% include "catalogue_navigation.html" %}
+    <section class="catalogue-detail" aria-label="Selected record" data-catalogue-detail>
+      <a class="catalogue-back{% if catalogue_reference_return %} catalogue-origin-back{% endif %}" href="{{ catalogue_reference_return or url_for('staged_assets') }}" data-catalogue-back>Back to catalogue</a>
+    {% endif %}
+    {% if catalogue_node and (view in ('detail', 'reference_detail') or request.endpoint == 'staged_assets') %}
+    <nav class="catalogue-breadcrumb" aria-label="Record breadcrumb">
+      <ol>
+        {% for crumb in catalogue_branch if crumb.kind != 'Expected coverage' %}
+        <li><div>
+          <small>{{ crumb.kind }}</small>
+          {% if crumb == catalogue_node %}<span aria-current="page">{{ crumb.name }}</span>
+          {% else %}<a href="{{ crumb.destination or url_for('staged_assets', node=crumb.key) }}">{{ crumb.name }}</a>{% endif %}
+        </div></li>
+        {% endfor %}
+      </ol>
+    </nav>
+    {% endif %}
     {% block page_heading %}<div class="page-heading"><h1>{{ title }}</h1>{% block title_actions %}{% endblock %}</div>{% endblock %}
     {% block content %}
     <p class="placeholder">This section is reserved for a future update.</p>
     {% endblock %}
+    {% if catalogue_tree is defined %}</section>{% endif %}
   </main>
 </body>
 </html>

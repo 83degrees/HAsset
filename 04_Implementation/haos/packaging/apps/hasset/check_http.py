@@ -11,10 +11,12 @@ PREFIX = "/api/hassio_ingress/smoke_test"
 HEADERS = {"X-Ingress-Path": PREFIX, "X-Remote-User-Id": "synthetic-test-user"}
 
 
-def request(path: str, headers: dict[str, str]) -> tuple[int, bytes]:
+def request(path: str, headers: dict[str, str], *, location: str | None = None) -> tuple[int, bytes]:
     with closing(HTTPConnection("172.30.32.3", 8099, timeout=2)) as connection:
         connection.request("GET", path, headers=headers)
         response = connection.getresponse()
+        if location is not None:
+            assert response.getheader("Location") == location
         return response.status, response.read()
 
 
@@ -38,20 +40,22 @@ def main() -> None:
             assert diagnostics == {**json.load(identity), "schema_version": schema_version}
         assert request("/diagnostics", {"X-Ingress-Path": PREFIX})[0] == 403
         mode = sys.argv[3] if len(sys.argv) > 3 else None
-        if mode:
-            base = "/settings/catalogue-migration"
+        base = "/settings/catalogue-migration"
+        if mode == "active-before":
             status, body = request(base, HEADERS)
             assert status == 200 and b"Prepared from schema" in body and b"Verified" in body
             assert request(base + "/intent", HEADERS)[0] == 303
             assert request(base + "/activation-inventory", HEADERS)[0] == 303
             assert request("/catalogue/assets", HEADERS)[0] == 200
-            if mode == "active-before":
-                assert b"Catalogue mode is staged" in body and b"Download staging Analysis v2" in body
-            else:
-                assert b"Catalogue mode is active." in body and b"View active catalogue Assets" in body
-                assert b"Historical migration preparation." in body and b"Current database schema" in body
-                assert b"Current database table inventory" in body and b"Current Expected Entity records" in body
-                assert b"Download staging Analysis v2" not in body and b"Review catalogue intent" not in body
+            assert b"Catalogue mode is staged" in body and b"Download staging Analysis v2" in body
+        elif mode == "active-after":
+            for suffix in ("", "/intent", "/activation-inventory"):
+                assert request(base + suffix, HEADERS, location=PREFIX + "/catalogue/assets")[0] == 303
+            status, body = request("/settings", HEADERS)
+            assert status == 200 and b"Catalogue migration preflight" not in body
+            status, body = request("/catalogue/assets", HEADERS)
+            assert status == 200 and b'id="catalogue-heading"' in body
+            assert b"Historical migration preparation" not in body
         status, body = request("/catalogue/reconciliation" if mode else "/reconciliation", HEADERS)
         assert status == 200 and b"<h1>Reconciliation</h1>" in body
         assert f'{PREFIX}/static/shell.css'.encode() in body

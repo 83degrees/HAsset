@@ -43,6 +43,19 @@ class Expectation:
     evidence: tuple[Result, ...]
 
 
+def observed_name(workspace, row):
+    """Use the retained observed name or the resolved Device's descriptive label."""
+    name = row.display_name if row.display_name != row.identifier else None
+    entity = workspace.comparison.entities.get(row.endpoint.id) if row.endpoint.kind == "ha_entity" else None
+    if entity is not None and (entity["name"] or entity["original_name"]):
+        return row.display_name, None
+    if entity is not None and not name and row.device:
+        device = workspace.observed.get(row.device)
+        if device and device.display_name and device.display_name != device.identifier:
+            return device.display_name, "Observed Device"
+    return name, None
+
+
 class Inspection:
     """Use one projection for the Asset, Integration and finding views."""
 

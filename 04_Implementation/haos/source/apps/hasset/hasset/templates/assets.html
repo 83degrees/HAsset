@@ -19,10 +19,12 @@
 {% from 'presentation.html' import record_header, panel, timestamp with context %}
 {% block page_heading %}
 {% if view == 'detail' %}
-{% call record_header('Physical Asset', asset.generated_identifier, asset.display_name, asset.status|capitalize, url_for('asset_index'), 'Physical Assets', asset.retired_at) %}
+{% call record_header('Physical Asset', (asset.display_name or asset.generated_identifier) if catalogue_active else asset.generated_identifier, asset.generated_identifier if catalogue_active and asset.display_name else (asset.display_name if not catalogue_active else none), asset.status|capitalize, url_for('asset_index') if not catalogue_active else none, 'Physical Assets', asset.retired_at) %}
 
-  {% if asset.status == 'active' %}<a class="title-action" href="{{ url_for('asset_action',asset_id=asset.id,action='edit') }}">{{ actions.edit }}</a>{% endif %}
-  {% if catalogue_active and asset.status == 'active' %}<a class="title-action" href="{{ url_for('catalogue_active_intent',asset=asset.id) }}">Edit Integration selections</a>{% endif %}
+  {% if asset.status == 'active' %}
+    {% set details_edit = url_for('asset_action',asset_id=asset.id,action='edit') %}
+    <a class="title-action" href="{{ url_for('catalogue_record_integrations',kind='asset',identity=asset.id) if catalogue_active and request.args.get('tab') == 'integrations' else details_edit }}"{% if catalogue_active %} data-details-edit="{{ details_edit }}" data-integration-edit="{{ url_for('catalogue_record_integrations',kind='asset',identity=asset.id) }}"{% endif %}>{{ 'Edit' if catalogue_active else actions.edit }}</a>
+  {% endif %}
   {{ actions_open("Asset actions") }}
 <ul>
   {% for key in (['model_reassigned','sequence_amended','retire'] if asset.status == 'active' else ['reactivated']) %}
@@ -88,7 +90,7 @@
 {% endif %}
 
 {% elif view == "detail" %}
-<div class="record-content" data-record-tabs>
+<div class="record-content" data-record-tabs{% if catalogue_active and request.args.get('tab') in ('integrations', 'entities') %} data-record-default="{{ request.args.get('tab')|capitalize }}"{% endif %}>
 <section data-record-panel="Details">
 
 {% call panel('Asset information','asset-information') %}
@@ -100,26 +102,51 @@
   {% if not catalogue_active %}<dt>Location</dt><dd>{{ asset.location or '—' }}</dd>{% endif %}
   <dt>Notes</dt><dd>{{ asset.notes or '—' }}</dd>
 </dl>
+{% if catalogue_active and asset.attributes %}
+<h3>Model Attributes</h3>
+<dl class="record-fields">
+  {% for value in asset.attributes %}
+  <dt>{{ value.display_name }}</dt>
+  <dd>{%- if value.boolean_value is not none -%}
+    <input type="checkbox" class="model-detail-tick" disabled aria-label="{{ value.display_name }}"{% if value.boolean_value %} checked{% endif %}>
+    {%- elif value.number_value is not none -%}{{ value.number_value }}{% if value.numeric_unit %} {{ value.numeric_unit }}{% endif %}
+    {%- else -%}{{ value.display_label or value.text_value or 'Not set' }}{%- endif -%}</dd>
+  {% endfor %}
+</dl>
+{% endif %}
 {% endcall %}
+{% if not catalogue_active %}
 {% call panel('Related records','asset-relationships') %}
 <dl class="record-fields">
   <dt>Model</dt><dd><a href="{{ url_for('model_detail',model_id=asset.model_id) }}">{{ asset.model_identifier }} · {{ asset.model_name }}</a></dd>
   <dt>Expected Entities</dt><dd><a href="{{ url_for('entity_index',asset_id=asset.id,status='all') }}">View generated entities</a></dd>
-  <dt>Reconciliation</dt><dd><a href="{{ url_for('reconciliation_index',expected_kind='asset',expected_id=asset.id,status='all') }}">Reconciliation findings for this Asset</a></dd>
+  <dt>Reconciliation</dt><dd><a href="{{ url_for('staged_findings',asset=asset.id) if catalogue_active else url_for('reconciliation_index',expected_kind='asset',expected_id=asset.id,status='all') }}">Reconciliation findings for this Asset</a></dd>
 </dl>
 {% include "ha_catalogue_links.html" %}
 {% endcall %}
 {% if asset.attributes %}
 <h2>Model attributes</h2>
-<dl>{% for value in asset.attributes %}
+<dl>{% for value in asset.attributes if value.stored %}
   <dt>{{ value.display_name }}</dt>
   <dd>{% if value.boolean_value is not none %}{{ 'True' if value.boolean_value else 'False' }}{% else %}{{ value.display_label or value.text_value or value.number_value }}{% endif %}{% if value.numeric_unit %} {{ value.numeric_unit }}{% endif %}</dd>
 {% endfor %}</dl>
 {% endif %}
 
 
+{% endif %}
 </section>
-{% if asset.history or asset.events %}
+{% if catalogue_active %}
+<section data-record-panel="Integrations">
+{% call panel('Selected Integrations','asset-integrations') %}
+<p>{{ 'Concurrent' if concurrent else 'Exclusive' }} selections follow the Model.</p>
+{% for integration in integration_options %}
+  <label class="check"><input type="{{ 'checkbox' if concurrent else 'radio' }}" disabled{% if integration in selected_integrations %} checked{% endif %}>{{ integration.name }}</label>
+{% else %}<p>No active Integrations are supported by this Model.</p>{% endfor %}
+{% endcall %}
+</section>
+<section data-record-panel="Entities">{% include "asset_entity_table.html" %}</section>
+{% endif %}
+{% if catalogue_active or asset.history or asset.events %}
 <section data-record-panel="History">
 <h2>Identifier history</h2>
 <ul>{% for entry in asset.history %}<li>{{ entry.prior_identifier }} · replaced {{ timestamp(entry.replaced_at) }}</li>
@@ -176,7 +203,7 @@
     {% endfor %}
     </div></fieldset>
   {% endif %}
-  <div class="editor-actions"><a href="{{ url_for('asset_detail', asset_id=asset.id) if asset else url_for('asset_index') }}">Cancel</a> <button{% if action == 'delete' %} class="danger"{% endif %}>{{ 'Review change' if needs_preview else {'edit':'Save details','retire':'Confirm retirement','delete':'Confirm deletion'}[action] }}</button></div>
+  <div class="editor-actions"><a href="{{ url_for('asset_detail', asset_id=asset.id) if asset else url_for('model_detail', model_id=values.get('model_id')) if catalogue_active and values.get('model_id') else catalogue_back_url if catalogue_active else url_for('asset_index') }}">Cancel</a> <button{% if action == 'delete' %} class="danger"{% endif %}>{{ 'Review change' if needs_preview else {'edit':('Save' if catalogue_active else 'Save details'),'retire':'Confirm retirement','delete':'Confirm deletion'}[action] }}</button></div>
 </form>
 
 {% elif view == "suffix" %}

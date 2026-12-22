@@ -11,7 +11,7 @@ from hasset.ha_registers import edit_scope
 from hasset.models import ModelCatalogue
 
 
-def seed_bulk_page_fixture(path, *, staged=False):
+def seed_bulk_page_fixture(path, *, staged=False, catalogue_details=False):
     catalogue = Catalogue(path)
     models = ModelCatalogue(path)
     assets = AssetCatalogue(path)
@@ -35,6 +35,13 @@ def seed_bulk_page_fixture(path, *, staged=False):
     }))
     registry = TaggedRegistry()
     registry_entities = registry.rows["config/entity_registry/list"]
+    if catalogue_details:
+        registry_entities.extend([
+            dict(_entity("catalogue-main", "light.browser_main", "bridge", device="child", entry="bridge"),
+                 original_name=None),
+            dict(_entity("catalogue-extra", "light.browser_extra", "bridge", device="child", entry="bridge"),
+                 original_name="Synthetic auxiliary output with a deliberately wrapped descriptive label"),
+        ])
     if staged:
         entries = registry.rows["config_entries/get"]
         entries.append({"entry_id": "bridge_annex", "domain": "bridge", "title": "Annex bridge"})

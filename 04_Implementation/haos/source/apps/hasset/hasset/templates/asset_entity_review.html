@@ -1,0 +1,46 @@
+{% extends "shell.html" %}
+{% block document_policy %}<meta name="referrer" content="same-origin">{% endblock %}
+{% block content %}
+<p><a href="{{ back }}">Back to Expected Entities</a></p>
+<h2>{{ line.label }}</h2>
+<dl class="record-fields">
+  <dt>Expected ID</dt><dd>{{ line.expected.identifier if line.expected else '—' }}</dd>
+  <dt>Actual ID</dt><dd>{{ line.actual_id or '—' }}</dd>
+  {% if line.name_source %}<dt>Name source</dt><dd>{{ line.name_source }}</dd>{% endif %}
+  <dt>Association</dt><dd>{{ 'Confirmed' if line.association_id else 'Suggested' if line.suggested else 'Unassociated' }}</dd>
+  {% if line.association_id and action == 'association' %}
+  <dt>Association ID</dt><dd><code>{{ line.association_id }}</code></dd>
+  {% endif %}
+</dl>
+<p>{{ line.outcome }}</p>
+{% if action == 'reconciliation' and line.findings %}
+<ul>{% for finding in line.findings %}<li>{{ finding.category }} · {{ finding.disposition|capitalize }} · {{ finding.reason }}</li>{% endfor %}</ul>
+{% endif %}
+{% if action == 'change' %}
+<p>Observation {{ freshness }} · {{ observed_at|display_time }} · Generation <code>{{ generation }}</code></p>
+<form method="post" action="{{ url_for(request.endpoint, **request.view_args) }}" class="editor">
+  <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+  {% if impact %}
+  <input type="hidden" name="preview" value="{{ proof }}">
+  <dl class="record-fields">
+    <dt>Remove</dt><dd>{{ impact.removed[0].expected.identifier }} ↔ {{ impact.removed[0].observation.identifier }}</dd>
+    <dt>Replace with</dt><dd>{{ impact.target.identifier }} ↔ {{ impact.observation.identifier }}</dd>
+  </dl>
+  <button class="primary">Confirm change</button>
+  {% else %}
+  <label>Replacement endpoint
+    <select name="replacement" required>
+      <option value="">Choose an endpoint</option>
+      {% if options[0] %}<optgroup label="Actual Entities for this expectation">
+      {% for label, identity in options[0] %}<option value="actual:{{ identity }}">{{ label }}</option>{% endfor %}
+      </optgroup>{% endif %}
+      {% if options[1] %}<optgroup label="Expected Entities for this observation">
+      {% for label, identity in options[1] %}<option value="expected:{{ identity }}">{{ label }}</option>{% endfor %}
+      </optgroup>{% endif %}
+    </select>
+  </label>
+  <button class="primary">Review change</button>
+  {% endif %}
+</form>
+{% endif %}
+{% endblock %}

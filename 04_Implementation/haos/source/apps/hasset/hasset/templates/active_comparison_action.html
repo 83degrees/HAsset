@@ -19,7 +19,7 @@
   <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
   <input type="hidden" name="preview" value="{{ proof }}">
   <button class="danger">Remove association</button>
-  <a href="{{ url_for('staged_bulk') }}">Cancel</a>
+  <a href="{{ back }}">Cancel</a>
 </form>
 {% endif %}
 {% endblock %}

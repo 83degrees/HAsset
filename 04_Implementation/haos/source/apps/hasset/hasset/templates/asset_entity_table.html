@@ -1,0 +1,29 @@
+{% for integration, lines in asset_entity_groups %}
+<section class="asset-entity-group">
+  <h2>{{ integration }}</h2>
+  <div class="table-wrap" tabindex="0" role="region" aria-label="{{ integration }} Entity matches">
+    <table class="asset-entity-table">
+      <thead><tr><th scope="col">Entity</th><th scope="col">Expected ID</th><th scope="col" aria-label="Comparison"></th><th scope="col">Actual ID</th><th scope="col" aria-label="Actions"></th></tr></thead>
+      <tbody>
+      {% for line in lines %}
+      <tr data-entity-line="{{ line.key }}">
+        <th scope="row"{% if line.name_source %} title="Name from {{ line.name_source }}"{% endif %}>{{ line.label }}</th>
+        <td><code>{{ line.expected.identifier if line.expected else '—' }}</code></td>
+        <td><span class="entity-match-arrow entity-match-{{ line.tone }}" role="img" aria-label="{{ line.outcome }}" title="{{ line.outcome }}">↔</span></td>
+        <td><code>{{ line.actual_id or '—' }}</code></td>
+        <td>
+          <details class="catalogue-actions catalogue-line-actions" data-overlay>
+            <summary aria-label="Actions for {{ line.expected.identifier if line.expected else line.actual.identifier }}">⋯</summary>
+            <div class="nav-panel surface-panel" popover="manual">
+              <p class="catalogue-menu-heading">Entity</p>
+              <ul>{% for label, url in line.actions %}<li><a href="{{ url }}">{{ label }}</a></li>{% endfor %}</ul>
+            </div>
+          </details>
+        </td>
+      </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% else %}<p>No expected or attributable observed Entities.</p>{% endfor %}

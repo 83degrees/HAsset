@@ -12,26 +12,41 @@
     const panel = disclosure.querySelector(":scope > .surface-panel");
     const stranded = panel?.contains(document.activeElement);
     disclosure.open = false;
-    if (restoreFocus || stranded) disclosure.querySelector("summary").focus();
+    if (restoreFocus || stranded) disclosure.querySelector("summary").focus({preventScroll: true});
   }
 
   function position(disclosure) {
-    const trigger = disclosure.querySelector("summary").getBoundingClientRect();
+    const summary = disclosure.querySelector("summary");
+    const trigger = summary.getBoundingClientRect();
     const panel = disclosure.querySelector(":scope > .surface-panel");
     if (!panel) return;
+    const catalogue = disclosure.classList.contains("catalogue-actions");
+    const clip = catalogue && disclosure.closest(".catalogue-navigation, .table-wrap")?.getBoundingClientRect();
+    if (catalogue && (!summary.getClientRects().length || trigger.bottom <= 0 || trigger.top >= window.innerHeight ||
+        (clip && (trigger.bottom <= clip.top || trigger.top >= clip.bottom || trigger.right <= clip.left || trigger.left >= clip.right)))) {
+      close(disclosure);
+      return;
+    }
     const width = Math.min(panel.offsetWidth, window.innerWidth - 16);
     const below = window.innerHeight - trigger.bottom - 12;
     const above = trigger.top - 12;
     const flip = below < Math.min(panel.scrollHeight, 200) && above > below;
     const room = Math.max(48, flip ? above : below);
     panel.style.maxHeight = room + "px";
-    panel.style.left = Math.max(8, Math.min(trigger.left, window.innerWidth - width - 8)) + "px";
+    const left = catalogue ? trigger.right - width : trigger.left;
+    panel.style.left = Math.max(8, Math.min(left, window.innerWidth - width - 8)) + "px";
     panel.style.top = (flip ? Math.max(8, trigger.top - Math.min(panel.offsetHeight, room) - 4) : trigger.bottom + 4) + "px";
   }
 
   document.addEventListener("toggle", event => {
     const disclosure = event.target;
-    if (!disclosure.matches?.(surface) || !disclosure.open) return;
+    if (!disclosure.matches?.(surface)) return;
+    const topLayer = disclosure.querySelector(":scope > [popover]");
+    if (!disclosure.open) {
+      topLayer?.hidePopover?.();
+      return;
+    }
+    topLayer?.showPopover?.();
     document.querySelectorAll(surface + "[open]").forEach(other => {
       if (other !== disclosure && !other.contains(disclosure) && !disclosure.contains(other)) close(other);
     });
@@ -189,6 +204,11 @@
         tab.tabIndex = active ? 0 : -1;
         panels[i].hidden = !active;
       });
+      const edit = record.closest("main").querySelector("[data-integration-edit]");
+      if (edit) {
+        edit.hidden = !["Details", "Model Information", "Integrations"].includes(button.textContent);
+        edit.href = button.textContent === "Integrations" ? edit.dataset.integrationEdit : edit.dataset.detailsEdit;
+      }
       if (focus) button.focus();
     }
     const buttons = panels.map((panel, i) => {
@@ -212,7 +232,8 @@
       return button;
     });
     record.prepend(list);
-    activate(buttons[0]);
+    const requestedPanel = panels.findIndex(panel => panel.dataset.recordPanel === record.dataset.recordDefault);
+    activate(buttons[Math.max(0, requestedPanel)]);
   });
   const error = document.querySelector("main [role=alert].error, main [role=alert].errors");
   if (error) {
