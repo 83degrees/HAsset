@@ -11,12 +11,13 @@
       {% else %}<span class="catalogue-spacer"></span>{% endif %}
       <a href="{{ node.destination or url_for('staged_assets', node=node.key) }}" class="catalogue-record"
          aria-description="{{ node.kind }}"{% if node == catalogue_node %} aria-current="page"{% endif %}>
-        <span class="catalogue-icon catalogue-icon-{{ node.kind|lower|replace(' ', '-') }}" aria-hidden="true"></span>
         <span class="catalogue-label">
           {{ node.name }}{% if node.child_capable %} <span class="catalogue-count">({{ node.child_count }})</span>{% endif %}
-          {% if node.discrepancy %}<span class="catalogue-discrepancy" role="img" aria-label="Outstanding discrepancy{% if node.discrepancy_reason %}: {{ node.discrepancy_reason }}{% endif %}"></span>{% endif %}
           {% if node.kind in ('Physical Asset', 'Entity', 'Expected Entity') and node.identifier and node.identifier != node.name %}<small>{{ node.identifier }}</small>{% endif %}
         </span>
+        <span class="catalogue-icon catalogue-icon-{{ node.kind|lower|replace(' ', '-') }}{% if node.discrepancy %} catalogue-icon-discrepant{% endif %}"
+          {% if node.discrepancy %}{% set finding = 'Outstanding discrepancy' ~ (': ' ~ node.discrepancy_reason if node.discrepancy_reason else '') %}
+          role="img" aria-label="{{ finding }}" title="{{ finding }}"{% else %}aria-hidden="true"{% endif %}></span>
       </a>
     </div>
     {% if node.actions %}

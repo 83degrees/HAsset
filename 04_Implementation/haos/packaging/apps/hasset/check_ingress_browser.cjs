@@ -576,12 +576,38 @@ async function exercise(browser, mode, scheme, host, scenario = "legacy") {
       await capture("catalogue-portrait-detail");
       await frame.getByRole("link", {name: "Back to catalogue", exact: true}).click();
       await catalogueTree.waitFor();
+      await checkAddButton();
+      await capture("beta5-add-menu-narrow", frame.locator(".catalogue-add"));
+      await frame.locator(".catalogue-add a").first().press("Escape");
+      assert(await frame.locator(".catalogue-add summary").evaluate(button => button === button.ownerDocument.activeElement));
       assert.equal(await search.inputValue(), "sensormaker2");
       await search.fill("");
       await page.setViewportSize({width: 1280, height: 900});
       await fitFixtureFrame();
       const edit = frame.locator(".catalogue-detail");
       const readySearch = frame.locator("[data-catalogue-search]:enabled");
+      async function checkAddButton() {
+        const add = frame.locator(".catalogue-add summary");
+        const style = await add.evaluate(button => {
+          const view = button.ownerDocument.defaultView;
+          const css = view.getComputedStyle(button);
+          const heading = button.closest(".catalogue-toolbar").querySelector("h2").getBoundingClientRect();
+          const box = button.getBoundingClientRect();
+          return {size: parseFloat(css.fontSize), start: parseFloat(css.paddingInlineStart),
+                  end: parseFloat(css.paddingInlineEnd), height: box.height,
+                  aligned: Math.abs(heading.top + heading.height / 2 - box.top - box.height / 2) < 2,
+                  fits: box.right <= view.innerWidth && button.scrollWidth <= button.clientWidth};
+        });
+        assert(style.size < 18 && style.start >= 10 && style.start === style.end && style.height >= 38
+               && style.aligned && style.fits, JSON.stringify(style));
+        await add.press("Enter");
+        const choices = frame.locator(".catalogue-add .nav-panel");
+        await choices.waitFor();
+        assert.deepEqual(await choices.getByRole("link").allTextContents(), ["Device Class", "Manufacturer", "Model", "Physical Asset"]);
+      }
+      await checkAddButton();
+      await capture("beta5-add-menu-landscape", frame.locator(".catalogue-add"));
+      await frame.locator(".catalogue-add a").first().press("Escape");
       async function addRecord(name) {
         await frame.locator(".catalogue-add summary").press("Enter");
         await frame.locator(".catalogue-add").getByRole("link", {name, exact: true}).click();
@@ -682,6 +708,31 @@ async function exercise(browser, mode, scheme, host, scenario = "legacy") {
       await page.setViewportSize({width: 1280, height: 900});
       await fitFixtureFrame();
 
+      const healthyModel = catalogueTree.getByRole("link", {name: /^Hall sensor \(1\)/});
+      const iconColor = link => link.locator(".catalogue-icon").evaluate(icon => icon.ownerDocument.defaultView.getComputedStyle(icon).color);
+      assert.equal(await catalogueTree.locator(".catalogue-discrepancy").count(), 0);
+      assert.equal(await modelRecord.getAttribute("aria-current"), "page");
+      await modelRecord.getByRole("img", {name: "Outstanding discrepancy"}).waitFor();
+      assert.equal(await healthyModel.locator(".catalogue-icon-discrepant").count(), 0);
+      assert.notEqual(await iconColor(modelRecord), await iconColor(healthyModel));
+      const iconContrast = link => link.locator(".catalogue-icon").evaluate(icon => {
+        const view = icon.ownerDocument.defaultView;
+        const luminance = color => color.match(/[\d.]+/g).slice(0, 3).reduce((total, channel, i) => {
+          const value = Number(channel) / 255;
+          return total + [.2126, .7152, .0722][i] * (value <= .04045 ? value / 12.92 : ((value + .055) / 1.055) ** 2.4);
+        }, 0);
+        let element = icon.parentElement;
+        let background = view.getComputedStyle(element).backgroundColor;
+        while (background === "rgba(0, 0, 0, 0)") {
+          element = element.parentElement;
+          background = view.getComputedStyle(element).backgroundColor;
+        }
+        const values = [luminance(view.getComputedStyle(icon).color), luminance(background)].sort((a, b) => b - a);
+        return (values[0] + .05) / (values[1] + .05);
+      });
+      assert(await iconContrast(modelRecord) >= 3);
+      assert(await iconContrast(healthyModel) >= 3);
+      assert.equal(await modelRecord.locator(".catalogue-count").textContent(), "(104)");
       const assetRecord = catalogueTree.getByRole("link", {name: /Synthetic expected Device/});
       await assetRecord.waitFor();
       const rowFor = link => link.locator("../..");
@@ -691,6 +742,12 @@ async function exercise(browser, mode, scheme, host, scenario = "legacy") {
         assert.equal(await disclosure.getAttribute("aria-expanded"), "true");
         assert.equal(await modelRecord.getAttribute("aria-current"), "page");
       }
+      const assetDisclosure = rowFor(assetRecord).locator(":scope > .catalogue-row > [data-disclosure]");
+      assert.equal(await assetDisclosure.getAttribute("aria-expanded"), "false");
+      assert.equal(await iconColor(assetRecord), await iconColor(modelRecord));
+      assert(await iconContrast(assetRecord) >= 3);
+      await assetRecord.getByRole("img", {name: "Outstanding discrepancy"}).waitFor();
+      await capture("beta5-discrepancy-icons-and-counts", modelRecord);
       await expand(assetRecord);
       const deviceRow = frame.locator('.catalogue-record[aria-description="Device"]').filter({hasText: "Child"});
       const bridgeBranch = rowFor(assetRecord).locator(":scope > [data-children] > ul > li").filter({has: deviceRow});
@@ -732,12 +789,19 @@ async function exercise(browser, mode, scheme, host, scenario = "legacy") {
       const breadcrumb = frame.getByRole("navigation", {name: "Record breadcrumb"});
       await breadcrumb.getByRole("link", {name: /Synthetic model$/}).waitFor();
       await breadcrumb.getByRole("link", {name: /Bridge$/}).waitFor();
-      await breadcrumb.getByRole("link", {name: /Device Child$/}).waitFor();
-      await capture("beta4-expanded-catalogue-and-breadcrumbs", breadcrumb);
+      await breadcrumb.getByRole("link", {name: "Child", exact: true}).waitFor();
+      assert.deepEqual(await breadcrumb.locator("small").allTextContents(),
+        ["Device Class", "Manufacturer", "Model", "Physical Asset", "Integration", "Device", "Entity"]);
+      assert(await breadcrumb.evaluate(nav => [...nav.querySelectorAll("small")].every(type =>
+        !type.closest("a,button") && type.ownerDocument.defaultView.getComputedStyle(type).textDecorationLine === "none")
+        && [...nav.querySelectorAll("a")].every(link => link.childElementCount === 0)
+        && nav.querySelector('[aria-current="page"]').tagName === "SPAN"));
+      assert.equal(await breadcrumb.getByRole("link", {name: "Device", exact: true}).count(), 0);
+      await capture("beta5-record-name-breadcrumbs", breadcrumb);
       await page.setViewportSize({width: 390, height: 850});
       await fitFixtureFrame();
       assert(await breadcrumb.evaluate(nav => nav.scrollWidth <= nav.clientWidth));
-      await capture("beta4-breadcrumbs-narrow", breadcrumb);
+      await capture("beta5-record-name-breadcrumbs-narrow", breadcrumb);
       await page.setViewportSize({width: 1280, height: 1050});
       await fitFixtureFrame();
       await breadcrumb.getByRole("link", {name: /Synthetic expected Device$/}).click();
