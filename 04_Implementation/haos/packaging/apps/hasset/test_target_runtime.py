@@ -469,6 +469,19 @@ class TargetRuntimeTests(TestCase):
         self.assertEqual(page.status_code, 200)
         self.assertIn('aria-label="Add catalogue record"', page.text)
         self.assertIn('class="catalogue-count">(0)', page.text)
+        self.assertNotIn('class="catalogue-discrepancy"', page.text)
+
+        def row(key):
+            return re.search(fr'<li data-node="{key}"[^>]*>(.*?)</a>', page.text, re.S).group(1)
+
+        affected = row(f"device_class-{original['device_class_id']}")
+        self.assertIn('aria-expanded="false"', affected)
+        self.assertIn('catalogue-icon-device-class catalogue-icon-discrepant', affected)
+        self.assertIn('role="img" aria-label="Outstanding discrepancy"', affected)
+        healthy = row(f"model-{model}")
+        self.assertIn('aria-current="page"', healthy)
+        self.assertRegex(healthy, r'class="catalogue-icon catalogue-icon-model"\s+aria-hidden="true"')
+        self.assertIn('class="catalogue-count">(0)</span>', healthy)
         detail = client.get(f"/models/new?device_class_id={second_class}&manufacturer_id={shared}", **ingress)
         for identity in (second_class, shared):
             self.assertIn(f'value="{identity}" selected', detail.text)
@@ -500,7 +513,9 @@ class TargetRuntimeTests(TestCase):
             url = f"/settings/manufacturers/{shared}?catalogue=1&node={node}"
             reference = client.get(url, **ingress)
             self.assertIn(f"/settings/device_classes/{owner}", crumb(reference))
-            self.assertIn('<span aria-current="page"><small>Manufacturer</small>Manufacturer</span>', crumb(reference))
+            self.assertRegex(crumb(reference), r'<small>Device Class</small>\s*<a [^>]+>[^<]+</a>')
+            self.assertRegex(crumb(reference), r'<small>Manufacturer</small>\s*<span aria-current="page">Manufacturer</span>')
+            self.assertNotRegex(crumb(reference), r'<a [^>]+><small>')
             self.assertIn(f'data-node="{node}"', reference.text)
             other_owner = second_class if owner == first_class else first_class
             other_link = f"/settings/device_classes/{other_owner}"
@@ -509,7 +524,7 @@ class TargetRuntimeTests(TestCase):
             self.assertIn(f'/settings/manufacturers/{shared}?catalogue=1&amp;node={node}', edit.text)
 
         class_reference = client.get(f"/settings/device_classes/{second_class}?catalogue=1", **ingress)
-        self.assertIn('<span aria-current="page"><small>Device Class</small>Other class</span>', crumb(class_reference))
+        self.assertRegex(crumb(class_reference), r'<small>Device Class</small>\s*<span aria-current="page">Other class</span>')
 
         no_origin = client.get(f"/settings/manufacturers/{shared}?catalogue=1", **ingress)
         self.assertEqual(crumb(no_origin).count("<li>"), 1)

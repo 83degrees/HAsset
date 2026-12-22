@@ -58,8 +58,11 @@
     <nav class="catalogue-breadcrumb" aria-label="Record breadcrumb">
       <ol>
         {% for crumb in catalogue_branch if crumb.kind != 'Expected coverage' %}
-        <li>{% if crumb == catalogue_node %}<span aria-current="page"><small>{{ crumb.kind }}</small>{{ crumb.name }}</span>
-          {% else %}<a href="{{ crumb.destination or url_for('staged_assets', node=crumb.key) }}"><small>{{ crumb.kind }}</small>{{ crumb.name }}</a>{% endif %}</li>
+        <li><div>
+          <small>{{ crumb.kind }}</small>
+          {% if crumb == catalogue_node %}<span aria-current="page">{{ crumb.name }}</span>
+          {% else %}<a href="{{ crumb.destination or url_for('staged_assets', node=crumb.key) }}">{{ crumb.name }}</a>{% endif %}
+        </div></li>
         {% endfor %}
       </ol>
     </nav>
